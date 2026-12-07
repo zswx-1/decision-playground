@@ -17,9 +17,9 @@
 | M1 | bundle 骨架安装 | 已完成 |
 | M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成 |
 | M3 | 适配层：真实调通 Jev / Clef / System One | 已完成（本版本 1.3.0；Clef 真实调用通过，Jev 适配代码由单测覆盖，未做真实调用——用户裁定） |
-| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 待做 |
+| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（本版本 1.4.0；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过） |
 
-M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**（本版尚无 UI/tool 入口，Host 侧模块级导出供 M4 调用）。
+M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**。M4 起面板与 `decision_run` 工具共用同一个 Host 操作，所以两条入口的请求体、归一化结果与错误码完全一致。
 
 ## 设置页位置
 
@@ -74,6 +74,37 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 保存后该提供商进入既有折叠行列表，后续「编辑」仍用折叠行 + 编辑面板。内置 jev / clef 行与新行使用同一张编辑面板（凭据字段的统一形态见上）。
 
 窄宽（≤ 520px）下字段网格与模型行自动堆叠为单列，长 URL 用 `overflow-wrap: anywhere` 换行。
+
+## 右侧栏主面板（M4）
+
+入口在**右侧栏**：右侧栏 tab 条的「＋」打开 guide（新建标签页）列表，其中一项是「决策台」；选中即打开面板。tab 类型注册在 `ctx.sidebarRightTabs`（`id`/`kind` 均为本包），正文与标题分别注册在 `sidebar.right.pane.tab` / `sidebar.right.pane.tab.title`（同一个 key），标题文案「决策台」。打开动作由右侧栏自己的导航控制器完成（`ctx.sidebarRight.openTab(kind)`），本包不另造右侧栏状态。
+
+面板从上到下：
+
+1. **工具栏**：Provider 下拉 + 模型下拉 + 运行按钮。
+   - 模型下拉的选项是当前 Provider `models` 的 `label`；切换 Provider 立即换成该家的目录。
+   - 每家的选中模型取 `defaultModels[providerId]`；运行成功后把当前选择写回 `defaultModels`，下次打开或切回该家时恢复。模型目录为空时下拉禁用并显示「这个模型目录是空的」。
+   - 没有 Provider 时显示「还没有配置提供商。请到插件设置页添加。」，运行按钮禁用。
+2. **State** 多行文本框。
+3. **问题卡**（可加多张）：
+   - 问题 id + 类型 segmented（Noul / Choice / Score）+ 问题说明。
+   - Choice → 选项 `key` + `说明` 行，每行带 `×` 删除，底部「＋ 添加选项」；保存时忽略整行空白，选项 key 重复会被拒绝。
+   - Score → 档位说明行，每行带 `×` 删除，底部「＋ 添加档位」。
+   - Noul → 无附加字段。
+   - 卡右上角的 `×` 删除整张问题卡（至少保留一张）。
+4. **结果区**：按题型渲染。
+   - choice：每个选项一条概率条，选中项带「选中」徽标；概率来自 `probabilities`，选项说明来自运行时的问题快照。
+   - score：0–1 分值 + 档位概率条；档位名优先取答案 `legend`，否则取本地 `levels` 下标。
+   - noul：0–1 概率条。
+   - 另显示 `confidence`、`usage`（扁平数值/字符串）、耗时、尝试次数、HTTP 状态。错误只显示本地化文案 + 稳定错误码（必要时附 HTTP 状态），不渲染 provider 原始文本。
+
+**响应式**：面板根节点是 CSS 容器（`container-type: inline-size`）。窄宽（右侧栏实际形态）默认单列：State → 问题卡 → 结果；容器宽度 ≥ 720px（预览/测试页）自动变成「输入 | 结果」双栏，结果列 sticky。面板整体 `overflow: auto`，高度不足时内部滚动；控件 `min-width: 0`，长文本与长 URL 用 `overflow-wrap: anywhere` 换行，输入行在 ≤ 520px 时堆叠。
+
+**运行与记忆**：运行中按钮禁用并显示「运行中…」。请求体在客户端先做 id 唯一性、问题说明、选项/档位非空校验；通过后经 Host 调用桥执行。成功后写回 `defaultModels`（写失败不影响已经拿到的答案；只读配置下跳过写回）。
+
+Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `defaultProvider` / `defaultModels` / `timeoutMs` 的 volatile 引用，而不是在插件激活时快照；设置页增删提供商、改模型目录或默认项后，面板与 `decision_run` 无需重启即可看到新配置。
+
+> 安装或升级这个 bundle 后要重启 Host（重新打开应用或重开 test profile 的 Web 进程）再刷新页面：Host 半的 `decision_run` 工具与 `/decision-playground` RPC 路由在插件 `apply` 时注册，已在运行的旧进程不会自动换成新文件。重启后右侧栏「＋」列表里才会出现「决策台」。
 
 ## 删除提供商的凭据行为
 
@@ -132,9 +163,39 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 | choice | instructions + 选项行（可增删） | 选中项 + 各选项概率分布 |
 | score | instructions + 档位行（可增删） | 分值 + 档位分布 + confidence |
 
+## 面板调用桥（M4）
+
+面板按钮 → `ctx.connection.rpc.call('/decision-playground', 'run', request)` → Host 的 `ctx.connection.rpc.handle('/decision-playground', handler)` → 共享操作 `createDecisionOperation(createDecisionRunner(ctx, config))` → `runDecision`。
+
+- 这是 `@deepseek-ai/dsh-client-connection` 公开的 `HostConnectionRpc` / `ClientConnectionRpc` 通道（`src/rpc.ts`），不是自造 typert Remote；Host 侧 `handle` 注册的是带浏览器凭据校验的 HTTP 前缀路由，Client 侧 `call` 走同一条 `/decision-playground/run`。
+- 为什么不用 session command（`ctx.remote.commands.execute()`）：`commands` 的 Remote 方法签名要求一个确切的 `Agent`，命令生命周期也绑定在某个会话上；右侧栏面板是全局页面，不持有会话上下文。`connection.rpc` 是 transport-neutral 的公开入口，符合 `user-actions.md` 的「一个操作，两个调用者」规则。
+- 为什么不再尝试 typert Remote：见 §DESIGN 8.15，第三方 bundle 的 Client 面不在构建期装配清单里，运行期无法挂载新命名空间。
+- 错误从 Host 以 `{ok:false,error:{code,message,details}}` 返回，`code` 沿用 M3 错误码；面板只把 `code` 映射成本地化文案，`message` 是已脱敏诊断文本，不展示密钥。
+
+## `decision_run` 工具（M4）
+
+`decision_run` 注册在 Host 的 `tools` 服务上（`inject` 已含 `tools`），与面板调用同一个共享操作：
+
+```json
+{
+  "state": "The build is green.",
+  "questions": {
+    "ready": { "type": "noul", "instructions": "Is the change ready to ship?" },
+    "pick": { "type": "choice", "instructions": "Which option?", "criteria": { "ship": "Ship now", "wait": "Wait" } },
+    "risk": { "type": "score", "instructions": "Rate the risk", "levels": ["low", "medium", "high"] }
+  },
+  "provider": "clef",
+  "model": "clef-flash"
+}
+```
+
+- `provider` / `model` 可省略：provider 走 `request.provider` → `defaultProvider` → 唯一一行；model 走 `request.model` → `defaultModels[provider]` → 目录首项。
+- 返回 `{ answers, usage?, provider, model, attempts, status, latencyMs }`；`answers` 按请求顺序、未答题给 `{id,type}` 壳（归一化规则同 M3）。
+- 失败以 tool error 返回，消息带稳定错误码（`bad-request` / `bad-config` / `credential-missing` / `invalid-credential` / `rate-limited` / `timeout` / `network` / `bad-response` / `provider-error`）。凭据值与 account id 不会出现在工具结果、日志或错误文本里。
+
 ## 适配层（M3，bundle 1.3.0）
 
-`index.js` 模块级导出 `runDecision(request, options)`；Host 实例用 `createDecisionRunner(ctx, config)` 绑定有效 provider 列表与 `ctx.credentials.resolve`。本版没有 UI/tool 入口，M4 的 `decision_run` tool 直接调用后者。
+`index.js` 模块级导出 `runDecision(request, options)`；Host 实例用 `createDecisionRunner(ctx, config)` 绑定有效 provider 列表与 `ctx.credentials.resolve`。M4 起 `createDecisionOperation` 把 runner 包成面板与 `decision_run` 工具共用的唯一操作，两条入口都调用它（见上文「面板调用桥」「decision_run 工具」）。
 
 - **解析顺序**：provider = `request.provider` → `defaultProvider` → 唯一一行；model = `request.model` → `defaultModels[provider]` → 模型目录首项。provider 列表先经 `dedupeProviders`（与 `apply` 的载入路径同源）。
 - **端点展开**：只认 `{model}` / `{accountId}`；未知占位符或取不到值在发请求前判 `bad-config`。`joinUrl` 去重斜杠并折叠重复首段（`.../v1` + `/v1/systemone`）。**旧预设兼容**：v1.2.x 存量配置的 Clef 端点写死为 `.../@cf/cloudflare/clef`，适配层用 `upgradeProviderSpec` 按 `.../{model}` 读取，不迁移配置也能用 `clef-flash` / `clef-omni`；设置页仍显示存量值，下次保存后落成 `{model}`。
@@ -156,9 +217,16 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 ### M3 未验证 / 未做
 
 - Jev 真实调用（用户裁定本轮只验 Clef）；自定义 System One 端点真实调用（无现成端点）。
-- `decision.run` typert Remote **未注册**：Client 的 Remote 命名空间来自 `@deepseek-ai/dsh-api-remotes` 的构建期静态装配清单，第三方 bundle 无运行时注册入口；`runDecision`/`createDecisionRunner` 保持模块级导出，M4 经 `decision_run` tool 调用（详见 DESIGN §8.15）。
-- 右侧栏按钮、结果渲染、`decision_run` tool：M4。
+- `decision.run` typert Remote **未注册**：Client 的 Remote 命名空间来自 `@deepseek-ai/dsh-api-remotes` 的构建期静态装配清单，第三方 bundle 无运行时注册入口。M4 改用 `ctx.connection.rpc` 通道（见上），不再依赖自造 Remote（详见 DESIGN §8.15–§8.16）。
 
-## 尚未实现
+### M4 已验证
 
-M4：右侧栏 tab 与主面板、三题型表单、结果渲染、`decision_run` 工具。
+- 主机单测 `_m4_probe/test-m4-host.mjs`（52 项）：三题型输入归一化与拒绝路径、共享操作被 tool 与 bridge 同时调用、tool schema（name/description/参数枚举/output/render）、九种错误码到 RPC failure 的映射、`apply` 注册 tool 与 `/decision-playground` 通道、runner 每次调用读取 volatile 配置。
+- 客户端挂载 `_m4_probe/test-m4-client.mjs`（56 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案、无效输入拦截、响应式容器查询静态断言；设置页 `plugins.row.config` 注册与 summary 未破坏。
+- **Clef 真实调用经 `decision_run` 工具路径通过**（`node _m4_probe/real-clef-tool.mjs`）：`clef-flash`、HTTP 200、1 次尝试、`usage.input_tokens=154`、`noul≈0.94`，输出只含状态/延迟/usage/答案形状，自检确认 key/account 未泄漏。Jev 仍按用户裁定不做真实调用。
+- 安装：bundle 1.4.0 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale 的 md5 一致；`node --check` 通过；`dump-config` 无明文；`_m2_probe` 三套、`_m3_probe/test-adapter.mjs` 与 M4 两套仍全绿。
+
+## 尚未实现（v2）
+
+- box 题型、图片输入、历史持久化、批量测试集（DESIGN §0 的 v2 范围）。
+- 真实 Jev / 自定义端点调用（用户裁定仅验 Clef；适配代码由单测覆盖）。

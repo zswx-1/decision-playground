@@ -8,6 +8,13 @@
  * (`ctx.configForms`), and API keys go to the credential store through
  * `ctx.remote.credentials`; no secret is ever written into configuration, logged,
  * or read back for display.
+ *
+ * M4: the right-sidebar tab. The tab type is registered on `ctx.sidebarRightTabs`
+ * (so it appears on the right sidebar's add/guide page) and its body/title occupy
+ * the keyed `sidebar.right.pane.tab` seats. The panel reads the same configuration
+ * form, edits noul/choice/score question cards, and sends runs through the Host's
+ * `connection.rpc` channel; the agent's `decision_run` tool calls the same Host
+ * operation, so both callers share one request path.
  */
 window.__ModuleLoader__.load({
 	id: '@local/decision-playground',
@@ -96,7 +103,69 @@ window.__ModuleLoader__.load({
 				invalidEndpoint: 'Endpoint must start with /.',
 				invalidModelId: 'Every model needs an id.',
 				globalSaved: 'Saved.',
-				credChecksFailed: 'Credential status is unavailable right now.'
+				credChecksFailed: 'Credential status is unavailable right now.',
+				tabTitle: 'Decision Playground',
+				tabGuide: 'Compose state and questions, then run them against a provider.',
+				runTitle: 'Run a decision',
+				runHint: 'Pick a provider and model, then send the state and questions. Answers appear beside the form in a wide pane and below it in the sidebar.',
+				provider: 'Provider',
+				model: 'Model',
+				noProvidersHint: 'No provider is configured yet. Add one in the plugin settings page.',
+				noModels: 'No models in this catalog',
+				readonlyHint: 'Configuration is read-only here, so model choices will not be remembered.',
+				configUnavailable: 'The Host is not serving this plugin configuration.',
+				run: 'Run',
+				running: 'Running…',
+				stateLabel: 'State',
+				statePlaceholder: 'Describe the situation the provider should reason over.',
+				questionsTitle: 'Questions',
+				questionLabel: 'Question',
+				addQuestion: '＋ Add question',
+				removeQuestion: 'Remove question',
+				questionId: 'Question id',
+				questionIdPlaceholder: 'q1',
+				typeNoul: 'Noul',
+				typeChoice: 'Choice',
+				typeScore: 'Score',
+				instructions: 'Instructions',
+				instructionsPlaceholder: 'Ask one question the provider should answer.',
+				optionsTitle: 'Options',
+				addOption: '＋ Add option',
+				optionKey: 'Option',
+				optionDescription: 'Description',
+				removeOption: 'Remove option',
+				levelsTitle: 'Levels',
+				addLevel: '＋ Add level',
+				levelLabel: 'Level',
+				removeLevel: 'Remove level',
+				resultsTitle: 'Result',
+				resultsEmpty: 'Run to see the answers here.',
+				resultsPending: 'Waiting for the provider…',
+				selected: 'Selected',
+				probability: 'Probability',
+				scoreLabel: 'Score',
+				confidence: 'Confidence',
+				usage: 'Usage',
+				latency: 'Latency',
+				attempts: 'Attempts',
+				status: 'Status',
+				noAnswer: 'No answer was returned for this question.',
+				errBadRequest: 'The request was refused. Check the question fields and try again.',
+				errBadConfig: 'The provider configuration is incomplete. Check the endpoint and model in the plugin settings.',
+				errCredentialMissing: 'The API key for this provider is not set. Add it in the plugin settings.',
+				errInvalidCredential: 'The provider rejected the credential. Check the API key.',
+				errRateLimited: 'The provider is rate-limiting requests. Wait a moment and try again.',
+				errTimeout: 'The provider did not answer before the timeout.',
+				errNetwork: 'The request could not reach the provider.',
+				errBadResponse: 'The provider returned a response this plugin cannot read.',
+				errProviderError: 'The provider reported a failure.',
+				errUnknown: 'The request failed. See the technical code for details.',
+				errBridge: 'The panel cannot reach the Host. Reload the page and try again.',
+				invalidQuestionId: 'Every question id must match [A-Za-z0-9_.-] and every id must be unique.',
+				duplicateOption: 'Option keys must be unique within a question.',
+				missingInstructions: 'Every question needs instructions.',
+				missingOptions: 'A choice question needs at least one option.',
+				missingLevels: 'A score question needs at least one level.'
 			},
 			zh: {
 				tab: '决策台',
@@ -167,7 +236,69 @@ window.__ModuleLoader__.load({
 				invalidEndpoint: '端点路径必须以 / 开头。',
 				invalidModelId: '每个模型都要有 id。',
 				globalSaved: '已保存。',
-				credChecksFailed: '暂时读不到凭据状态。'
+				credChecksFailed: '暂时读不到凭据状态。',
+				tabTitle: '决策台',
+				tabGuide: '把状态与问题交给提供商，按题型取回结构化答案。',
+				runTitle: '发起一次决策',
+				runHint: '选择提供商与模型，填入状态和问题。宽面板里答案显示在表单右侧，右侧栏窄栏里显示在下方。',
+				provider: 'Provider',
+				model: '模型',
+				noProvidersHint: '还没有配置提供商。请到插件设置页添加。',
+				noModels: '这个模型目录是空的',
+				readonlyHint: '当前部署下这份配置只读，选中的模型不会被记住。',
+				configUnavailable: 'Host 没有提供这个插件的配置。',
+				run: '运行',
+				running: '运行中…',
+				stateLabel: 'State',
+				statePlaceholder: '描述提供商需要判断的情境。',
+				questionsTitle: '问题',
+				questionLabel: '问题',
+				addQuestion: '＋ 添加问题',
+				removeQuestion: '删除问题',
+				questionId: '问题 id',
+				questionIdPlaceholder: 'q1',
+				typeNoul: 'Noul',
+				typeChoice: 'Choice',
+				typeScore: 'Score',
+				instructions: '问题说明',
+				instructionsPlaceholder: '写下需要提供商回答的问题。',
+				optionsTitle: '选项',
+				addOption: '＋ 添加选项',
+				optionKey: '选项 key',
+				optionDescription: '说明',
+				removeOption: '删除选项',
+				levelsTitle: '档位',
+				addLevel: '＋ 添加档位',
+				levelLabel: '档位说明',
+				removeLevel: '删除档位',
+				resultsTitle: '结果',
+				resultsEmpty: '运行后在这里显示答案。',
+				resultsPending: '等待提供商返回…',
+				selected: '选中',
+				probability: '概率',
+				scoreLabel: '分值',
+				confidence: '置信度',
+				usage: '用量',
+				latency: '耗时',
+				attempts: '尝试次数',
+				status: '状态码',
+				noAnswer: '这道题没有返回答案。',
+				errBadRequest: '请求被拒绝。检查问题字段后重试。',
+				errBadConfig: '提供商配置不完整。到插件设置页检查端点和模型。',
+				errCredentialMissing: '这家提供商的 API 密钥还没有设置。到插件设置页添加。',
+				errInvalidCredential: '提供商拒绝了凭据。检查 API 密钥。',
+				errRateLimited: '提供商正在限流。稍等片刻再试。',
+				errTimeout: '提供商在超时前没有返回。',
+				errNetwork: '请求没能到达提供商。',
+				errBadResponse: '提供商返回了本插件读不懂的响应。',
+				errProviderError: '提供商报告了失败。',
+				errUnknown: '请求失败。可查看技术错误码。',
+				errBridge: '面板连不上 Host。刷新页面后重试。',
+				invalidQuestionId: '每个问题 id 都需匹配 [A-Za-z0-9_.-]，且不能重复。',
+				duplicateOption: '同一道题里的选项 key 不能重复。',
+				missingInstructions: '每道题都要写问题说明。',
+				missingOptions: 'choice 题至少要有一个选项。',
+				missingLevels: 'score 题至少要有一个档位。'
 			}
 		};
 
@@ -232,6 +363,64 @@ window.__ModuleLoader__.load({
   .dp-model-row { grid-template-columns: 1fr; }
   .dp-row { flex-wrap: wrap; }
   .dp-actions { width: 100%; justify-content: flex-end; }
+}
+
+/* ---- M4: right-sidebar decision panel ---------------------------------- */
+.dp-play { container-type: inline-size; container-name: dp-play; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: 12px 14px 18px; color: var(--dsw-alias-label-primary); font-size: 13px; overflow: auto; }
+.dp-play-head { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dp-play-title { font-size: 15px; font-weight: 600; }
+.dp-play-hint { color: var(--dsw-alias-label-secondary); line-height: 1.55; overflow-wrap: anywhere; }
+.dp-play-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 12px 14px; }
+.dp-play-toolbar .dp-field { flex: 1 1 150px; }
+.dp-play-toolbar .dp-btn-primary { flex: 0 0 auto; min-height: 32px; padding: 6px 16px; }
+.dp-play-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
+.dp-play-main, .dp-play-aside { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.dp-play-aside { min-width: 0; }
+@container dp-play (min-width: 720px) {
+  .dp-play-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); }
+  .dp-play-aside { position: sticky; top: 8px; }
+}
+.dp-textarea { box-sizing: border-box; width: 100%; min-height: 78px; padding: 6px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; line-height: 1.5; resize: vertical; }
+.dp-textarea:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dp-play-card { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.dp-play-card > .dp-section-label { padding: 0; }
+.dp-q-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dp-q-head .dp-input { flex: 1 1 auto; }
+.dp-q-index { color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
+.dp-seg { display: inline-flex; width: max-content; max-width: 100%; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; overflow: hidden; }
+.dp-seg-btn { font: inherit; font-size: 12px; padding: 4px 10px; border: 0; border-right: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; white-space: nowrap; }
+.dp-seg-btn:last-child { border-right: 0; }
+.dp-seg-btn[aria-pressed="true"] { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-on-color); }
+.dp-seg-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
+.dp-opt-row { display: grid; grid-template-columns: minmax(80px, 0.8fr) minmax(110px, 1.2fr) auto; gap: 6px; align-items: center; min-width: 0; }
+.dp-opt-row .dp-input { min-width: 0; }
+.dp-opt-row .dp-btn { justify-self: end; }
+.dp-level-row { grid-template-columns: minmax(0, 1fr) auto; }
+.dp-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.dp-q-rows { display: flex; flex-direction: column; gap: 6px; }
+.dp-run-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.dp-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 7px; border-radius: 999px; background: var(--dsw-alias-bg-multi-select); color: var(--dsw-alias-label-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.dp-chip-strong { background: var(--dsw-alias-button-primary-dimmed); color: var(--dsw-alias-brand-text); }
+.dp-answer { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); min-width: 0; }
+.dp-answer + .dp-answer { margin-top: 0; }
+.dp-answer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dp-answer-id { font-weight: 600; overflow-wrap: anywhere; }
+.dp-answer-instructions { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.dp-answer-value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dp-bar { position: relative; height: 24px; border-radius: 6px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; min-width: 0; }
+.dp-bar-fill { position: absolute; inset: 0 auto 0 0; background: var(--dsw-alias-button-primary-dimmed); }
+.dp-bar-label { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 100%; padding: 0 8px; font-size: 12px; }
+.dp-bar-label > span { min-width: 0; overflow-wrap: anywhere; }
+.dp-bar-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dp-bar-note { color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.dp-results-empty { padding: 14px; color: var(--dsw-alias-label-secondary); }
+.dp-results-error { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+.dp-play .dp-error { line-height: 1.5; }
+@media (max-width: 520px) {
+  .dp-opt-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .dp-opt-row .dp-opt-desc { grid-column: 1 / -1; grid-row: 2; }
+  .dp-play-toolbar .dp-field { flex-basis: 100%; }
+  .dp-play-toolbar .dp-btn-primary { width: 100%; }
 }
 `;
 
@@ -1291,8 +1480,762 @@ window.__ModuleLoader__.load({
 			);
 		}
 
+		/* ================================================================== *
+		 * M4: right-sidebar tab + decision panel
+		 * ================================================================== */
+
+		/** Registry id, also the key of both tab slots (body and title). */
+		const PANEL_TAB_ID = '@local/decision-playground';
+		/** Tab type discriminator; `sidebarRight.openTab(kind)` names this. */
+		const PANEL_TAB_KIND = 'decision-playground';
+		/** Host RPC channel registered by `registerDecisionBridge` in index.js. */
+		const RUN_CHANNEL = '/decision-playground';
+		/** The one endpoint the Host bridge accepts. */
+		const RUN_ENDPOINT = 'run';
+		/** Question id grammar shared with the Host (`QUESTION_ID_PATTERN`). */
+		const QUESTION_ID_PATTERN = /^[A-Za-z0-9_.-]{1,100}$/;
+		/** The three question types the panel can edit. */
+		const QUESTION_TYPES = ['noul', 'choice', 'score'];
+		/** Error code -> locale key. The panel renders copy, never provider text. */
+		const ERROR_COPY = {
+			'bad-request': 'errBadRequest',
+			'bad-config': 'errBadConfig',
+			'credential-missing': 'errCredentialMissing',
+			'invalid-credential': 'errInvalidCredential',
+			'rate-limited': 'errRateLimited',
+			'timeout': 'errTimeout',
+			'network': 'errNetwork',
+			'bad-response': 'errBadResponse',			'provider-error': 'errProviderError',
+			'bridge-unavailable': 'errBridge',
+			'internal': 'errUnknown',
+			'gateway/bad-request': 'errBadRequest',
+			'not-found': 'errUnknown'
+		};
+
+		/**
+		 * Build one empty question card. Type-specific rows are kept even for
+		 * Noul, so switching type back and forth does not lose typed values.
+		 * @param {string} id - suggested question id.
+		 * @param {string} [type] - initial type.
+		 * @returns {object} one card.
+		 */
+		function blankQuestion(id, type = 'noul') {
+			return {
+				id,
+				type,
+				instructions: '',
+				criteria: [{ key: '', description: '' }],
+				levels: ['']
+			};
+		}
+
+		/**
+		 * Pick an unused `qN` id for a new card.
+		 * @param {object[]} cards - current cards.
+		 * @returns {string} an unused id.
+		 */
+		function nextQuestionId(cards) {
+			const used = new Set(cards.map((card) => card.id));
+			for (let index = 1; ; index += 1) {
+				const candidate = 'q' + index;
+				if (!used.has(candidate)) return candidate;
+			}
+		}
+
+		/**
+		 * Switch one card's type, seeding the type-specific rows on first use.
+		 * @param {object} card - the card.
+		 * @param {string} type - new type.
+		 * @returns {object} a new card.
+		 */
+		function withQuestionType(card, type) {
+			return {
+				...card,
+				type,
+				criteria: card.criteria.length === 0 ? [{ key: '', description: '' }] : card.criteria,
+				levels: card.levels.length === 0 ? [''] : card.levels
+			};
+		}
+
+		/**
+		 * Copy cards before they become a run snapshot, so edits after the
+		 * request do not rewrite the result view.
+		 * @param {object[]} cards - current cards.
+		 * @returns {object[]} detached cards.
+		 */
+		function snapshotCards(cards) {
+			return cards.map((card) => ({
+				...card,
+				criteria: card.criteria.map((row) => ({ ...row })),
+				levels: card.levels.slice()
+			}));
+		}
+
+		/**
+		 * Read a provider's model catalog as usable entries.
+		 * @param {object|undefined} provider - one provider row.
+		 * @returns {object[]} entries with a non-empty id.
+		 */
+		function modelEntriesOf(provider) {
+			if (provider === undefined || provider === null || !Array.isArray(provider.models)) return [];
+			return provider.models.filter((entry) => entry !== null && entry !== undefined
+				&& typeof entry.id === 'string' && entry.id !== '');
+		}
+
+		/**
+		 * Choose the model a provider should select when the caller has no live
+		 * selection: its remembered model, else the first catalog entry.
+		 * @param {object|undefined} provider - provider row.
+		 * @param {object} defaultModels - saved provider id -> model id.
+		 * @param {string} current - current selection.
+		 * @returns {string} a model id, or the empty string.
+		 */
+		function modelIdFor(provider, defaultModels, current) {
+			const entries = modelEntriesOf(provider);
+			if (entries.some((entry) => entry.id === current)) return current;
+			const remembered = provider === undefined ? undefined : defaultModels[provider.id];
+			if (entries.some((entry) => entry.id === remembered)) return remembered;
+			return entries.length === 0 ? '' : entries[0].id;
+		}
+
+		/**
+		 * Convert the panel's cards into the object map the shared operation
+		 * takes. Validation happens here so one bad question never becomes a
+		 * provider request.
+		 * @param {object[]} cards - question cards.
+		 * @returns {{ok: true, value: object}|{ok: false, error: string}} the map or a locale key.
+		 */
+		function questionsToRecord(cards) {
+			const record = {};
+			const seen = new Set();
+			for (const card of cards) {
+				const id = String(card.id === undefined || card.id === null ? '' : card.id).trim();
+				if (!QUESTION_ID_PATTERN.test(id) || seen.has(id)) {
+					return { ok: false, error: 'invalidQuestionId' };
+				}
+				seen.add(id);
+				const instructions = String(card.instructions === undefined || card.instructions === null ? '' : card.instructions).trim();
+				if (instructions === '') return { ok: false, error: 'missingInstructions' };
+				const question = { type: card.type, instructions };
+				if (card.type === 'choice') {
+					const criteria = {};
+					const keys = new Set();
+					for (const row of card.criteria) {
+						const key = String(row.key === undefined || row.key === null ? '' : row.key).trim();
+						const description = String(row.description === undefined || row.description === null ? '' : row.description).trim();
+						if (key === '') {
+							if (description === '') continue;
+							return { ok: false, error: 'missingOptions' };
+						}
+						if (keys.has(key)) return { ok: false, error: 'duplicateOption' };
+						keys.add(key);
+						criteria[key] = description;
+					}
+					if (keys.size === 0) return { ok: false, error: 'missingOptions' };
+					question.criteria = criteria;
+				}
+				if (card.type === 'score') {
+					const levels = card.levels
+						.map((level) => String(level === undefined || level === null ? '' : level).trim())
+						.filter((level) => level !== '');
+					if (levels.length === 0) return { ok: false, error: 'missingLevels' };
+					question.levels = levels;
+				}
+				record[id] = question;
+			}
+			return { ok: true, value: record };
+		}
+
+		/**
+		 * Build the shared-operation payload for one panel run.
+		 * @param {string} state - state text.
+		 * @param {object[]} cards - question cards.
+		 * @param {string} providerId - selected provider id.
+		 * @param {string} modelId - selected model id.
+		 * @returns {{ok: true, value: object}|{ok: false, error: string}} payload or a locale key.
+		 */
+		function buildRunPayload(state, cards, providerId, modelId) {
+			const questions = questionsToRecord(cards);
+			if (!questions.ok) return questions;
+			const request = { state: typeof state === 'string' ? state : '', questions: questions.value };
+			if (providerId !== '') request.provider = providerId;
+			if (modelId !== '') request.model = modelId;
+			return { ok: true, value: request };
+		}
+
+		/**
+		 * Map one answer onto the values a renderer needs, without trusting the
+		 * answer beyond finite numbers and string labels.
+		 * @param {object} card - the question card used for the run.
+		 * @param {object|undefined} answer - normalized answer for this id.
+		 * @returns {object} a view model.
+		 */
+		function resultForQuestion(card, answer) {
+			if (answer === undefined || answer === null || typeof answer !== 'object') {
+				return { kind: card.type, missing: true };
+			}
+			const confidence = typeof answer.confidence === 'number' && Number.isFinite(answer.confidence)
+				? answer.confidence
+				: undefined;
+			if (card.type === 'choice') {
+				const criteria = {};
+				for (const row of card.criteria) {
+					const key = String(row.key === undefined ? '' : row.key).trim();
+					if (key !== '') criteria[key] = row.description === undefined ? '' : row.description;
+				}
+				const probabilities = answer.probabilities !== null && typeof answer.probabilities === 'object' ? answer.probabilities : {};
+				const keys = [];
+				for (const key of Object.keys(criteria)) keys.push(key);
+				for (const key of Object.keys(probabilities)) if (!keys.includes(key)) keys.push(key);
+				const selected = typeof answer.choice === 'string' ? answer.choice : undefined;
+				if (selected !== undefined && !keys.includes(selected)) keys.push(selected);
+				const options = keys.map((key) => ({
+					key,
+					label: criteria[key] === undefined ? '' : criteria[key],
+					probability: typeof probabilities[key] === 'number' && Number.isFinite(probabilities[key]) ? probabilities[key] : undefined,
+					selected: key === selected
+				}));
+				options.sort((left, right) => (right.probability === undefined ? -1 : right.probability)
+					- (left.probability === undefined ? -1 : left.probability));
+				return { kind: 'choice', selected, options, confidence };
+			}
+			if (card.type === 'score') {
+				const probabilities = answer.probabilities !== null && typeof answer.probabilities === 'object' ? answer.probabilities : {};
+				const legend = answer.legend !== null && typeof answer.legend === 'object' ? answer.legend : {};
+				const keys = [];
+				for (const key of Object.keys(probabilities)) keys.push(key);
+				for (const key of Object.keys(legend)) if (!keys.includes(key)) keys.push(key);
+				keys.sort((left, right) => {
+					const leftNumber = Number(left);
+					const rightNumber = Number(right);
+					if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) return leftNumber - rightNumber;
+					return String(left).localeCompare(String(right));
+				});
+				return {
+					kind: 'score',
+					score: typeof answer.score === 'number' && Number.isFinite(answer.score) ? answer.score : undefined,
+					levels: keys.map((key) => ({
+						key,
+						label: typeof legend[key] === 'string' ? legend[key] : (card.levels[Number(key)] === undefined ? String(key) : card.levels[Number(key)]),
+						probability: typeof probabilities[key] === 'number' && Number.isFinite(probabilities[key]) ? probabilities[key] : undefined
+					})),
+					confidence
+				};
+			}
+			return {
+				kind: 'noul',
+				probability: typeof answer.noul === 'number' && Number.isFinite(answer.noul) ? answer.noul : undefined,
+				confidence
+			};
+		}
+
+		/**
+		 * Human copy for one failure code.
+		 * @param {object} error - `{ code, message, details }` from the bridge.
+		 * @param {Function} t - locale binder.
+		 * @returns {string} localized text.
+		 */
+		function decisionErrorText(error, t) {
+			const key = error !== null && typeof error === 'object' ? ERROR_COPY[error.code] : undefined;
+			return t(key === undefined ? 'errUnknown' : key);
+		}
+
+		/** @param {unknown} usage - provider usage object. @returns {object[]} flat display entries. */
+		function usageEntries(usage) {
+			if (usage === null || typeof usage !== 'object') return [];
+			const entries = [];
+			for (const [key, value] of Object.entries(usage)) {
+				if (typeof value === 'number' || typeof value === 'string') entries.push({ key, value });
+				else if (value !== null && typeof value === 'object') {
+					for (const [innerKey, innerValue] of Object.entries(value)) {
+						if (typeof innerValue === 'number' || typeof innerValue === 'string') entries.push({ key: innerKey, value: innerValue });
+					}
+				}
+			}
+			return entries.slice(0, 12);
+		}
+
+		/** @param {number|undefined} value - probability. @returns {string} three-decimal copy. */
+		function probabilityText(value) {
+			return value === undefined ? '—' : value.toFixed(3);
+		}
+
+		/**
+		 * One probability bar.
+		 * @param {string} key - React key.
+		 * @param {string} label - left label.
+		 * @param {string} valueText - right value copy.
+		 * @param {number|undefined} probability - bar width input, 0..1.
+		 * @param {object|null} badge - optional selected badge.
+		 * @returns {object} React element.
+		 */
+		function probabilityBar(key, label, valueText, probability, badge) {
+			const width = probability === undefined ? 0 : Math.max(0, Math.min(100, probability * 100));
+			return h('div', { className: 'dp-bar', key },
+				h('div', { className: 'dp-bar-fill', style: { width: width + '%' } }),
+				h('div', { className: 'dp-bar-label' },
+					h('span', null, label, badge === null || badge === undefined ? null : badge),
+					h('span', { className: 'dp-bar-value' }, valueText)
+				)
+			);
+		}
+
+		/**
+		 * Body of one answer: per-type rendering plus confidence.
+		 * @param {object} props - card, answer, t.
+		 * @returns {object} React element.
+		 */
+		function AnswerBlock({ card, answer, t }) {
+			const model = resultForQuestion(card, answer);
+			const body = [];
+			if (model.missing === true) {
+				body.push(h('div', { className: 'dp-answer-instructions', key: 'missing' }, t('noAnswer')));
+			}
+			if (model.kind === 'noul') {
+				body.push(probabilityBar('noul', t('probability'), probabilityText(model.probability), model.probability, null));
+			}
+			if (model.kind === 'choice') {
+				for (const option of model.options) {
+					body.push(probabilityBar('choice-' + option.key,
+						option.label === '' ? option.key : option.key + ' · ' + option.label,
+						probabilityText(option.probability),
+						option.probability,
+						option.selected ? h('span', { className: 'dp-chip dp-chip-strong' }, t('selected')) : null));
+				}
+				if (model.options.length === 0) body.push(h('div', { className: 'dp-answer-instructions', key: 'no-options' }, t('noAnswer')));
+			}
+			if (model.kind === 'score') {
+				body.push(h('div', { className: 'dp-answer-value', key: 'score' },
+					h('span', { className: 'dp-answer-instructions' }, t('scoreLabel') + ' '),
+					model.score === undefined ? '—' : model.score.toFixed(3)));
+				for (const level of model.levels) {
+					body.push(probabilityBar('level-' + level.key, level.label, probabilityText(level.probability), level.probability, null));
+				}
+			}
+			if (model.confidence !== undefined) {
+				body.push(h('div', { className: 'dp-run-meta', key: 'confidence' },
+					h('span', { className: 'dp-chip' }, t('confidence') + ' ' + model.confidence.toFixed(3))));
+			}
+			return h('section', { className: 'dp-answer' },
+				h('div', { className: 'dp-answer-head' },
+					h('span', { className: 'dp-answer-id' }, card.id),
+					h('span', { className: 'dp-chip' }, card.type)),
+				h('div', { className: 'dp-answer-instructions' }, card.instructions),
+				body
+			);
+		}
+
+		/**
+		 * Result pane: error copy, run facts, one block per requested question,
+		 * then usage.
+		 * @param {object} props - run snapshot and locale binder.
+		 * @returns {object} React element.
+		 */
+		function ResultPane({ run, t }) {
+			if (run === null) return h('div', { className: 'dp-results-empty' }, t('resultsEmpty'));
+			if (run.error !== undefined) {
+				const status = run.error.details !== null && typeof run.error.details === 'object' && typeof run.error.details.status === 'number'
+					? run.error.details.status
+					: undefined;
+				return h('div', { className: 'dp-results-error', role: 'alert' },
+					h('div', { className: 'dp-error' }, decisionErrorText(run.error, t)),
+					h('div', { className: 'dp-run-meta' },
+						h('span', { className: 'dp-chip' }, String(run.error.code === undefined ? 'error' : run.error.code)),
+						status === undefined ? null : h('span', { className: 'dp-chip' }, t('status') + ' ' + status)
+					)
+				);
+			}
+			const value = run.value !== null && typeof run.value === 'object' ? run.value : {};
+			const answers = Array.isArray(value.answers) ? value.answers : [];
+			const byId = new Map(answers.filter((answer) => answer !== null && typeof answer === 'object').map((answer) => [answer.id, answer]));
+			const meta = [];
+			if (typeof value.provider === 'string') meta.push(h('span', { className: 'dp-chip dp-chip-strong', key: 'provider' }, value.provider));
+			if (typeof value.model === 'string') meta.push(h('span', { className: 'dp-chip', key: 'model' }, value.model));
+			if (typeof value.latencyMs === 'number' && Number.isFinite(value.latencyMs)) meta.push(h('span', { className: 'dp-chip', key: 'latency' }, t('latency') + ' ' + value.latencyMs + ' ms'));
+			if (typeof value.attempts === 'number' && Number.isFinite(value.attempts)) meta.push(h('span', { className: 'dp-chip', key: 'attempts' }, t('attempts') + ' ' + value.attempts));
+			if (typeof value.status === 'number' && Number.isFinite(value.status)) meta.push(h('span', { className: 'dp-chip', key: 'status' }, t('status') + ' ' + value.status));
+			const usage = usageEntries(value.usage).map((entry) => h('span', { className: 'dp-chip', key: 'usage-' + entry.key }, entry.key + ' ' + String(entry.value)));
+			const blocks = Array.isArray(run.questions)
+				? run.questions.map((card, index) => h(AnswerBlock, { key: index, card, answer: byId.get(card.id), t }))
+				: [];
+			return h('div', null,
+				meta.length === 0 ? null : h('div', { className: 'dp-run-meta' }, meta),
+				blocks,
+				usage.length === 0 ? null : h('div', null,
+					h('div', { className: 'dp-section-label', style: { padding: '10px 0 4px' } }, t('usage')),
+					h('div', { className: 'dp-run-meta' }, usage))
+			);
+		}
+
+		/**
+		 * Tab chip title.
+		 * @param {object} props - locale binder.
+		 * @returns {object} React element.
+		 */
+		function DecisionPanelTitle({ t }) {
+			return h('span', { className: 'dp-tab-title' }, t('tabTitle'));
+		}
+
+		/**
+		 * The right-sidebar panel: provider/model toolbar, state, question cards,
+		 * and the result pane. It reads configuration through the same form the
+		 * settings page uses and sends runs through the Host RPC bridge.
+		 * @param {object} props - configForm, bridge, sessionId, t.
+		 * @returns {object} React element.
+		 */
+		function DecisionPanel(props) {
+			const { configForm, bridge, t } = props;
+			const snapshot = useSnapshot(configForm);
+			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
+			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
+			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
+			const writable = snapshot !== undefined && snapshot.writable === true;
+
+			const [providerId, setProviderId] = useState('');
+			const [modelId, setModelId] = useState('');
+			const [cards, setCards] = useState(() => [blankQuestion('q1')]);
+			const [stateText, setStateText] = useState('');
+			const [running, setRunning] = useState(false);
+			const [errorKey, setErrorKey] = useState(null);
+			const [lastRun, setLastRun] = useState(null);
+
+			const activeProvider = providers.find((provider) => provider.id === providerId)
+				?? providers.find((provider) => value !== undefined && provider.id === value.defaultProvider)
+				?? providers[0];
+			const activeProviderId = activeProvider === undefined ? '' : activeProvider.id;
+			const models = modelEntriesOf(activeProvider);
+			const activeModelId = modelIdFor(activeProvider, defaultModels, modelId);
+			const canRun = running !== true && activeProvider !== undefined && activeModelId !== '';
+
+			/** @param {object} card @param {object} patch @returns {void} */
+			function updateCard(card, patch) {
+				setCards((current) => current.map((entry) => (entry === card ? { ...entry, ...patch } : entry)));
+			}
+
+			/** @param {number} index @returns {void} */
+			function removeCard(index) {
+				setCards((current) => (current.length <= 1 ? current : current.filter((_, position) => position !== index)));
+			}
+
+			/** @param {number} index @param {object} row @param {object} patch @returns {void} */
+			function updateOption(index, row, patch) {
+				setCards((current) => current.map((card, position) => position === index
+					? { ...card, criteria: card.criteria.map((entry) => (entry === row ? { ...entry, ...patch } : entry)) }
+					: card));
+			}
+
+			/** @param {number} index @param {object} row @returns {void} */
+			function removeOption(index, row) {
+				setCards((current) => current.map((card, position) => position === index
+					? { ...card, criteria: card.criteria.filter((entry) => entry !== row) }
+					: card));
+			}
+
+			/** @param {number} index @param {number} rowIndex @param {string} text @returns {void} */
+			function updateLevel(index, rowIndex, text) {
+				setCards((current) => current.map((card, position) => position === index
+					? { ...card, levels: card.levels.map((entry, at) => (at === rowIndex ? text : entry)) }
+					: card));
+			}
+
+			/** @param {number} index @param {number} rowIndex @returns {void} */
+			function removeLevel(index, rowIndex) {
+				setCards((current) => current.map((card, position) => position === index
+					? { ...card, levels: card.levels.filter((_, at) => at !== rowIndex) }
+					: card));
+			}
+
+			/** @param {object} event @returns {void} */
+			function changeProvider(event) {
+				const nextId = event.target.value;
+				const next = providers.find((provider) => provider.id === nextId);
+				setProviderId(nextId);
+				setModelId(modelIdFor(next, defaultModels, ''));
+			}
+
+			/** @returns {void} */
+			function addCard() {
+				setCards((current) => current.concat([blankQuestion(nextQuestionId(current))]));
+			}
+
+			/**
+			 * Validate, call the shared Host operation through the bridge, then
+			 * remember the model choice on success.
+			 * @returns {Promise<void>} settles after the run.
+			 */
+			async function runDecision() {
+				if (running === true) return;
+				const payload = buildRunPayload(stateText, cards, activeProviderId, activeModelId);
+				if (!payload.ok) {
+					setErrorKey(payload.error);
+					setLastRun(null);
+					return;
+				}
+				const requestQuestions = snapshotCards(cards);
+				setErrorKey(null);
+				setRunning(true);
+				setLastRun(null);
+				try {
+					const response = await bridge.run(payload.value, undefined);
+					if (response !== null && typeof response === 'object' && response.ok === true) {
+						setLastRun({ questions: requestQuestions, value: response.value });
+						if (writable && activeProvider !== undefined && activeModelId !== '') {
+							const nextModels = { ...defaultModels, [activeProvider.id]: activeModelId };
+							try {
+								await configForm.mutate([{ op: 'set', path: ['defaultModels'], value: nextModels }]);
+							} catch (writeError) {
+								/* Remembering the selection is best effort; the run already succeeded. */
+							}
+						}
+					} else {
+						const failure = response !== null && typeof response === 'object' && response.error !== undefined
+							? response.error
+							: { code: 'internal', message: 'empty response', details: {} };
+						setLastRun({ questions: requestQuestions, error: failure });
+					}
+				} catch (runError) {
+					setLastRun({
+						questions: requestQuestions,
+						error: { code: 'bridge-unavailable', message: String(runError === null || runError === undefined ? 'bridge failed' : runError.message ?? runError), details: {} }
+					});
+				} finally {
+					setRunning(false);
+				}
+			}
+
+			/**
+			 * Type-specific option rows for one card.
+			 * @param {number} index - card index.
+			 * @param {object} card - the card.
+			 * @returns {object} React element.
+			 */
+			function optionRows(index, card) {
+				return h('div', { className: 'dp-q-rows' },
+					h('div', { className: 'dp-section-label' }, t('optionsTitle')),
+					card.criteria.map((row, rowIndex) => h('div', { className: 'dp-opt-row', key: rowIndex },
+						h('input', {
+							id: 'dp-q-' + index + '-opt-' + rowIndex + '-key',
+							className: 'dp-input',
+							type: 'text',
+							placeholder: t('optionKey'),
+							'aria-label': t('optionKey') + ' ' + (index + 1) + '.' + (rowIndex + 1),
+							value: row.key,
+							onChange: (event) => updateOption(index, row, { key: event.target.value })
+						}),
+						h('input', {
+							id: 'dp-q-' + index + '-opt-' + rowIndex + '-desc',
+							className: 'dp-input dp-opt-desc',
+							type: 'text',
+							placeholder: t('optionDescription'),
+							'aria-label': t('optionDescription') + ' ' + (index + 1) + '.' + (rowIndex + 1),
+							value: row.description,
+							onChange: (event) => updateOption(index, row, { description: event.target.value })
+						}),
+						h('button', {
+							id: 'dp-q-' + index + '-opt-' + rowIndex + '-remove',
+							type: 'button',
+							className: 'dp-btn dp-btn-danger',
+							title: t('removeOption'),
+							'aria-label': t('removeOption') + ' ' + (rowIndex + 1),
+							onClick: () => removeOption(index, row)
+						}, '×')
+					)),
+					h('div', { className: 'dp-row-actions' },
+						h('button', {
+							id: 'dp-q-' + index + '-add-option',
+							type: 'button',
+							className: 'dp-btn',
+							onClick: () => setCards((current) => current.map((entry, position) => position === index
+								? { ...entry, criteria: entry.criteria.concat([{ key: '', description: '' }]) }
+								: entry))
+						}, t('addOption')))
+				);
+			}
+
+			/**
+			 * Level rows for one score card.
+			 * @param {number} index - card index.
+			 * @param {object} card - the card.
+			 * @returns {object} React element.
+			 */
+			function levelRows(index, card) {
+				return h('div', { className: 'dp-q-rows' },
+					h('div', { className: 'dp-section-label' }, t('levelsTitle')),
+					card.levels.map((level, rowIndex) => h('div', { className: 'dp-opt-row dp-level-row', key: rowIndex },
+						h('input', {
+							id: 'dp-q-' + index + '-level-' + rowIndex,
+							className: 'dp-input',
+							type: 'text',
+							placeholder: t('levelLabel'),
+							'aria-label': t('levelLabel') + ' ' + (index + 1) + '.' + (rowIndex + 1),
+							value: level,
+							onChange: (event) => updateLevel(index, rowIndex, event.target.value)
+						}),
+						h('button', {
+							id: 'dp-q-' + index + '-level-' + rowIndex + '-remove',
+							type: 'button',
+							className: 'dp-btn dp-btn-danger',
+							title: t('removeLevel'),
+							'aria-label': t('removeLevel') + ' ' + (rowIndex + 1),
+							onClick: () => removeLevel(index, rowIndex)
+						}, '×')
+					)),
+					h('div', { className: 'dp-row-actions' },
+						h('button', {
+							id: 'dp-q-' + index + '-add-level',
+							type: 'button',
+							className: 'dp-btn',
+							onClick: () => setCards((current) => current.map((entry, position) => position === index
+								? { ...entry, levels: entry.levels.concat(['']) }
+								: entry))
+						}, t('addLevel')))
+				);
+			}
+
+			/**
+			 * One question card.
+			 * @param {object} card - card data.
+			 * @param {number} index - card index.
+			 * @returns {object} React element.
+			 */
+			function questionCard(card, index) {
+				return h('div', { className: 'dp-card dp-play-card', key: index },
+					h('div', { className: 'dp-q-head' },
+						h('span', { className: 'dp-q-index' }, t('questionLabel') + ' ' + (index + 1)),
+						h('input', {
+							id: 'dp-q-' + index + '-id',
+							className: 'dp-input',
+							type: 'text',
+							placeholder: t('questionIdPlaceholder'),
+							'aria-label': t('questionId') + ' ' + (index + 1),
+							value: card.id,
+							onChange: (event) => updateCard(card, { id: event.target.value })
+						}),
+						h('button', {
+							id: 'dp-q-' + index + '-remove',
+							type: 'button',
+							className: 'dp-btn dp-btn-danger',
+							title: t('removeQuestion'),
+							'aria-label': t('removeQuestion') + ' ' + (index + 1),
+							disabled: cards.length <= 1,
+							onClick: () => removeCard(index)
+						}, '×')
+					),
+					h('div', { className: 'dp-seg', role: 'group', 'aria-label': t('questionLabel') + ' ' + (index + 1) },
+						QUESTION_TYPES.map((type) => h('button', {
+							id: 'dp-q-' + index + '-type-' + type,
+							key: type,
+							type: 'button',
+							className: 'dp-seg-btn',
+							'data-dp-type': type,
+							'aria-pressed': card.type === type,
+							onClick: () => updateCard(card, withQuestionType(card, type))
+						}, type === 'noul' ? t('typeNoul') : type === 'choice' ? t('typeChoice') : t('typeScore')))),
+					h('div', { className: 'dp-field' },
+						h('label', { htmlFor: 'dp-q-' + index + '-instructions' }, t('instructions')),
+						h('textarea', {
+							id: 'dp-q-' + index + '-instructions',
+							className: 'dp-textarea',
+							placeholder: t('instructionsPlaceholder'),
+							value: card.instructions,
+							onChange: (event) => updateCard(card, { instructions: event.target.value })
+						})
+					),
+					card.type === 'choice' ? optionRows(index, card) : null,
+					card.type === 'score' ? levelRows(index, card) : null
+				);
+			}
+
+			const panelHint = snapshot !== undefined && snapshot.status === 'unavailable'
+				? t('configUnavailable')
+				: snapshot !== undefined && snapshot.status === 'loading'
+					? t('loadFailed')
+					: providers.length === 0
+						? t('noProvidersHint')
+						: !writable
+							? t('readonlyHint')
+							: t('runHint');
+
+			return h('div', { className: 'dp-play' },
+				h('div', { className: 'dp-play-head' },
+					h('div', { className: 'dp-play-title' }, t('runTitle')),
+					h('div', { className: 'dp-play-hint' }, panelHint)
+				),
+				h('div', { className: 'dp-card dp-play-toolbar' },
+					h('div', { className: 'dp-field' },
+						h('label', { htmlFor: 'dp-run-provider' }, t('provider')),
+						h('select', {
+							id: 'dp-run-provider',
+							className: 'dp-select',
+							value: activeProviderId,
+							disabled: running === true || providers.length === 0,
+							onChange: changeProvider
+						},
+							providers.length === 0
+								? h('option', { value: '' }, '—')
+								: providers.map((provider) => h('option', { key: provider.id, value: provider.id }, provider.displayName === undefined ? provider.id : provider.displayName))
+						)
+					),
+					h('div', { className: 'dp-field' },
+						h('label', { htmlFor: 'dp-run-model' }, t('model')),
+						h('select', {
+							id: 'dp-run-model',
+							className: 'dp-select',
+							value: activeModelId,
+							disabled: running === true || models.length === 0,
+							onChange: (event) => setModelId(event.target.value)
+						},
+							models.length === 0
+								? h('option', { value: '' }, t('noModels'))
+								: models.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label === undefined || entry.label === '' ? entry.id : entry.label))
+						)
+					),
+					h('button', {
+						id: 'dp-run-submit',
+						type: 'button',
+						className: 'dp-btn dp-btn-primary',
+						'aria-busy': running,
+						disabled: !canRun,
+						onClick: () => { void runDecision(); }
+					}, running ? t('running') : t('run'))
+				),
+				errorKey === null ? null : h('div', { className: 'dp-error' }, t(errorKey)),
+				h('div', { className: 'dp-play-grid' },
+					h('div', { className: 'dp-play-main' },
+						h('div', { className: 'dp-card dp-play-card' },
+							h('div', { className: 'dp-section-label' }, t('stateLabel')),
+							h('textarea', {
+								id: 'dp-run-state',
+								className: 'dp-textarea',
+								placeholder: t('statePlaceholder'),
+								value: stateText,
+								onChange: (event) => setStateText(event.target.value)
+							})
+						),
+						h('div', { className: 'dp-section' },
+							h('div', { className: 'dp-section-label' }, t('questionsTitle')),
+							cards.map(questionCard),
+							h('div', { className: 'dp-footer' },
+								h('button', {
+									id: 'dp-add-question',
+									type: 'button',
+									className: 'dp-btn',
+									onClick: addCard
+								}, t('addQuestion')))
+						)
+					),
+					h('aside', { className: 'dp-play-aside' },
+						h('div', { className: 'dp-section-label', style: { padding: 0 } }, t('resultsTitle')),
+						h('div', { className: 'dp-card' },
+							h(ResultPane, { run: lastRun, t })
+						)
+					)
+				)
+			);
+		}
+
 		return {
-			inject: ['slots', 'locale', 'configForms', 'remote', 'remote.credentials'],
+			inject: ['slots', 'locale', 'configForms', 'remote', 'remote.credentials', 'connection', 'sidebarRightTabs', 'sidebarRight'],
 			apply(ctx) {
 				const t = ctx.locale.bind(NS);
 				ctx.effect(() => ctx.locale.register(NS, DICT), 'decision-playground: settings copy');
@@ -1311,6 +2254,54 @@ window.__ModuleLoader__.load({
 				// detail page under Components as 「决策台 ›」.
 				const configForm = ctx.configForms.get(ENTRY_ID);
 				const remoteCredentials = { credentials: ctx.remote.credentials };
+				// M4: the panel calls one Host operation through the transport-neutral
+				// `connection.rpc` pair (Host `connection.rpc.handle`, browser
+				// `connection.rpc.call`). A generated Typert Remote is not available to a
+				// third-party bundle, and a session command would need an Agent context
+				// this global panel does not have. The adapter's failure result is passed
+				// through unchanged, so the panel can map stable codes to locale copy.
+				const connection = ctx.connection;
+				const bridge = {
+					run: (request, signal) => {
+						const rpc = connection === null || connection === undefined ? undefined : connection.rpc;
+						if (rpc === undefined || rpc === null || typeof rpc.call !== 'function') {
+							return Promise.resolve({
+								ok: false,
+								error: { code: 'bridge-unavailable', message: 'Host RPC bridge is unavailable', details: {} }
+							});
+						}
+						return rpc.call(RUN_CHANNEL, RUN_ENDPOINT, request, signal);
+					}
+				};
+				// The panel is a page type, not a resource viewer: it registers the type
+				// (so it appears on the right sidebar's guide/add page) and the two keyed
+				// slots that draw its body and chip. Guarded so a context without the
+				// right sidebar (a mount probe, a non-web composition) still loads the
+				// settings page.
+				if (ctx.sidebarRightTabs !== undefined && ctx.sidebarRight !== undefined) {
+					ctx.effect(() => ctx.sidebarRightTabs.register({
+						id: PANEL_TAB_ID,
+						kind: PANEL_TAB_KIND,
+						title: () => t('tabTitle'),
+						guide: [{
+							id: 'open',
+							order: 40,
+							title: () => t('tabTitle'),
+							description: () => t('tabGuide')
+						}]
+					}), 'decision-playground: right-sidebar tab type');
+					ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+						name: 'sidebar.right.pane.tab',
+						key: PANEL_TAB_ID,
+						locale: NS,
+						inject: (sessionId) => ({ sessionId, configForm, bridge, t })
+					}, DecisionPanel));
+					ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+						name: 'sidebar.right.pane.tab.title',
+						key: PANEL_TAB_ID,
+						locale: NS
+					}, DecisionPanelTitle));
+				}
 				ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
 					name: 'plugins.row.config',
 					key: ROW_CONFIG_KEY,

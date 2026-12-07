@@ -3,11 +3,17 @@
  * M2 scope: the provider/model configuration model plus the small pure helpers the
  * browser settings page and (from M3) the adapter share.
  *
- * M3 scope (this version): the network adapter `runDecision`. It resolves a provider
+ * M3 scope: the network adapter `runDecision`. It resolves a provider
  * spec and its credentials through `ctx.credentials.resolve` (the same reference a
  * settings page writes), expands the endpoint template, sends the System One request,
  * normalizes the answer list, and maps failures to stable codes. Credential values
  * stay in this process: they are never persisted, logged, or attached to an error.
+ *
+ * M4 scope (this version): one shared operation (`createDecisionOperation`) behind
+ * both callers the user-actions guidance asks for — the right-sidebar panel through
+ * the transport-neutral `ctx.connection.rpc` channel, and the `decision_run` agent
+ * tool. The operation re-reads the volatile provider configuration on every call, so
+ * settings edits apply without a plugin restart.
  *
  * Configuration is persisted by the profile's config editor through the settings
  * form (`@deepseek-ai/dsh-settings`); fields are declared volatile so the browser
@@ -398,6 +404,12 @@ export function apply(ctx, config) {
 		if (problem !== undefined) throw new Error(`${ENTRY_ID}: ${problem}`);
 		return candidate;
 	});
+	// M4: the panel and the agent tool share one operation. The operation is the
+	// only place a request is normalized, so both callers produce the same wire
+	// body and the same error codes.
+	const operation = createDecisionOperation(createDecisionRunner(ctx, config));
+	registerDecisionRunTool(ctx, operation);
+	registerDecisionBridge(ctx, operation);
 	ctx.inject(["settings"], (child) => {
 		const settings = child.get("settings");
 		child.effect(() => {
@@ -1125,14 +1137,19 @@ export async function runDecision(request, options = {}) {
  * @returns {(request: object, overrides?: object) => Promise<object>} a runner bound to this instance.
  */
 export function createDecisionRunner(ctx, config) {
-	const loaded = dedupeProviders(readProviders(config));
-	const base = {
-		providers: loaded.providers,
-		defaultProvider: readField(config === null || typeof config !== "object" ? undefined : config.defaultProvider),
-		defaultModels: readField(config === null || typeof config !== "object" ? undefined : config.defaultModels),
-		timeoutMs: readField(config === null || typeof config !== "object" ? undefined : config.timeoutMs)
-	};
 	return (request, overrides = {}) => {
+		// Read the volatile configuration on every call: `providers`,
+		// `defaultProvider`, `defaultModels` and `timeoutMs` are declared volatile
+		// (schema.js), so the Loader updates their stable references in place instead
+		// of re-applying the plugin. A runner that captured the first snapshot would
+		// keep using providers deleted or added in the settings page until restart.
+		const loaded = dedupeProviders(readProviders(config));
+		const base = {
+			providers: loaded.providers,
+			defaultProvider: readField(config === null || typeof config !== "object" ? undefined : config.defaultProvider),
+			defaultModels: readField(config === null || typeof config !== "object" ? undefined : config.defaultModels),
+			timeoutMs: readField(config === null || typeof config !== "object" ? undefined : config.timeoutMs)
+		};
 		const merged = isObject(overrides) ? overrides : {};
 		const resolveCredential = typeof merged.resolveCredential === "function"
 			? merged.resolveCredential
@@ -1144,4 +1161,334 @@ export function createDecisionRunner(ctx, config) {
 			};
 		return runDecision(request, { ...base, ...merged, resolveCredential });
 	};
+}
+
+/* ================================================================== *
+ * M4 shared operation: one request implementation, two callers
+ * ================================================================== */
+
+/**
+ * Absolute Channel of the Host RPC bridge the panel calls.
+ *
+ * This is the transport-neutral `connection.rpc` channel (not a generated Typert
+ * Remote): `HostConnectionRpc.handle` registers one authenticated prefix and the
+ * browser's `ClientConnectionRpc.call` posts to `<channel>/<endpoint>`. It is the
+ * same public pair the carrier itself uses, so a third-party bundle needs no
+ * build-time Remote contribution.
+ */
+export const DECISION_RPC_CHANNEL = "/decision-playground";
+
+/** The only endpoint the bridge accepts. */
+export const DECISION_RPC_ENDPOINT = "run";
+
+/** Name of the agent-facing tool. */
+export const DECISION_TOOL_NAME = "decision_run";
+
+/**
+ * Convert the tool / bridge input map into the local question list accepted by
+ * {@link runDecision}.
+ *
+ * Both callers send `questions` as an object keyed by question id (that is the
+ * shape a model writes and a panel serializes naturally), while the adapter and
+ * the wire body take the ordered array of DESIGN §3. This is the one conversion
+ * point; it validates the same fields the adapter would validate later so a bad
+ * question does not depend on which caller produced it.
+ * @param {unknown} questions - object keyed by question id.
+ * @returns {object[]} ordered local questions.
+ * @throws {DecisionError} `bad-request` for a malformed map or question.
+ */
+export function normalizeQuestionRecord(questions) {
+	if (!isObject(questions)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "questions must be an object keyed by question id");
+	}
+	const ids = Object.keys(questions);
+	if (ids.length === 0) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "At least one question is required");
+	}
+	const list = [];
+	for (const id of ids) {
+		if (typeof id !== "string" || !QUESTION_ID_PATTERN.test(id)) {
+			throw new DecisionError(
+				DECISION_ERROR_CODES.badRequest,
+				`Question id ${JSON.stringify(id)} must match ${String(QUESTION_ID_PATTERN)}`
+			);
+		}
+		const question = questions[id];
+		if (!isObject(question)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" must be an object`);
+		}
+		if (!QUESTION_TYPES.has(question.type)) {
+			throw new DecisionError(
+				DECISION_ERROR_CODES.badRequest,
+				`Question "${id}" has unsupported type ${JSON.stringify(question.type)}`
+			);
+		}
+		if (!isNonEmptyString(question.instructions)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs instructions`);
+		}
+		const entry = { id, type: question.type, instructions: question.instructions };
+		if (question.type === "choice" && question.criteria !== undefined) {
+			if (!isObject(question.criteria)) {
+				throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" criteria must be an option map`);
+			}
+			const criteria = {};
+			for (const [option, description] of Object.entries(question.criteria)) {
+				if (option.trim() === "") {
+					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" has an empty option key`);
+				}
+				if (typeof description !== "string") {
+					throw new DecisionError(
+						DECISION_ERROR_CODES.badRequest,
+						`Question "${id}" option "${option}" needs a text description`
+					);
+				}
+				criteria[option] = description;
+			}
+			entry.criteria = criteria;
+		}
+		if (question.type === "score") {
+			const levels = question.levels === undefined && Array.isArray(question.criteria) ? question.criteria : question.levels;
+			if (levels !== undefined) {
+				if (!Array.isArray(levels) || levels.length === 0) {
+					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" levels must be a non-empty list`);
+				}
+				entry.levels = levels.map((level) => {
+					if (!isNonEmptyString(level)) {
+						throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs a text label for every level`);
+					}
+					return level;
+				});
+			}
+		}
+		list.push(entry);
+	}
+	return list;
+}
+
+/**
+ * Validate and normalize one shared-operation input.
+ * @param {unknown} input - `{ state, questions, provider?, model? }`.
+ * @returns {{state: string, questions: object[], provider?: string, model?: string}} the adapter request.
+ * @throws {DecisionError} `bad-request` for a malformed input.
+ */
+export function normalizeDecisionInput(input) {
+	if (!isObject(input)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Decision request must be an object");
+	}
+	if (typeof input.state !== "string") {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Decision request state must be a string");
+	}
+	const request = { state: input.state, questions: normalizeQuestionRecord(input.questions) };
+	if (isNonEmptyString(input.provider)) request.provider = input.provider.trim();
+	else if (input.provider !== undefined) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "provider must be a non-empty string when supplied");
+	}
+	if (isNonEmptyString(input.model)) request.model = input.model.trim();
+	else if (input.model !== undefined) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "model must be a non-empty string when supplied");
+	}
+	return request;
+}
+
+/**
+ * Wrap a decision runner as the one operation both M4 callers invoke.
+ *
+ * The panel's RPC bridge and the `decision_run` tool call this exact function;
+ * that is what makes the "one operation, two callers" rule in `user-actions.md`
+ * true at runtime rather than only in the file layout.
+ * @param {(request: object, options?: object) => Promise<object>} runner - `createDecisionRunner` result.
+ * @returns {(input: object, options?: {signal?: AbortSignal}) => Promise<object>} the shared operation.
+ */
+export function createDecisionOperation(runner) {
+	if (typeof runner !== "function") throw new TypeError("createDecisionOperation needs a runner function");
+	return async (input, options = {}) => {
+		const request = normalizeDecisionInput(input);
+		const signal = isObject(options) ? options.signal : undefined;
+		if (signal !== undefined && signal.aborted === true) {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Decision request was cancelled");
+		}
+		return runner(request);
+	};
+}
+
+/**
+ * Project a failure into the `ConnectionRpcFailure` shape the browser's
+ * `connection.rpc.call` resolves with. Only the safe fields travel: no
+ * credential value, and no provider text that has not already been redacted by
+ * the adapter.
+ * @param {unknown} error - a thrown value from the operation.
+ * @returns {{ok: false, error: {code: string, message: string, details: object}}} the RPC failure.
+ */
+export function decisionFailurePayload(error) {
+	if (error instanceof DecisionError) {
+		const details = {};
+		if (error.status !== undefined) details.status = error.status;
+		if (error.retryAfterMs !== undefined) details.retryAfterMs = error.retryAfterMs;
+		if (error.attempts !== undefined) details.attempts = error.attempts;
+		return { ok: false, error: { code: error.code, message: error.message, details } };
+	}
+	return {
+		ok: false,
+		error: { code: "internal", message: "Decision request failed", details: {} }
+	};
+}
+
+/**
+ * The Host side of the panel bridge: one authenticated `connection.rpc` channel.
+ * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
+ * @returns {(endpoint: string, payload: unknown, signal: AbortSignal) => Promise<object>} the RPC handler.
+ */
+export function createDecisionBridge(operation) {
+	return async (endpoint, payload) => {
+		if (endpoint !== DECISION_RPC_ENDPOINT) {
+			return {
+				ok: false,
+				error: { code: "not-found", message: `Unknown decision endpoint ${JSON.stringify(endpoint)}`, details: {} }
+			};
+		}
+		try {
+			return { ok: true, value: await operation(payload) };
+		} catch (error) {
+			return decisionFailurePayload(error);
+		}
+	};
+}
+
+/** One normalized answer of the tool result. */
+const ANSWER_RESULT_SCHEMA = {
+	type: "object",
+	properties: {
+		id: { type: "string" },
+		type: { type: "string", enum: ["noul", "choice", "score"] },
+		choice: { type: "string" },
+		score: { type: "number" },
+		noul: { type: "number" },
+		probabilities: { type: "object" },
+		legend: { type: "object" },
+		confidence: { type: "number" }
+	},
+	required: ["id", "type"],
+	additionalProperties: false
+};
+
+/** Result schema of `decision_run`; kept flat to stay inside the supported subset. */
+const DECISION_TOOL_OUTPUT_SCHEMA = {
+	type: "object",
+	properties: {
+		answers: { type: "array", items: ANSWER_RESULT_SCHEMA },
+		usage: { type: "object" },
+		provider: { type: "string" },
+		model: { type: "string" },
+		attempts: { type: "integer" },
+		status: { type: "integer" },
+		latencyMs: { type: "integer" }
+	},
+	required: ["answers", "provider", "model", "attempts", "status", "latencyMs"],
+	additionalProperties: false
+};
+
+const DECISION_TOOL_DESCRIPTION = [
+	"Run one System One decision request against a configured provider (Jev, Clef, or a custom endpoint).",
+	"`questions` maps a question id to { type, instructions, criteria?, levels? }:",
+	"noul answers with a 0..1 probability; choice answers with the selected option key plus option probabilities (criteria maps option key to its description);",
+	"score answers with a 0..1 score plus level probabilities and legend (levels is the ordered list of level labels, index i matching probability key \"i\").",
+	"The provider and model default to the plugin configuration. Results return answers, provider, model, attempts, status, latencyMs, and usage when the provider reports it.",
+	"Credential, configuration, rate-limit, timeout, network, and provider failures are returned as tool errors with a stable code."
+].join(" ");
+
+/**
+ * Build the `decision_run` tool definition. The model-facing schema names the
+ * three question types and their type-specific fields, because that is the part
+ * a caller cannot infer from the tool name.
+ * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
+ * @returns {object} a ToolDefinition for `ctx.tools.register`.
+ */
+export function createDecisionTool(operation) {
+	return {
+		name: DECISION_TOOL_NAME,
+		description: DECISION_TOOL_DESCRIPTION,
+		parameters: {
+			type: "object",
+			properties: {
+				state: { type: "string", description: "Shared context the provider reasons over." },
+				questions: {
+					type: "object",
+					description: "Question id -> question. Ids match [A-Za-z0-9_.-]{1,100}.",
+					additionalProperties: {
+						type: "object",
+						properties: {
+							type: { type: "string", enum: ["noul", "choice", "score"] },
+							instructions: { type: "string" },
+							criteria: { type: "object", description: "choice: option key -> description." },
+							levels: { type: "array", items: { type: "string" }, description: "score: ordered level labels." }
+						},
+						required: ["type", "instructions"],
+						additionalProperties: false
+					}
+				},
+				provider: {
+					type: "string",
+					description: "Configured provider id; defaults to the configured default provider."
+				},
+				model: {
+					type: "string",
+					description: "Model id; defaults to the provider's remembered model or first catalog entry."
+				}
+			},
+			required: ["state", "questions"],
+			additionalProperties: false
+		},
+		output: {
+			schema: DECISION_TOOL_OUTPUT_SCHEMA,
+			render(_args, value) {
+				return [{ type: "text", text: JSON.stringify(value) }];
+			}
+		},
+		async execute(args, exec) {
+			return await operation(args, { signal: exec === undefined || exec === null ? undefined : exec.signal });
+		}
+	};
+}
+
+/**
+ * Register `decision_run` on the `tools` service. The Host's plugin `inject`
+ * already names `tools`; the guard keeps a hand-built context (a mount probe
+ * with only configuration services) loadable.
+ * @param {object} ctx - plugin context.
+ * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
+ * @returns {(() => void)|undefined} the registry disposer when one was created.
+ */
+export function registerDecisionRunTool(ctx, operation) {
+	const tools = ctx === null || typeof ctx !== "object" ? undefined : ctx.tools;
+	if (tools === undefined || typeof tools.register !== "function") return undefined;
+	const register = () => tools.register(createDecisionTool(operation));
+	if (typeof ctx.effect === "function") return ctx.effect(register, "decision-playground: decision_run tool");
+	return register();
+}
+
+/**
+ * Register the panel bridge on the optional `connection` service. A deployment
+ * without the browser carrier (or a probe context) simply has no bridge; the
+ * tool path keeps working.
+ * @param {object} ctx - plugin context.
+ * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
+ * @returns {void}
+ */
+export function registerDecisionBridge(ctx, operation) {
+	if (ctx === null || typeof ctx !== "object" || typeof ctx.inject !== "function") return;
+	ctx.inject(["connection"], (child) => {
+		const connection = child === null || typeof child !== "object"
+			? undefined
+			: typeof child.get === "function"
+				? child.get("connection")
+				: child.connection;
+		const rpc = connection === null || typeof connection !== "object" ? undefined : connection.rpc;
+		if (rpc === undefined || rpc === null || typeof rpc.handle !== "function") return;
+		const register = () => rpc.handle(DECISION_RPC_CHANNEL, createDecisionBridge(operation));
+		if (typeof child.effect === "function") {
+			child.effect(register, "decision-playground: decision RPC bridge");
+			return;
+		}
+		void register();
+	});
 }
