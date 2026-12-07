@@ -85,7 +85,11 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 
 允许同时存在多个 `kind` 相同、端点相同的提供商（例如两家 Clef 账号、两家 Jev），它们的凭据**互不共享**：
 
-- Provider ID 必须唯一：新建时表单校验「ID 已存在」并拒绝保存（`upsertProvider` 以 id 为键，同 id 只会覆盖同一行）。
+- **Provider ID 必须唯一**（v1.2.7 起 Host 侧也强制）：
+  - 表单：新建时校验「已有其他提供商使用这个 ID。」并拒绝保存（`upsertProvider` 以 id 为键，同 id 只会覆盖同一行，不会新增行）。
+  - 写入路径：Host 的配置级校验 `validateProviderList` 逐行要求 id 合法（`^[a-z][a-z0-9._-]{0,63}$`，**空 id 同样拒绝**）且列表内不重复；设置页每次保存都先过这道校验，重复 id 的配置被拒绝、不会写进 profile patch，报错点名 `Provider id "<id>" is used by more than one provider`。
+  - 载入路径：历史或被手改的 profile patch 若已带重复 id，插件**不拒绝启动**——保留每个 id 的首行、忽略后续行，并写一条 WARN 日志（`decision-playground: ignoring duplicate provider id(s) <ids> ...`）。设置页里会看到重复的两行；再次保存时只要还带着重复 id 就会被 Host 拒绝，删掉多余那行即可。
+  - 语法以 `PROVIDER_ID_PATTERN`（`^[a-z][a-z0-9._-]{0,63}$`）为准：存量配置里不符合该语法的历史 id 载入不报错，但设置页保存会被拒绝，删掉该行后才能保存。
 - 凭据引用按**每一行自己的 Provider ID** 派生：`DECISION_PLAYGROUND_<ID>_API_KEY`，`clef` 类再加 `DECISION_PLAYGROUND_<ID>_ACCOUNT_ID`。第二家 Clef（id `clef-2`）因此写入/读取 `DECISION_PLAYGROUND_CLEF_2_API_KEY` 与 `DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID`，不会碰第一家的值。
 - **只有内置原生行**（id 恰为 `jev` / `clef` 的那一行）保留原有复用：`clef` 原生行继续用凭据中心的 `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`；`jev` 原生行用 `DECISION_PLAYGROUND_JEV_API_KEY`。
 - 行内若残留指向凭据中心共享名（`CLOUDFLARE_*`）的非原生引用，读取状态与保存时都按该行 id 重新派生，避免两行争用同一个值。

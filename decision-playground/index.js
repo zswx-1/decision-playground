@@ -34,6 +34,17 @@ export function isCredentialRefName(value) {
 	return typeof value === "string" && CREDENTIAL_REF_PATTERN.test(value);
 }
 
+/**
+ * The grammar of a provider id: one lowercase letter, then up to 63 characters
+ * from `a-z0-9._-`. The client form, `validateProvider` and the config-level
+ * `validateProviderList` quote one rule, so a row the form refuses is the same row
+ * a write cannot store.
+ */
+export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/;
+
+/** Message for every provider id outside {@link PROVIDER_ID_PATTERN}, the empty string included. */
+export const PROVIDER_ID_MESSAGE = "Provider id must start with a lowercase letter";
+
 const ModelEntry = z.object({
 	label: z.string().required(),
 	id: z.string().required()
@@ -75,8 +86,97 @@ export function readField(value) {
  * @returns {object[]} providers, empty when unset.
  */
 export function readProviders(config) {
-	const providers = readField(config === undefined ? undefined : config.providers);
+	const source = config === null || typeof config !== "object" ? undefined : config.providers;
+	const providers = readField(source);
 	return Array.isArray(providers) ? providers : [];
+}
+
+/**
+ * The provider id of one row, or undefined when the row carries no usable id.
+ * @param {unknown} spec - one provider row.
+ * @returns {string|undefined} the id as stored, without normalization.
+ */
+function providerIdOf(spec) {
+	if (spec === null || typeof spec !== "object") return undefined;
+	return typeof spec.id === "string" ? spec.id : undefined;
+}
+
+/**
+ * Collect the provider ids that appear more than once in a provider list, in
+ * first-appearance order.
+ * @param {object[]} providers - provider rows.
+ * @returns {string[]} duplicated ids, empty when the list is unique.
+ */
+export function findDuplicateProviderIds(providers) {
+	const list = Array.isArray(providers) ? providers : [];
+	const seen = new Set();
+	const duplicates = [];
+	for (const spec of list) {
+		const id = providerIdOf(spec);
+		if (id === undefined) continue;
+		if (!seen.has(id)) {
+			seen.add(id);
+			continue;
+		}
+		if (!duplicates.includes(id)) duplicates.push(id);
+	}
+	return duplicates;
+}
+
+/**
+ * Configuration-level rule above {@link validateProvider}: a provider id is the key
+ * two rows derive one credential reference from, so a list may not repeat one.
+ *
+ * This is the Host's own gate. The client form already refuses a duplicate row, but a
+ * hand-edited profile patch reaches the Host without passing through the form. The id
+ * rule is the same {@link PROVIDER_ID_PATTERN} the form and `validateProvider` use, and
+ * an empty id is refused rather than compared as a value of its own.
+ * @param {object[]} providers - the provider rows of a candidate configuration.
+ * @returns {string|undefined} a message naming the first problem, or undefined.
+ */
+export function validateProviderList(providers) {
+	const list = Array.isArray(providers) ? providers : [];
+	for (const spec of list) {
+		const id = providerIdOf(spec);
+		if (id === undefined || !PROVIDER_ID_PATTERN.test(id)) return PROVIDER_ID_MESSAGE;
+	}
+	const duplicate = findDuplicateProviderIds(list)[0];
+	if (duplicate !== undefined) return `Provider id "${duplicate}" is used by more than one provider`;
+	return undefined;
+}
+
+/**
+ * Detach the provider list a running instance may use: the first row of an id wins
+ * and later rows of that id are ignored.
+ *
+ * Activation never refuses a stored configuration. A profile patch edited by hand may
+ * already repeat an id, and refusing to start would hide the whole plugin instead of
+ * the one row. {@link validateProviderList} is the write-path gate (the config editor
+ * resolves every candidate through this fiber's config hooks before persisting it);
+ * this function is the load-path rule that keeps a stale duplicate harmless.
+ * @param {object[]} providers - provider rows as stored.
+ * @returns {{providers: object[], duplicateIds: string[]}} the kept rows and the ids
+ *   that were ignored because an earlier row already owns them.
+ */
+export function dedupeProviders(providers) {
+	const list = Array.isArray(providers) ? providers : [];
+	const seen = new Set();
+	const kept = [];
+	const duplicateIds = [];
+	for (const spec of list) {
+		const id = providerIdOf(spec);
+		if (id === undefined) {
+			kept.push(spec);
+			continue;
+		}
+		if (seen.has(id)) {
+			if (!duplicateIds.includes(id)) duplicateIds.push(id);
+			continue;
+		}
+		seen.add(id);
+		kept.push(spec);
+	}
+	return { providers: kept, duplicateIds };
 }
 
 /**
@@ -247,7 +347,7 @@ export function reconcileModel(modelList, current) {
  */
 export function validateProvider(spec) {
 	if (spec === undefined || spec === null) return "Provider is missing";
-	if (typeof spec.id !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(spec.id)) return "Provider id must start with a lowercase letter";
+	if (typeof spec.id !== "string" || !PROVIDER_ID_PATTERN.test(spec.id)) return PROVIDER_ID_MESSAGE;
 	if (typeof spec.displayName !== "string" || spec.displayName.trim() === "") return "Display name is required";
 	if (typeof spec.endpoint !== "string" || !spec.endpoint.startsWith("/")) return "Endpoint must start with /";
 	if (typeof spec.baseUrl !== "string" || !/^https?:\/\//.test(spec.baseUrl)) return "API address must start with http:// or https://";
@@ -258,12 +358,41 @@ export function validateProvider(spec) {
 }
 
 /**
- * Register the settings-page presentation policy: this bundle ships its own page, so
- * the Plugins page must not also generate a schema form for it.
+ * Register the settings-page presentation policy and the two configuration rules
+ * that cannot be expressed by the Config schema:
+ *
+ * - load defense: a stored list that repeats an id activates with the first row of
+ *   each id and a warning (`dedupeProviders`) instead of refusing to start. The
+ *   effective provider list of this instance is `dedupeProviders(readProviders(config))
+ *   .providers` — the M3 adapter must read providers through that pair, so a
+ *   hand-edited duplicate cannot reach a second credential-reference consumer.
+ * - write gate: the config editor resolves every candidate write through this
+ *   fiber's `internal/config` waterfall before it persists the profile patch, so a
+ *   candidate with an empty, malformed or repeated id is refused there
+ *   (`validateProviderList`). The schema itself stays permissive on purpose:
+ *   cordis validates the stored config through the same schema at activation, and a
+ *   hard schema failure would take the whole plugin down instead of the one row.
+ *   This listener only exists while this instance runs, so a duplicate that is
+ *   already on disk still loads once and is then visible in the settings form.
+ *
  * @param {object} ctx - the plugin context.
- * @param {object} _config - the validated configuration; unused in M2.
+ * @param {object} config - the validated configuration passed to `apply`.
  */
-export function apply(ctx, _config) {
+export function apply(ctx, config) {
+	const loaded = dedupeProviders(readProviders(config));
+	if (loaded.duplicateIds.length > 0) {
+		ctx.logger.warn(
+			`${ENTRY_ID}: ignoring duplicate provider id(s) ${loaded.duplicateIds.join(", ")}; ` +
+			`${loaded.providers.length} provider row(s) kept, the first row of an id wins`
+		);
+	}
+	ctx.on("internal/config", (fiber, next) => {
+		const candidate = next();
+		if (fiber !== ctx.fiber) return candidate;
+		const problem = validateProviderList(readProviders(candidate));
+		if (problem !== undefined) throw new Error(`${ENTRY_ID}: ${problem}`);
+		return candidate;
+	});
 	ctx.inject(["settings"], (child) => {
 		const settings = child.get("settings");
 		child.effect(() => {

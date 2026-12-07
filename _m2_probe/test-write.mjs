@@ -96,5 +96,29 @@ check('second clef shares no ref with the native row', (() => {
 check('second clef refs pass the grammar', [secondClef.credentialRef, secondClef.extraCredentialRef].every((ref) => REF.test(ref)), JSON.stringify([secondClef.credentialRef, secondClef.extraCredentialRef]));
 check('second clef payload carries no secret', !JSON.stringify(withSecondClef).includes(secretLike));
 
+
+/**
+ * v1.2.7: the Host refuses a candidate provider list that repeats an id. The page's
+ * own save payload is unique by construction (`upsertProvider` keys on id), so the
+ * gate only ever fires for a list another writer produced — a hand-edited profile
+ * patch, or an older client.
+ */
+const payloadIds = nextProviders.map((provider) => provider.id);
+check('page save payload has no duplicate id', new Set(payloadIds).size === payloadIds.length, JSON.stringify(payloadIds));
+check('page save payload passes the Host list gate', m.validateProviderList(nextProviders) === undefined, String(m.validateProviderList(nextProviders)));
+check('page save payload with two clef rows also passes', m.validateProviderList(withSecondClef.providers) === undefined, String(m.validateProviderList(withSecondClef.providers)));
+
+const duplicatedPayload = [...withSecondClef.providers, { ...secondClef }];
+const refusedMessage = m.validateProviderList(duplicatedPayload);
+check('duplicated save payload is refused', refusedMessage === 'Provider id "clef-2" is used by more than one provider', refusedMessage);
+check('refused message can be shown to the user', /Provider id "[^"]+" is used by more than one provider/.test(refusedMessage), refusedMessage);
+
+check('upsert replaces instead of appending a duplicate', m.upsertProvider(nextProviders, { ...acme, displayName: 'Acme again' }).length === nextProviders.length, 'n=' + m.upsertProvider(nextProviders, { ...acme, displayName: 'Acme again' }).length);
+check('a save payload with an empty id is refused', m.validateProviderList([...withSecondClef.providers, { ...acme, id: '' }]) === 'Provider id must start with a lowercase letter');
+
+const dedupedPayload = m.dedupeProviders(duplicatedPayload);
+check('load defense keeps one row of the duplicated id', dedupedPayload.providers.length === withSecondClef.providers.length && dedupedPayload.duplicateIds.join(',') === 'clef-2', 'n=' + dedupedPayload.providers.length + ' dups=' + JSON.stringify(dedupedPayload.duplicateIds));
+check('load defense keeps the first matching row', dedupedPayload.providers.filter((provider) => provider.id === 'clef-2').length === 1);
+
 console.log(results.join('\n'));
 console.log('FAILURES=' + results.filter((line) => line.startsWith('FAIL')).length);

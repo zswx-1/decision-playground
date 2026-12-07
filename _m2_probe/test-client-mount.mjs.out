@@ -59,6 +59,10 @@ PASS save keeps the existing default provider
 PASS secret goes to the derived credential ref :: ["DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY"]
 PASS form closes after save
 PASS secret never entered the config payload
+PASS v1.2.7: create form refuses an existing provider id
+PASS v1.2.7: refused duplicate writes nothing :: n=1
+PASS v1.2.7: refused duplicate keeps the form open
+PASS v1.2.7: duplicate copy is part of the client dictionary
 PASS R5: preset opens the flat prefilled form :: clef-2
 PASS R5: preset prefills display name and address :: ["Clef · Cloudflare","https://api.cloudflare.com/client/v4"]
 PASS R5: preset prefills the model catalog :: modelRows=3

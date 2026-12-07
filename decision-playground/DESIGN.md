@@ -37,7 +37,7 @@ decision-playground/
 interface ModelEntry { label: string; id: string }   // 模型目录一行：显示名 → 实际模型 id
 
 interface ProviderSpec {
-  id: string;
+  id: string;                    // 列表内唯一，Host 侧强制（§8.12）
   displayName: string;           // 设置页折叠行与下拉显示名
   kind: 'jev' | 'clef' | 'system-one';
   baseUrl: string;
@@ -97,6 +97,11 @@ Authorization: Bearer <key>
 ```
 
 凭据（走 `remote.credentials` 的 CredentialRef 通道：`describe(refs)` / `set(ref, value)` / `unset(ref)`，全部不回显明文）：自定义提供商与 Jev 用 `DECISION_PLAYGROUND_<PROVIDER_ID>_API_KEY`；**clef 复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`**，不自建 `DECISION_PLAYGROUND_CLEF_*` 别名（否则真实值永远读不到）。引用名语法 `^[A-Za-z_][A-Za-z0-9_]*$`，不能含 `/` 与 `-`，一个不合规名字会让整批 `describe` 被 Host 拒绝。
+
+Provider ID 是这份配置的唯一键（v1.2.7 用户裁定）：两行同一个 id 会派生同一个凭据引用（`DECISION_PLAYGROUND_<ID>_API_KEY`），所以列表内不允许重复。Host 侧分两条路径处理，细节见 §8.12：
+
+- **写入**：配置级校验 `validateProviderList(providers)`（在 `validateProvider` 之上）逐行要求 id 合法（`^[a-z][a-z0-9._-]{0,63}$`，空串同样拒绝）且不重复，报错点名重复的 id；`apply` 把这道校验挂在 `internal/config` 钩子上，config editor 落盘前必经，重复配置不会被写进 profile patch。
+- **载入**：不拒绝启动。`apply` 用 `dedupeProviders` 保留每个 id 的首行、忽略后续行并写 WARN 日志；`Config` schema 保持宽容，避免手改配置让整个插件加载失败。
 
 ## 3. 数据模型（问题与答案，与提供商解耦）
 
@@ -188,4 +193,9 @@ interface DecisionAnswer {
 9. **R5 预设 / 自定义入口（v1.2.5）**：`＋ 添加模型提供商` 从"直接打开空白平铺表单"改为**按钮下方展开选项**：预设模型提供商（Jev · TypeSafe、Clef · Cloudflare，按 §2 预填 kind / 显示名 / API 地址 / 端点 / 模型目录）+ 自定义模型 API（原空白表单）。Provider ID 自动生成不重复建议值（`jev-2`、`clef-2`），可改。原因：用户目检时提出"新增提供商只能从零填写、缺预设入口"；预填复用 §2 已核实的端点与模型目录，减少手填错误，且预设只预填、不锁字段。
 10. **R6 同一 kind 多提供商凭据独立（v1.2.5）**：原实现按 **kind** 复用凭据中心名——任何 `clef` 类提供商都映射到 `CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`，于是第二家 Clef 会覆盖、读取第一家的密钥（`providerCredentialRefs(kind,id)` 只看 kind，不看 id）。改为按 **Provider ID** 派生每行凭据（`DECISION_PLAYGROUND_<ID>_API_KEY`，`clef` 类加 `DECISION_PLAYGROUND_<ID>_ACCOUNT_ID`），仅内置原生行（id 恰为 `clef`，`jev` 本就用自有引用）保留凭据中心复用；行内残留的共享引用在读取与保存时按该行 id 重新派生，删除只清自有引用。原因：同 kind 多账号（两家 Cloudflare 账号、两家 Jev）是合法用法，撞引用会让密钥互相覆盖。
 11. **移除 SenseNova 预设（v1.6）**：预设区只保留 Jev · TypeSafe、Clef · Cloudflare；SenseNova 条目从 `PROVIDER_PRESETS` 删除，§2 的 YAML 示例也改为中性的 `acme-gateway` / Acme Gateway 占位（`kind: system-one`，端点与地址自定）。原因：用户裁定该厂商压根没有决策模型，留着预设没有意义。版本升 v1.6。
-
+12. **Host 侧 Provider ID 唯一性校验（bundle v1.2.7，用户裁定）**：此前 id 唯一性只在 client 新建表单里校验（`duplicateId` 文案 + 拒绝保存），`Config.providers` 是数组、schema 不做唯一性，手改 `cordis.patch.yml` 可写出重复 id，两行会派生同一个凭据引用。现在 Host 侧分两条路径：
+    - **配置级校验**：`validateProviderList(providers)`（在 `validateProvider` 之上）逐行要求 id 合法（复用 `PROVIDER_ID_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/`，空字符串同样拒绝），再查重复，报错文案 `Provider id "<id>" is used by more than one provider`。
+    - **写入路径拒绝**：`apply` 注册 `ctx.on('internal/config', ...)`；config editor 在落盘前用 `fiber.resolveConfig(next)` 走这条 waterfall，重复 id 直接抛错（`decision-playground: Provider id "..." ...`），profile patch 不会写入重复配置。
+    - **载入路径防御**：`apply` 先用 `dedupeProviders(readProviders(config))` 处理存量配置——每个 id 的首行保留、后续行忽略，并 `ctx.logger.warn` 告警，插件照常启动。
+    - **为什么不放进 schema**：cordis 在激活时也用同一份 `Config` 校验，schema 硬失败会让整个插件加载失败——正是本次要避免的"手改配置把插件搞崩"。`internal/config` 钩子只在本实例运行期间存在，于是"写入必拒、载入必容忍"两条路径各得其所。
+    - **已知取舍**：存量配置里若有不符合 `PROVIDER_ID_PATTERN` 的历史 id（例如数字开头），载入不报错，但下一次设置页保存会被 Host 拒绝，需先删掉该行；重复 id 同理（多出来的行删掉后即可保存）。

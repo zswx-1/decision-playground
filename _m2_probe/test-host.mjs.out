@@ -39,5 +39,34 @@ PASS second jev derives its own ref :: {"credentialRef":"DECISION_PLAYGROUND_JEV
 PASS two providers of one kind parse :: n=3
 PASS same-kind rows keep distinct refs :: CLOUDFLARE_AUTH_TOKEN vs DECISION_PLAYGROUND_CLEF_2_API_KEY
 PASS second clef refs pass the grammar :: ["DECISION_PLAYGROUND_CLEF_2_API_KEY","DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID"]
+PASS PROVIDER_ID_PATTERN is the documented grammar :: ^[a-z][a-z0-9._-]{0,63}$
+PASS validateProvider reuses the shared id message :: Provider id must start with a lowercase letter
+PASS id grammar accepts a slug with dots
+PASS unique provider list is accepted :: undefined
+PASS single provider passes the list check
+PASS duplicate id is rejected :: Provider id "clef" is used by more than one provider
+PASS duplicate error names the id :: Provider id "clef" is used by more than one provider
+PASS duplicate error names the same id as found
+PASS every duplicated id is listed once in order :: ["jev","clef"]
+PASS empty id is rejected
+PASS missing id is rejected
+PASS malformed id is rejected
+PASS two empty ids count as one repeated value :: [""]
+PASS empty id is refused for its syntax before uniqueness
+PASS load dedupe collapses empty ids too
+PASS ids are compared as stored strings
+PASS dedupe keeps the first row of a duplicate id :: n=2
+PASS dedupe reports the ignored id :: ["clef"]
+PASS dedupe keeps a unique list untouched
+PASS dedupe never throws on a non-array
+PASS validateProviderList never throws on a non-array
+PASS apply tolerates a duplicated stored list
+PASS apply warns about the duplicate id :: ["decision-playground: ignoring duplicate provider id(s) clef; 2 provider row(s) kept, the first row of an id wins"]
+PASS apply warns with the kept row count :: ["decision-playground: ignoring duplicate provider id(s) clef; 2 provider row(s) kept, the first row of an id wins"]
+PASS apply registers the write gate on internal/config :: ["internal/config"]
+PASS write gate rejects a duplicate candidate :: decision-playground: Provider id "clef" is used by more than one provider
+PASS write gate reports its own entry id :: decision-playground: Provider id "clef" is used by more than one provider
+PASS write gate accepts a unique candidate :: ["jev","clef"]
+PASS write gate passes other fibers through
 FAILURES=0
 VOLATILE_META=["uid","refs"]

@@ -330,6 +330,32 @@ check('secret goes to the derived credential ref', harness.setCalls.length === 1
 check('form closes after save', byId(tree, 'dp-new-id') === undefined);
 check('secret never entered the config payload', !JSON.stringify(harness.mutateOps).includes('FAKE_KEY_123'));
 
+/**
+ * v1.2.7: the create form keeps its own id-uniqueness check (fast feedback, no Host
+ * round trip). The Host gate added in this version is the second line — the form is
+ * asked to refuse an existing id here, and to write nothing when it does.
+ */
+byText(tree, 'T:addProvider').props.onClick();
+tree = harness.render();
+byText(tree, 'T:customApi').props.onClick();
+tree = harness.render();
+byId(tree, 'dp-new-id').props.onChange({ target: { value: 'jev' } });
+tree = harness.render();
+byId(tree, 'dp-new-name').props.onChange({ target: { value: 'Jev again' } });
+tree = harness.render();
+byId(tree, 'dp-new-base-url').props.onChange({ target: { value: 'https://api.typesafe.ai' } });
+tree = harness.render();
+const writesBeforeDuplicate = harness.mutateOps.length;
+byText(tree, 'T:save').props.onClick();
+await sleep(15);
+tree = harness.render();
+check('v1.2.7: create form refuses an existing provider id', textOf(tree).includes('T:duplicateId'), textOf(tree).includes('T:duplicateId') ? undefined : 'no duplicateId copy in the tree');
+check('v1.2.7: refused duplicate writes nothing', harness.mutateOps.length === writesBeforeDuplicate, 'n=' + harness.mutateOps.length);
+check('v1.2.7: refused duplicate keeps the form open', byId(tree, 'dp-new-id') !== undefined);
+byText(tree, 'T:cancel').props.onClick();
+tree = harness.render();
+check('v1.2.7: duplicate copy is part of the client dictionary', source.includes("duplicateId: '已有其他提供商使用这个 ID。'") || source.includes("duplicateId: 'Another provider already uses this ID.'"));
+
 /* R5: a preset prefills the same flat form and gets a unique provider id. */
 byText(tree, 'T:addProvider').props.onClick();
 tree = harness.render();

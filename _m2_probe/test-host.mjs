@@ -127,6 +127,90 @@ check('same-kind rows keep distinct refs', nativeClefRow.credentialRef === 'CLOU
 check('second clef refs pass the grammar', [secondClefRow.credentialRef, secondClefRow.extraCredentialRef].every((ref) => REF.test(ref)), JSON.stringify([secondClefRow.credentialRef, secondClefRow.extraCredentialRef]));
 
 
+
+/**
+ * Host-side provider id uniqueness (the user's v1.2.7 decision): the client form
+ * only refuses a duplicate when a row is created, and a hand-edited profile patch
+ * never passes through the form, so the Host validates the list itself.
+ */
+const acmeRow = { ...m.newProvider('acme', 'Acme'), baseUrl: 'https://api.acme.ai' };
+const jevRow = sample.providers[0];
+const clefRow = sample.providers[1];
+
+check('PROVIDER_ID_PATTERN is the documented grammar', m.PROVIDER_ID_PATTERN.source === '^[a-z][a-z0-9._-]{0,63}$', m.PROVIDER_ID_PATTERN.source);
+check('validateProvider reuses the shared id message', m.PROVIDER_ID_MESSAGE === 'Provider id must start with a lowercase letter', m.PROVIDER_ID_MESSAGE);
+check('id grammar accepts a slug with dots', m.PROVIDER_ID_PATTERN.test('acme-gateway.1') && m.PROVIDER_ID_PATTERN.test('acme') && m.PROVIDER_ID_PATTERN.test('a'));
+
+const uniqueMessage = m.validateProviderList([jevRow, clefRow, acmeRow]);
+check('unique provider list is accepted', uniqueMessage === undefined, String(uniqueMessage));
+check('single provider passes the list check', m.validateProviderList([acmeRow]) === undefined);
+
+const duplicateMessage = m.validateProviderList([jevRow, clefRow, { ...clefRow }]);
+check('duplicate id is rejected', typeof duplicateMessage === 'string', duplicateMessage);
+check('duplicate error names the id', duplicateMessage === 'Provider id "clef" is used by more than one provider', duplicateMessage);
+check('duplicate error names the same id as found', m.findDuplicateProviderIds([jevRow, clefRow, { ...clefRow }]).join(',') === 'clef');
+check('every duplicated id is listed once in order', JSON.stringify(m.findDuplicateProviderIds([jevRow, clefRow, { ...jevRow }, { ...clefRow }, { ...jevRow }])) === JSON.stringify(['jev', 'clef']), JSON.stringify(m.findDuplicateProviderIds([jevRow, clefRow, { ...jevRow }, { ...clefRow }, { ...jevRow }])));
+check('empty id is rejected', m.validateProviderList([jevRow, { ...acmeRow, id: '' }]) === 'Provider id must start with a lowercase letter');
+check('missing id is rejected', m.validateProviderList([jevRow, { ...acmeRow, id: undefined }]) === 'Provider id must start with a lowercase letter');
+check('malformed id is rejected', m.validateProviderList([jevRow, { ...acmeRow, id: 'Acme Gateway' }]) === 'Provider id must start with a lowercase letter');
+check('two empty ids count as one repeated value', JSON.stringify(m.findDuplicateProviderIds([{ id: '' }, { id: '' }])) === JSON.stringify(['']), JSON.stringify(m.findDuplicateProviderIds([{ id: '' }, { id: '' }])));
+check('empty id is refused for its syntax before uniqueness', m.validateProviderList([{ id: '' }, { id: '' }]) === 'Provider id must start with a lowercase letter');
+check('load dedupe collapses empty ids too', m.dedupeProviders([{ id: '' }, { id: '' }]).providers.length === 1);
+check('ids are compared as stored strings', m.findDuplicateProviderIds([{ id: 'acme' }, { id: 'Acme' }]).length === 0);
+
+/**
+ * Load defense: a stored list that already repeats an id activates deterministically
+ * instead of throwing — the first row wins and later rows are reported, so a stale
+ * duplicate cannot reach a second credential-reference consumer.
+ */
+const storedRows = [jevRow, clefRow, { ...clefRow, displayName: 'Clef (second)' }];
+const deduped = m.dedupeProviders(storedRows);
+check('dedupe keeps the first row of a duplicate id', deduped.providers.length === 2 && deduped.providers[1] === clefRow, 'n=' + deduped.providers.length);
+check('dedupe reports the ignored id', JSON.stringify(deduped.duplicateIds) === JSON.stringify(['clef']), JSON.stringify(deduped.duplicateIds));
+check('dedupe keeps a unique list untouched', (() => { const kept = m.dedupeProviders([jevRow, clefRow]); return kept.providers.length === 2 && kept.duplicateIds.length === 0; })());
+check('dedupe never throws on a non-array', m.dedupeProviders(undefined).providers.length === 0);
+check('validateProviderList never throws on a non-array', m.validateProviderList(undefined) === undefined);
+
+/**
+ * apply() carries both rules: it warns about the duplicates it just ignored and
+ * registers the write gate on the fiber's `internal/config` hook chain (the path
+ * the config editor resolves through before it persists a candidate).
+ */
+const logLines = [];
+const hookRegistrations = [];
+const applyCtx = {
+  logger: { warn: (...args) => logLines.push(args.map(String).join(' ')) },
+  fiber: { uid: 1 },
+  on: (event, listener) => { hookRegistrations.push({ event, listener }); return () => {}; },
+  inject: () => {},
+};
+let applyError;
+try { m.apply(applyCtx, { ...sample, providers: storedRows }); } catch (error) { applyError = error; }
+check('apply tolerates a duplicated stored list', applyError === undefined, applyError === undefined ? undefined : String(applyError && applyError.message));
+check('apply warns about the duplicate id', logLines.length === 1 && logLines[0].includes('duplicate provider id') && logLines[0].includes('clef'), JSON.stringify(logLines));
+check('apply warns with the kept row count', logLines[0].includes('2 provider row(s) kept'), JSON.stringify(logLines));
+check('apply registers the write gate on internal/config', hookRegistrations.length === 1 && hookRegistrations[0].event === 'internal/config', JSON.stringify(hookRegistrations.map((entry) => entry.event)));
+
+const gate = hookRegistrations[0].listener;
+const gateFor = (providers) => {
+  let outcome;
+  try {
+    outcome = gate(applyCtx.fiber, () => ({ providers }));
+  } catch (error) {
+    return String(error && error.message);
+  }
+  return outcome;
+};
+const gateDuplicate = gateFor([jevRow, clefRow, { ...clefRow }]);
+check('write gate rejects a duplicate candidate', gateDuplicate.includes('used by more than one provider') && gateDuplicate.includes('"clef"'), gateDuplicate);
+check('write gate reports its own entry id', gateDuplicate.startsWith('decision-playground: '), gateDuplicate);
+const uniqueCandidate = gateFor([jevRow, clefRow]);
+check('write gate accepts a unique candidate', uniqueCandidate !== null && typeof uniqueCandidate === 'object' && uniqueCandidate.providers.length === 2, JSON.stringify(uniqueCandidate.providers.map((row) => row.id)));
+check('write gate passes other fibers through', (() => {
+  const other = { providers: [jevRow, clefRow, { ...clefRow }] };
+  try { return gate({ uid: 2 }, () => other) === other; } catch (error) { return String(error && error.message); }
+})());
+
 console.log(results.join('\n'));
 console.log('FAILURES=' + results.filter((line) => line.startsWith('FAIL')).length);
 console.log('VOLATILE_META=' + JSON.stringify(meta === undefined ? null : Object.keys(meta)));

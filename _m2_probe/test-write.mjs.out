@@ -24,4 +24,13 @@ PASS same-kind rows hold different refs :: ["CLOUDFLARE_AUTH_TOKEN","DECISION_PL
 PASS second clef shares no ref with the native row :: ["DECISION_PLAYGROUND_CLEF_2_API_KEY","DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID"]
 PASS second clef refs pass the grammar :: ["DECISION_PLAYGROUND_CLEF_2_API_KEY","DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID"]
 PASS second clef payload carries no secret
+PASS page save payload has no duplicate id :: ["jev","clef","acme-gateway"]
+PASS page save payload passes the Host list gate :: undefined
+PASS page save payload with two clef rows also passes :: undefined
+PASS duplicated save payload is refused :: Provider id "clef-2" is used by more than one provider
+PASS refused message can be shown to the user :: Provider id "clef-2" is used by more than one provider
+PASS upsert replaces instead of appending a duplicate :: n=3
+PASS a save payload with an empty id is refused
+PASS load defense keeps one row of the duplicated id :: n=4 dups=["clef-2"]
+PASS load defense keeps the first matching row
 FAILURES=0
