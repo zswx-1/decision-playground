@@ -1304,11 +1304,11 @@
       - id: tool-plugin-market
         name: '@deepseek-ai/dsh-plugin-market/tools'
         disabled: !!js '!ctx.get(''profileContext'')'
-# == @local/decision-playground
+# == @local/decision-playground, patched by C:\Users\c7353\.dsh\profiles\test\cordis.patch.yml
 - id: decision-playground
   name: '@local/decision-playground'
   config:
-    defaultProvider: jev
+    defaultProvider: clef
     defaultModels:
       jev: jev-latest
       clef: clef

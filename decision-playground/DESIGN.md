@@ -1,4 +1,4 @@
-# 决策台（Decision Playground）· DSH 插件详细设计 v1.4
+# 决策台（Decision Playground）· DSH 插件详细设计 v1.5
 
 依据：DSH 运行时检视（Slots / Service / Config）、app.asar 内官方模板与参考文档（`_asar_extract/out/`）、DSH 自带"模型"设置页（用户提供截图）、TypeSafe / Cloudflare / System One 官方文档。未发起真实付费调用。
 
@@ -147,13 +147,17 @@ interface DecisionAnswer {
 - 入口：插件 → 已安装插件 → 「决策台」详情页 → 「包含的组件」→ 点组件名「决策台 ›」。挂的是行配置槽位 `plugins.row.config`（组件设置页），不是包层 `plugins.bundle.config`，也不是「设置 → 内置插件」里的 tab。
 - **折叠行列表**：每个提供商一行 —— `displayName（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`；行默认折叠，不平铺字段。
 - 点"编辑"展开**编辑面板**（一次只展开一个）：
-  - API 密钥（密码框 + "使用已保存的 API key。"状态行）；Clef 多一行 Account ID（复用 `CLOUDFLARE_ACCOUNT_ID`）；
+  - **凭据字段统一形态（R4）**：每一项凭据都是「标签 → 输入框 → 下方一行」，下方那行 = 状态文案 + 凭据名 + Host 报告的来源串 + **仅该项已设置时出现**的「清除已保存凭据」。清除按钮始终紧贴它所清除的输入框；不再有面板顶部与字段下方两处重复的状态/按钮。Jev 只有一项（API 密钥），Clef 有两项（API 密钥、Account ID），两项的清除按钮各自只清自己的引用。
+  - API 密钥（密码框，不回显已保存值）；Clef 多一项 Account ID（仅内置原生 `clef` 行复用 `CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`）；
   - 自定义设置（可折叠分组）：显示名称、API 地址、API 协议（System One）、端点路径、重试策略；
   - **模型目录**：行 = `显示名 | 模型 id | 🗑 删除` + "＋ 添加模型"；
   - `取消` / `保存`（保存经 `ctx.configForms.get('decision-playground').mutate(...)`）。
-- 底部：`＋ 添加模型提供商`，点击后**在卡片内直接平铺展开全部设置项**（不套折叠组）：
-  - Provider ID（占位 `acme-gateway`，小写字母开头校验，帮助文案说明用于派生凭据名）、显示名称、API 地址（占位 `https://gateway.example/v1`）、API 协议（固定 System One）、API 密钥（密码框，走凭据中心）、模型目录（`＋ 添加模型`，空目录提示"模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。"）。
+- 底部：`＋ 添加模型提供商`。点击后**在按钮下方**展开「预设 / 自定义」入口（不遮挡列表，R5）：
+  - **预设模型提供商**：Jev · TypeSafe、Clef · Cloudflare、SenseNova。选中即打开同一张平铺表单，按 §2 预填 `kind`、显示名称、API 地址、端点路径与模型目录；Provider ID 自动生成**不重复**的建议值（`jev-2` / `clef-2`），可改，小写字母开头的校验不变。Clef 预设会多出 Account ID 字段（端点含 `{accountId}`）。
+  - **自定义模型 API**：打开原来的空白平铺表单（`kind: system-one`）。
+  - 平铺表单字段：Provider ID（占位 `acme-gateway`）、显示名称、API 地址（占位 `https://gateway.example/v1`）、API 协议（只读，按 kind 显示 `System One` / `System One · Jev` / `System One · Cloudflare`）、API 密钥（密码框 + 下方状态行 + 清除按钮）、Account ID（仅 clef）、模型目录（`＋ 添加模型`，空目录提示"模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。"）。
   - 保存后进入折叠行列表；后续编辑仍用上面的折叠行 + 编辑面板。
+- **同一 kind 多个提供商（R6）**：Provider ID 是唯一键（新建时校验并拒绝重复）；凭据引用按**每行自己的 Provider ID** 派生（`DECISION_PLAYGROUND_<ID>_API_KEY`，clef 类加 `_ACCOUNT_ID`），因此两家 Clef / 两家 Jev 各存各的 key，互不读写；只有内置原生行（id 恰为 `jev` / `clef`）保留原有凭据中心复用。删除行只清该行自有引用，跳过 `CLOUDFLARE_*`。
 - 全局项（默认 Provider、超时）收在列表上方一行内，不占卡片。
 
 ## 6. 里程碑与验收
@@ -169,7 +173,7 @@ interface DecisionAnswer {
 
 - 无（v1.4 已按用户目检反馈修正设置页挂载点、凭据复用与新增提供商交互；M3 适配层待开工）。
 
-## 8. 方案变更记录（v1.3 → v1.4）
+## 8. 方案变更记录（v1.3 → v1.5）
 
 本节记录 v1.3 设计稿与落地实现之间出现的方案变更及原因；受影响章节已在上文直接更正。
 
@@ -180,3 +184,7 @@ interface DecisionAnswer {
 5. **提供商模型目录**：Clef 预设增加 `clef-omni`（Cloudflare Workers AI 模型，请求 `model` 字段原样发送 `clef-omni`，与 `clef` / `clef-flash` 同规则），连同原有的 `clef`、`clef-flash` 一起进默认配置与模型目录。
 6. **「＋ 添加模型提供商」交互**：从"折叠行 + 编辑面板里套自定义设置折叠组"改为**平铺展开表单**，字段一次可见：Provider ID（小写字母开头校验、占位 `acme-gateway`）、显示名称、API 地址（占位 `https://gateway.example/v1`）、API 协议（固定 System One）、API 密钥（密码框，走凭据中心）、模型目录（`＋ 添加模型` 可增删）。保存后进入折叠行列表，后续编辑仍用折叠行 + 编辑面板；内置 jev / clef 的编辑面板保持原样。原因：用户目检时字段被折叠组藏起来，与 DSH 自带「自定义模型 API」表单形态不一致。
 7. **安装要点**：`file:` 依赖是拷贝语义，版本号不变时 pnpm 不会刷新已安装副本；改代码后必须 bump `package.json` 版本再 `dsh plugin --profile test remove` → `add "file:..."`，并核对 node_modules 副本 md5。只允许安装到 `test` profile。
+8. **R4 凭据清除按钮归位（v1.2.5）**：编辑面板原先有两处「清除已保存凭据」——面板顶部的状态行清 API 密钥，Account ID 输入框下方的状态行清 Account ID。两者语义不同（分别清 `CLOUDFLARE_AUTH_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`），但位置分散、容易被读成同一份凭据的两个按钮。改为统一形态：每项凭据 = 输入框 → 下方一行「状态文案 + 凭据名 + 来源 + 清除按钮（仅已设置时）」，顶部独立状态行删除；Jev、自定义与新建表单的 API 密钥字段同形态。原因：用户目检时指出两个按钮位置不同、语义不清。
+9. **R5 预设 / 自定义入口（v1.2.5）**：`＋ 添加模型提供商` 从"直接打开空白平铺表单"改为**按钮下方展开选项**：预设模型提供商（Jev · TypeSafe、Clef · Cloudflare、SenseNova，按 §2 预填 kind / 显示名 / API 地址 / 端点 / 模型目录）+ 自定义模型 API（原空白表单）。Provider ID 自动生成不重复建议值（`jev-2`、`clef-2`），可改。原因：用户目检时提出"新增提供商只能从零填写、缺预设入口"；预填复用 §2 已核实的端点与模型目录，减少手填错误，且预设只预填、不锁字段。
+10. **R6 同一 kind 多提供商凭据独立（v1.2.5）**：原实现按 **kind** 复用凭据中心名——任何 `clef` 类提供商都映射到 `CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`，于是第二家 Clef 会覆盖、读取第一家的密钥（`providerCredentialRefs(kind,id)` 只看 kind，不看 id）。改为按 **Provider ID** 派生每行凭据（`DECISION_PLAYGROUND_<ID>_API_KEY`，`clef` 类加 `DECISION_PLAYGROUND_<ID>_ACCOUNT_ID`），仅内置原生行（id 恰为 `clef`，`jev` 本就用自有引用）保留凭据中心复用；行内残留的共享引用在读取与保存时按该行 id 重新派生，删除只清自有引用。原因：同 kind 多账号（两家 Cloudflare 账号、两家 Jev）是合法用法，撞引用会让密钥互相覆盖。
+

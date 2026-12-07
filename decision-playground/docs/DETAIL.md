@@ -35,27 +35,44 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 
 1. **默认项**（列表上方一行）：默认 Provider 下拉、超时（毫秒）。改完即写入，右侧出现「已保存。」；写入被 Host 拒绝时显示「Host 拒绝了这次修改。」
 2. **提供商折叠行**：每行 `显示名称（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`。默认折叠，一次只展开一个。
-3. **底部**：`＋ 添加模型提供商`，在卡片内直接平铺展开一家新 `kind: system-one` 提供商的全部设置项（见下节）。
+3. **底部**：`＋ 添加模型提供商`。点按钮后**在按钮下方**展开选择区（不遮挡上方列表）：`预设模型提供商`（Jev · TypeSafe、Clef · Cloudflare、SenseNova）与 `自定义模型 API`（见下节）。
 
 展开后的编辑面板：
 
-- **API 密钥**：密码框，不回显已存值；占位提示「粘贴新密钥以替换已保存的」。状态行显示凭据来源。
-- **凭据三态**：「未设置」/「仅环境变量 — 面板清除无效」/「已设置，可清除」，并显示 Host 报告的来源串。只有「已设置」状态出现「清除已保存凭据」。
-- **Clef** 多一行 Account ID（同样走凭据中心，同样是密码框）。
+- **凭据字段统一形态**：每一项凭据都是「标签 → 输入框 → 下方一行」。下方那一行包含状态文案、凭据名、Host 报告的来源串，以及**仅当该项已设置时出现**的「清除已保存凭据」。清除按钮永远紧贴它所清除的输入框，不再是面板顶部的独立状态行。
+- **API 密钥**：密码框，不回显已存值；占位提示「粘贴新密钥以替换已保存的」。已保存时下方显示「使用已保存的 API key。」+ 凭据名 + 清除按钮。
+- **凭据三态**：「未设置」/「仅环境变量 — 面板清除无效」/「已设置，可清除」。只有「已设置」状态出现清除按钮。
+- **Clef** 多一项 **Account ID**（同样走凭据中心，同样是密码框 + 下方状态行）。两项凭据各有一个清除按钮，**各自只清自己的引用**：API key 按钮清 `CLOUDFLARE_AUTH_TOKEN`，Account ID 按钮清 `CLOUDFLARE_ACCOUNT_ID`。
 - **自定义设置**（可折叠）：显示名称、API 地址、端点路径、重试策略（默认 / 不重试 / 激进）；API 协议固定显示 `System One`。
 - **模型目录**：每行 `显示名 | 模型 id | 🗑`，加「＋ 添加模型」。删到空时主面板模型菜单为空。
 - `取消` 丢弃草稿；`保存` 一次原子提交提供商列表、`defaultModels` 与 `defaultProvider`，再写入暂存的密钥。
+
+新增提供商：点 `＋ 添加模型提供商`，按钮下方展开**预设 / 自定义**两个入口。
+
+**预设模型提供商**（三张）：`Jev · TypeSafe`、`Clef · Cloudflare`、`SenseNova`。选中后打开同一张平铺表单，并按下表预填 `kind`、显示名称、API 地址、端点路径与模型目录；**所有字段仍可改**：
+
+| 预设 | kind | API 地址 | 端点路径 | 模型目录 |
+|---|---|---|---|---|
+| Jev · TypeSafe | `jev` | `https://api.typesafe.ai` | `/v1/systemone` | `jev-latest`、`jev-1.14.0` |
+| Clef · Cloudflare | `clef` | `https://api.cloudflare.com/client/v4` | `/accounts/{accountId}/ai/run/@cf/cloudflare/clef` | `clef`、`clef-flash`、`clef-omni` |
+| SenseNova | `system-one` | `https://token.sensenova.cn/v1` | `/v1/systemone` | `sensenova-6.8-flash` |
+
+- Provider ID 由预设名自动生成**不重复**的建议值（列表里已有 `jev` / `clef` 时得到 `jev-2` / `clef-2`），可改；「以小写字母开头、`a-z0-9._-`」的校验不变，与现有 id 重复时仍拒绝保存。
+- 预设只是预填；选 `Clef · Cloudflare` 时表单会多出 Account ID 字段（端点含 `{accountId}`），保存后进入折叠行列表，后续编辑仍旧用折叠行 + 编辑面板。
+
+**自定义模型 API** 仍是原来的空白平铺表单（`kind: system-one`）。
 
 新增提供商走一张**平铺表单**（不套「自定义设置」折叠组，所有字段一次可见，对齐 DSH 自带「自定义模型 API」表单）：
 
 - **Provider ID**（占位 `acme-gateway`）：小写字母开头，只允许小写字母、数字、`.`、`-`、`_`；帮助文案「以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名。」与现有 id 重复时拒绝保存。
 - **显示名称**。
 - **API 地址**（占位 `https://gateway.example/v1`）。
-- **API 协议**：固定 `System One`，只读。
-- **API 密钥**：密码框，走凭据中心；下方显示由 Provider ID 派生的凭据名与实时三态。
+- **API 协议**：只读。自定义与 SenseNova 显示 `System One`，Jev 预设显示 `System One · Jev`，Clef 预设显示 `System One · Cloudflare`——线格式都是 System One，差别只在端点与凭据。
+- **API 密钥**：密码框，走凭据中心；下方一行显示由 Provider ID 派生的凭据名 + 实时三态，已设置时带「清除已保存凭据」（与编辑面板同形态）。
+- **Account ID**（仅 `clef` 预设）：密码框，同样走凭据中心，下方同样是状态行 + 清除按钮。
 - **模型目录**：`＋ 添加模型` 行可增删；目录为空时提示「模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。」
 
-保存后该提供商进入既有折叠行列表，后续「编辑」仍用折叠行 + 编辑面板。内置 jev / clef 行的编辑面板保持原样。
+保存后该提供商进入既有折叠行列表，后续「编辑」仍用折叠行 + 编辑面板。内置 jev / clef 行与新行使用同一张编辑面板（凭据字段的统一形态见上）。
 
 窄宽（≤ 520px）下字段网格与模型行自动堆叠为单列，长 URL 用 `overflow-wrap: anywhere` 换行。
 
@@ -65,9 +82,19 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 
 **理由**：密钥属于该提供商，留下的是无主记录。环境变量来源的凭据不受影响（`unset` 只清存储层，环境层仍在，状态仍是「仅环境变量」）。
 
+## 同一 kind 的多个提供商（各自一套密钥）
+
+允许同时存在多个 `kind` 相同、端点相同的提供商（例如两家 Clef 账号、两家 Jev），它们的凭据**互不共享**：
+
+- Provider ID 必须唯一：新建时表单校验「ID 已存在」并拒绝保存（`upsertProvider` 以 id 为键，同 id 只会覆盖同一行）。
+- 凭据引用按**每一行自己的 Provider ID** 派生：`DECISION_PLAYGROUND_<ID>_API_KEY`，`clef` 类再加 `DECISION_PLAYGROUND_<ID>_ACCOUNT_ID`。第二家 Clef（id `clef-2`）因此写入/读取 `DECISION_PLAYGROUND_CLEF_2_API_KEY` 与 `DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID`，不会碰第一家的值。
+- **只有内置原生行**（id 恰为 `jev` / `clef` 的那一行）保留原有复用：`clef` 原生行继续用凭据中心的 `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`；`jev` 原生行用 `DECISION_PLAYGROUND_JEV_API_KEY`。
+- 行内若残留指向凭据中心共享名（`CLOUDFLARE_*`）的非原生引用，读取状态与保存时都按该行 id 重新派生，避免两行争用同一个值。
+- 删除某一行只 `unset` 该行自有的引用；`CLOUDFLARE_*` 属于凭据中心，删除原生 Clef 行时跳过。
+
 ## 凭据与隐私面
 
-- 凭据键（`credentialRef`）走 Host 的引用语法：形如 `DECISION_PLAYGROUND_<PROVIDER_ID>_API_KEY` 的环境变量式标识符。**Clef 是例外：它复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN`（API token）与 `CLOUDFLARE_ACCOUNT_ID`（Account ID）**——请求本来就发往 Cloudflare，凭据中心里的这两个名字才是真实值；自建 `DECISION_PLAYGROUND_CLEF_*` 别名只会恒显示「未设置」。这两个名字同时写在该提供商的 `credentialRef` / `extraCredentialRef` 里，是唯一的取用来源。Jev 与自定义提供商维持自建 `DECISION_PLAYGROUND_<ID>_API_KEY` 不动。
+- 凭据键（`credentialRef`）走 Host 的引用语法：形如 `DECISION_PLAYGROUND_<PROVIDER_ID>_API_KEY` 的环境变量式标识符。**内置 Clef 原生行（id 恰为 `clef`）是例外：它复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN`（API token）与 `CLOUDFLARE_ACCOUNT_ID`（Account ID）**——请求本来就发往 Cloudflare，凭据中心里的这两个名字才是真实值；自建 `DECISION_PLAYGROUND_CLEF_*` 别名只会恒显示「未设置」。这两个名字同时写在该行的 `credentialRef` / `extraCredentialRef` 里，是唯一的取用来源。Jev 与自定义提供商维持自建 `DECISION_PLAYGROUND_<ID>_API_KEY` 不动；**再添加的 Clef（id 如 `clef-2`）属于新的一行，用自己的派生引用**，复用只给原生行（见上节）。
 - 状态行三态：「未设置」/「仅环境变量 — 面板清除无效」/「已设置，可清除」，并显示 Host 报告的来源串。复用 Cloudflare 引用后，装好即显示「已设置」，并可在面板里显式清除。
 - 删除一个提供商只清除**该提供商自有**的凭据引用；`CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 属于凭据中心、可能被其他集成共用，删除行时跳过 `unset`，避免误删仍在使用的值（要清除请到面板或凭据中心显式操作）。
 - 引用语法是 `^[A-Za-z_][A-Za-z0-9_]*$`（`@deepseek-ai/dsh-credentials` 的 `REF_PATTERN`，`credentials.describe` 校验同一规则）：**不能含 `/`、`-`**。旧版本用过 `decision-playground/jev-api-key` 这种带 `/` 与 `-` 的写法，会被 Host 整批拒绝（`invalid payload for credentials.describe`），页面因此曾恒显示「未设置」。现在读取状态时跳过不合规的残留引用，保存或删除时把该提供商的引用按上面的规则重建。
@@ -87,7 +114,8 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 | 提供商 | kind | 端点 | 凭据 |
 |---|---|---|---|
 | Jev · TypeSafe | jev | `POST https://api.typesafe.ai/v1/systemone` | `DECISION_PLAYGROUND_JEV_API_KEY` |
-| Clef · Cloudflare | clef | `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/cloudflare/clef` | `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`（复用凭据中心已有值） |
+| Clef · Cloudflare | clef | `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/cloudflare/clef` | `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`（仅内置原生行复用） |
+| SenseNova | system-one | `POST https://token.sensenova.cn/v1/v1/systemone`（预设按 DESIGN.md §2 的 baseUrl + endpoint 拼接，M3 适配层接入时核对） | `DECISION_PLAYGROUND_SENSENOVA_API_KEY` |
 | 自定义（设置页添加） | system-one | 用户填写 baseUrl + endpoint（默认 `/v1/systemone`） | `DECISION_PLAYGROUND_<ID>_API_KEY` |
 
 三家共用 System One 契约：请求 `{ model, state, questions }`，响应 `{ answers, usage? }`。

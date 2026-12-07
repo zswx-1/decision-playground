@@ -31,5 +31,13 @@ PASS every page ref passes the grammar :: ["DECISION_PLAYGROUND_JEV_API_KEY","CL
 PASS describe payload accepted
 PASS describe payload rejected for slash refs
 PASS no secret in parsed config
+PASS second clef derives its own key ref :: DECISION_PLAYGROUND_CLEF_2_API_KEY
+PASS second clef derives its own account ref :: DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID
+PASS native clef row is pinned by id :: clef
+PASS extra credential kinds are declared
+PASS second jev derives its own ref :: {"credentialRef":"DECISION_PLAYGROUND_JEV_2_API_KEY"}
+PASS two providers of one kind parse :: n=3
+PASS same-kind rows keep distinct refs :: CLOUDFLARE_AUTH_TOKEN vs DECISION_PLAYGROUND_CLEF_2_API_KEY
+PASS second clef refs pass the grammar :: ["DECISION_PLAYGROUND_CLEF_2_API_KEY","DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID"]
 FAILURES=0
 VOLATILE_META=["uid","refs"]

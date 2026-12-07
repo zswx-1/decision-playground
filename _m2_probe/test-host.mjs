@@ -1,4 +1,4 @@
-const target = 'file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/index.js';
+const target = process.argv[2] ?? 'file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/index.js';
 const m = await import(target);
 const results = [];
 const check = (name, ok, detail) => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail === undefined ? '' : ' :: ' + detail}`);
@@ -84,6 +84,48 @@ check('describe payload rejected for slash refs', describeRequestSchema.refs({ r
 
 const text = JSON.stringify(parsed);
 check('no secret in parsed config', !/FAKE_KEY_123/.test(text));
+
+/**
+ * R6: a second provider of the same kind is a separate account, so it owns
+ * references derived from its provider id. Only the native `clef` row reuses the
+ * Cloudflare names already present in the credential center.
+ */
+const secondClef = m.providerCredentialRefs('clef', 'clef-2');
+check('second clef derives its own key ref', secondClef.credentialRef === 'DECISION_PLAYGROUND_CLEF_2_API_KEY', secondClef.credentialRef);
+check('second clef derives its own account ref', secondClef.extraCredentialRef === 'DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID', secondClef.extraCredentialRef);
+check('native clef row is pinned by id', m.BUILTIN_CREDENTIAL_REFS.clef.id === 'clef', String(m.BUILTIN_CREDENTIAL_REFS.clef.id));
+check('extra credential kinds are declared', m.EXTRA_CREDENTIAL_KINDS.clef === true);
+const secondJev = m.providerCredentialRefs('jev', 'jev-2');
+check('second jev derives its own ref', secondJev.credentialRef === 'DECISION_PLAYGROUND_JEV_2_API_KEY' && secondJev.extraCredentialRef === undefined, JSON.stringify(secondJev));
+
+const twoClef = {
+	defaultProvider: 'jev',
+	defaultModels: { jev: 'jev-latest', clef: 'clef' },
+	timeoutMs: 30000,
+	providers: [
+		sample.providers[0],
+		sample.providers[1],
+		{
+			id: 'clef-2',
+			kind: 'clef',
+			displayName: 'Clef · Cloudflare (2)',
+			baseUrl: 'https://api.cloudflare.com/client/v4',
+			endpoint: '/accounts/{accountId}/ai/run/@cf/cloudflare/clef',
+			credentialRef: secondClef.credentialRef,
+			extraCredentialRef: secondClef.extraCredentialRef,
+			retryPolicy: 'default',
+			models: [{ label: 'clef', id: 'clef' }]
+		}
+	]
+};
+const parsedTwo = new m.Config(twoClef);
+const clefRows = parsedTwo.providers.get();
+const nativeClefRow = clefRows.find((provider) => provider.id === 'clef');
+const secondClefRow = clefRows.find((provider) => provider.id === 'clef-2');
+check('two providers of one kind parse', clefRows.length === 3, 'n=' + clefRows.length);
+check('same-kind rows keep distinct refs', nativeClefRow.credentialRef === 'CLOUDFLARE_AUTH_TOKEN' && secondClefRow.credentialRef === 'DECISION_PLAYGROUND_CLEF_2_API_KEY', [nativeClefRow.credentialRef, secondClefRow.credentialRef].join(' vs '));
+check('second clef refs pass the grammar', [secondClefRow.credentialRef, secondClefRow.extraCredentialRef].every((ref) => REF.test(ref)), JSON.stringify([secondClefRow.credentialRef, secondClefRow.extraCredentialRef]));
+
 
 console.log(results.join('\n'));
 console.log('FAILURES=' + results.filter((line) => line.startsWith('FAIL')).length);
