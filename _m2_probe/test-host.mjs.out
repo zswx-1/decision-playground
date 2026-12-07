@@ -4,7 +4,7 @@ PASS schema marks volatile fields :: defaultProvider,defaultModels,timeoutMs,pro
 PASS volatile under providers :: {"default":[],"volatile":true}
 PASS readProviders handles volatile ref
 PASS readField plain
-PASS apiKeyRef grammar :: DECISION_PLAYGROUND_SENSENOVA_API_KEY
+PASS apiKeyRef grammar :: DECISION_PLAYGROUND_ACME_API_KEY
 PASS apiKeyRef sanitizes slug :: DECISION_PLAYGROUND_MY_VENDOR_2_API_KEY
 PASS accountIdRef per provider :: DECISION_PLAYGROUND_OTHER_ACCOUNT_ID
 PASS clef reuses Cloudflare token :: CLOUDFLARE_AUTH_TOKEN

@@ -35,7 +35,7 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 
 1. **默认项**（列表上方一行）：默认 Provider 下拉、超时（毫秒）。改完即写入，右侧出现「已保存。」；写入被 Host 拒绝时显示「Host 拒绝了这次修改。」
 2. **提供商折叠行**：每行 `显示名称（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`。默认折叠，一次只展开一个。
-3. **底部**：`＋ 添加模型提供商`。点按钮后**在按钮下方**展开选择区（不遮挡上方列表）：`预设模型提供商`（Jev · TypeSafe、Clef · Cloudflare、SenseNova）与 `自定义模型 API`（见下节）。
+3. **底部**：`＋ 添加模型提供商`。点按钮后**在按钮下方**展开选择区（不遮挡上方列表）：`预设模型提供商`（Jev · TypeSafe、Clef · Cloudflare）与 `自定义模型 API`（见下节）。
 
 展开后的编辑面板：
 
@@ -49,13 +49,12 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 
 新增提供商：点 `＋ 添加模型提供商`，按钮下方展开**预设 / 自定义**两个入口。
 
-**预设模型提供商**（三张）：`Jev · TypeSafe`、`Clef · Cloudflare`、`SenseNova`。选中后打开同一张平铺表单，并按下表预填 `kind`、显示名称、API 地址、端点路径与模型目录；**所有字段仍可改**：
+**预设模型提供商**（两张）：`Jev · TypeSafe`、`Clef · Cloudflare`。选中后打开同一张平铺表单，并按下表预填 `kind`、显示名称、API 地址、端点路径与模型目录；**所有字段仍可改**：
 
 | 预设 | kind | API 地址 | 端点路径 | 模型目录 |
 |---|---|---|---|---|
 | Jev · TypeSafe | `jev` | `https://api.typesafe.ai` | `/v1/systemone` | `jev-latest`、`jev-1.14.0` |
 | Clef · Cloudflare | `clef` | `https://api.cloudflare.com/client/v4` | `/accounts/{accountId}/ai/run/@cf/cloudflare/clef` | `clef`、`clef-flash`、`clef-omni` |
-| SenseNova | `system-one` | `https://token.sensenova.cn/v1` | `/v1/systemone` | `sensenova-6.8-flash` |
 
 - Provider ID 由预设名自动生成**不重复**的建议值（列表里已有 `jev` / `clef` 时得到 `jev-2` / `clef-2`），可改；「以小写字母开头、`a-z0-9._-`」的校验不变，与现有 id 重复时仍拒绝保存。
 - 预设只是预填；选 `Clef · Cloudflare` 时表单会多出 Account ID 字段（端点含 `{accountId}`），保存后进入折叠行列表，后续编辑仍旧用折叠行 + 编辑面板。
@@ -67,7 +66,7 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 - **Provider ID**（占位 `acme-gateway`）：小写字母开头，只允许小写字母、数字、`.`、`-`、`_`；帮助文案「以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名。」与现有 id 重复时拒绝保存。
 - **显示名称**。
 - **API 地址**（占位 `https://gateway.example/v1`）。
-- **API 协议**：只读。自定义与 SenseNova 显示 `System One`，Jev 预设显示 `System One · Jev`，Clef 预设显示 `System One · Cloudflare`——线格式都是 System One，差别只在端点与凭据。
+- **API 协议**：只读。自定义显示 `System One`，Jev 预设显示 `System One · Jev`，Clef 预设显示 `System One · Cloudflare`——线格式都是 System One，差别只在端点与凭据。
 - **API 密钥**：密码框，走凭据中心；下方一行显示由 Provider ID 派生的凭据名 + 实时三态，已设置时带「清除已保存凭据」（与编辑面板同形态）。
 - **Account ID**（仅 `clef` 预设）：密码框，同样走凭据中心，下方同样是状态行 + 清除按钮。
 - **模型目录**：`＋ 添加模型` 行可增删；目录为空时提示「模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。」
@@ -115,10 +114,9 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 |---|---|---|---|
 | Jev · TypeSafe | jev | `POST https://api.typesafe.ai/v1/systemone` | `DECISION_PLAYGROUND_JEV_API_KEY` |
 | Clef · Cloudflare | clef | `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/cloudflare/clef` | `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`（仅内置原生行复用） |
-| SenseNova | system-one | `POST https://token.sensenova.cn/v1/v1/systemone`（预设按 DESIGN.md §2 的 baseUrl + endpoint 拼接，M3 适配层接入时核对） | `DECISION_PLAYGROUND_SENSENOVA_API_KEY` |
 | 自定义（设置页添加） | system-one | 用户填写 baseUrl + endpoint（默认 `/v1/systemone`） | `DECISION_PLAYGROUND_<ID>_API_KEY` |
 
-三家共用 System One 契约：请求 `{ model, state, questions }`，响应 `{ answers, usage? }`。
+各家共用 System One 契约：请求 `{ model, state, questions }`，响应 `{ answers, usage? }`。
 
 Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`（Cloudflare Workers AI 的模型 id 原样作为请求 `model` 字段，见 <https://developers.cloudflare.com/workers-ai/models/clef-omni/>）。
 

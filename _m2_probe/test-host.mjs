@@ -31,7 +31,7 @@ check('volatile under providers', meta.refs[String(topFields.providers)].meta.vo
 const fakeVolatile = { get: () => sample.providers };
 check('readProviders handles volatile ref', m.readProviders({ providers: fakeVolatile }).length === 2);
 check('readField plain', m.readField(7) === 7);
-check('apiKeyRef grammar', m.apiKeyRef('sensenova') === 'DECISION_PLAYGROUND_SENSENOVA_API_KEY', m.apiKeyRef('sensenova'));
+check('apiKeyRef grammar', m.apiKeyRef('acme') === 'DECISION_PLAYGROUND_ACME_API_KEY', m.apiKeyRef('acme'));
 check('apiKeyRef sanitizes slug', m.apiKeyRef('my.vendor-2') === 'DECISION_PLAYGROUND_MY_VENDOR_2_API_KEY', m.apiKeyRef('my.vendor-2'));
 check('accountIdRef per provider', m.accountIdRef('other') === 'DECISION_PLAYGROUND_OTHER_ACCOUNT_ID', m.accountIdRef('other'));
 

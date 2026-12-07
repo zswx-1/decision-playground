@@ -136,8 +136,9 @@ check('R4: one credential field helper drives every credential input', source.in
 check('R4: no separate status line above the editor fields', !source.includes('const statusLine'));
 check('R4: clear action is rendered inside the status line', source.includes("onClick: () => { void clearCredential(ref); }"));
 check('R5: preset chooser copy shipped', ['presetProviders', 'customApi', 'presetHint'].every((key) => source.includes(key)));
-check('R5: three presets ship with their prefills', ['Jev \u00b7 TypeSafe', 'Clef \u00b7 Cloudflare', 'SenseNova'].every((name) => source.includes("displayName: '" + name + "'")));
-check('R5: SenseNova prefill matches DESIGN.md', source.includes("baseUrl: 'https://token.sensenova.cn/v1'") && source.includes("sensenova-6.8-flash"));
+check('R5: two presets ship with their prefills', ['Jev \u00b7 TypeSafe', 'Clef \u00b7 Cloudflare'].every((name) => source.includes("displayName: '" + name + "'")));
+check('R5: Jev preset prefill matches DESIGN.md', source.includes("baseUrl: 'https://api.typesafe.ai'") && source.includes('jev-1.14.0'));
+check('R5: no SenseNova preset remains', !source.includes('SenseNova') && !source.toLowerCase().includes('sensenova'));
 check('R5: presets derive a unique provider id', source.includes('function providerIdFromName(') && source.includes('addPresetProvider'));
 check('R6: native reuse is pinned by row id', source.includes('spec.id === builtin.id'));
 check('R6: other rows never inherit a shared ref', source.includes('!isSharedRef(spec.credentialRef)'));
@@ -274,9 +275,10 @@ const addButton = byText(tree, 'T:addProvider');
 check('add-provider button present', addButton !== undefined);
 addButton.props.onClick();
 tree = harness.render();
-const presetButtons = findAll(tree, (node) => node.type === 'button' && ['Jev \u00b7 TypeSafe', 'Clef \u00b7 Cloudflare', 'SenseNova'].includes(textOf(node)));
+const presetButtons = findAll(tree, (node) => node.type === 'button' && ['Jev \u00b7 TypeSafe', 'Clef \u00b7 Cloudflare'].includes(textOf(node)));
 check('R5: chooser opens under the add button', textOf(tree).includes('T:presetProviders') && byText(tree, 'T:customApi') !== undefined);
-check('R5: three preset buttons offered', presetButtons.length === 3, JSON.stringify(presetButtons.map(textOf)));
+check('R5: two preset buttons offered', presetButtons.length === 2, JSON.stringify(presetButtons.map(textOf)));
+check('R5: the chooser offers exactly two presets plus custom', findAll(tree, (node) => node.type === 'button' && node.props?.className === 'dp-btn dp-preset').length === 3, 'presetButtons=' + JSON.stringify(presetButtons.map(textOf)));
 check('R5: chooser does not open the form by itself', byId(tree, 'dp-new-id') === undefined);
 byText(tree, 'T:customApi').props.onClick();
 tree = harness.render();
@@ -361,10 +363,10 @@ tree = harness.render();
 
 byText(tree, 'T:addProvider').props.onClick();
 tree = harness.render();
-byText(tree, 'SenseNova').props.onClick();
+byText(tree, 'Jev \u00b7 TypeSafe').props.onClick();
 tree = harness.render();
-check('R5: SenseNova preset prefills the API address', byId(tree, 'dp-new-base-url')?.props.value === 'https://token.sensenova.cn/v1', String(byId(tree, 'dp-new-base-url')?.props.value));
-check('R5: SenseNova preset prefills its catalog', findAll(tree, (node) => node.props?.['aria-label'] === 'T:modelId 1')[0]?.props?.value === 'sensenova-6.8-flash', String(findAll(tree, (node) => node.props?.['aria-label'] === 'T:modelId 1')[0]?.props?.value));
+check('R5: Jev preset prefills the API address', byId(tree, 'dp-new-base-url')?.props.value === 'https://api.typesafe.ai', String(byId(tree, 'dp-new-base-url')?.props.value));
+check('R5: Jev preset prefills its catalog', findAll(tree, (node) => node.props?.['aria-label'] === 'T:modelId 2')[0]?.props?.value === 'jev-1.14.0', String(findAll(tree, (node) => node.props?.['aria-label'] === 'T:modelId 2')[0]?.props?.value));
 byText(tree, 'T:cancel').props.onClick();
 tree = harness.render();
 

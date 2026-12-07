@@ -18,8 +18,9 @@ PASS R4: one credential field helper drives every credential input
 PASS R4: no separate status line above the editor fields
 PASS R4: clear action is rendered inside the status line
 PASS R5: preset chooser copy shipped
-PASS R5: three presets ship with their prefills
-PASS R5: SenseNova prefill matches DESIGN.md
+PASS R5: two presets ship with their prefills
+PASS R5: Jev preset prefill matches DESIGN.md
+PASS R5: no SenseNova preset remains
 PASS R5: presets derive a unique provider id
 PASS R6: native reuse is pinned by row id
 PASS R6: other rows never inherit a shared ref
@@ -35,7 +36,8 @@ PASS R4: the account clear button clears the account id only :: ["CLOUDFLARE_AUT
 PASS R4: a jev row has a single credential field :: jev has no Account ID field
 PASS add-provider button present
 PASS R5: chooser opens under the add button
-PASS R5: three preset buttons offered :: ["Jev · TypeSafe","Clef · Cloudflare","SenseNova"]
+PASS R5: two preset buttons offered :: ["Jev · TypeSafe","Clef · Cloudflare"]
+PASS R5: the chooser offers exactly two presets plus custom :: presetButtons=["Jev · TypeSafe","Clef · Cloudflare"]
 PASS R5: chooser does not open the form by itself
 PASS create form opens flat :: details=0
 PASS create form title
@@ -69,8 +71,8 @@ PASS R6: adding a second clef leaves the native row untouched :: DECISION_PLAYGR
 PASS R6: preset save wrote no shared credential :: ["DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY"]
 PASS R5: second jev gets a unique id :: jev-2
 PASS R5: jev preset has no Account ID field
-PASS R5: SenseNova preset prefills the API address :: https://token.sensenova.cn/v1
-PASS R5: SenseNova preset prefills its catalog :: sensenova-6.8-flash
+PASS R5: Jev preset prefills the API address :: https://api.typesafe.ai
+PASS R5: Jev preset prefills its catalog :: jev-1.14.0
 PASS R6: second clef row describes its own refs :: ["DECISION_PLAYGROUND_JEV_API_KEY","CLOUDFLARE_AUTH_TOKEN","CLOUDFLARE_ACCOUNT_ID","DECISION_PLAYGROUND_CLEF_2_API_KEY","DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID"]
 PASS R6: legacy shared alias is not read for the second row :: ["DECISION_PLAYGROUND_JEV_API_KEY","CLOUDFLARE_AUTH_TOKEN","CLOUDFLARE_ACCOUNT_ID","DECISION_PLAYGROUND_CLEF_2_API_KEY","DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID"]
 PASS R6: second clef editor shows its own refs

@@ -388,15 +388,6 @@ window.__ModuleLoader__.load({
 					{ label: 'clef-flash', id: 'clef-flash' },
 					{ label: 'clef-omni', id: 'clef-omni' }
 				]
-			},
-			{
-				key: 'sensenova',
-				baseId: 'sensenova',
-				kind: 'system-one',
-				displayName: 'SenseNova',
-				baseUrl: 'https://token.sensenova.cn/v1',
-				endpoint: '/v1/systemone',
-				models: [{ label: 'sensenova-6.8-flash', id: 'sensenova-6.8-flash' }]
 			}
 		];
 
