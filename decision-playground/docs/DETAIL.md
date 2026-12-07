@@ -17,7 +17,7 @@
 | M1 | bundle 骨架安装 | 已完成 |
 | M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成 |
 | M3 | 适配层：真实调通 Jev / Clef / System One | 已完成（本版本 1.3.0；Clef 真实调用通过，Jev 适配代码由单测覆盖，未做真实调用——用户裁定） |
-| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（本版本 1.4.0；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过） |
+| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（本版本 1.4.1；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17） |
 
 M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**。M4 起面板与 `decision_run` 工具共用同一个 Host 操作，所以两条入口的请求体、归一化结果与错误码完全一致。
 
@@ -104,7 +104,7 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 
 Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `defaultProvider` / `defaultModels` / `timeoutMs` 的 volatile 引用，而不是在插件激活时快照；设置页增删提供商、改模型目录或默认项后，面板与 `decision_run` 无需重启即可看到新配置。
 
-> 安装或升级这个 bundle 后要重启 Host（重新打开应用或重开 test profile 的 Web 进程）再刷新页面：Host 半的 `decision_run` 工具与 `/decision-playground` RPC 路由在插件 `apply` 时注册，已在运行的旧进程不会自动换成新文件。重启后右侧栏「＋」列表里才会出现「决策台」。
+> 安装或升级这个 bundle 后要重启 Host（重新打开应用或重开 test profile 的 Web 进程）再刷新页面：Host 半的 `decision_run` 工具与 `/api/decision-playground/run` 精确 Fetch 路由在插件 `apply` 时注册，已在运行的旧进程不会自动换成新文件。重启后右侧栏「＋」列表里才会出现「决策台」。
 
 ## 删除提供商的凭据行为
 
@@ -165,10 +165,12 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 ## 面板调用桥（M4）
 
-面板按钮 → `ctx.connection.rpc.call('/decision-playground', 'run', request)` → Host 的 `ctx.connection.rpc.handle('/decision-playground', handler)` → 共享操作 `createDecisionOperation(createDecisionRunner(ctx, config))` → `runDecision`。
+面板按钮 → `ctx.connection.rpc.call('/api', 'decision-playground/run', request)` → Host 的精确 Fetch 路由 `/api/decision-playground/run`（`connection.fetch.register`，由 Connection 插件已挂载的 `/api` 前缀承载）→ 共享操作 `createDecisionOperation(createDecisionRunner(ctx, config))` → `runDecision`。
 
-- 这是 `@deepseek-ai/dsh-client-connection` 公开的 `HostConnectionRpc` / `ClientConnectionRpc` 通道（`src/rpc.ts`），不是自造 typert Remote；Host 侧 `handle` 注册的是带浏览器凭据校验的 HTTP 前缀路由，Client 侧 `call` 走同一条 `/decision-playground/run`。
-- 为什么不用 session command（`ctx.remote.commands.execute()`）：`commands` 的 Remote 方法签名要求一个确切的 `Agent`，命令生命周期也绑定在某个会话上；右侧栏面板是全局页面，不持有会话上下文。`connection.rpc` 是 transport-neutral 的公开入口，符合 `user-actions.md` 的「一个操作，两个调用者」规则。
+- Client 侧是 `@deepseek-ai/dsh-client-connection` 公开的 `ClientConnectionRpc.call`（`createWebConnectionRpc`），不是自造 typert Remote：它把 channel/endpoint 拼成 `api/decision-playground/run` 后按页面 base 解析；页面在 Host 根（`http://127.0.0.1:<port>/`）时命中 `/api/decision-playground/run`。
+- Host 侧是同一 Connection 服务公开的 `connection.fetch.register` 精确 Fetch 路由（`path` / `methods: ['POST']` / `requestBody: 'buffered'` / `fetch`）。Host/Origin 校验、浏览器凭据 admission 和 Peer 都由 Connection 插件已挂载的 `/api` 前缀承担；精确路由只接受 owner Peer。路由由调用方 fiber 的 `effect` 管理，插件卸载即删除。
+- **为什么不是 `connection.rpc.handle`**：这是最初的实现，但在 DSH 0.2.2-rc.5 对第三方 fiber 不可用。`HostConnectionService` 把 `this.owner` 固化为 Connection 插件自己的上下文（`inject` 只有 `credentials`），`register` 里 `owner.webServer.register(route)` 的读取按该 fiber 的 inject 集校验，必然抛 `cannot get property "webServer" without inject`；调用方把 `webServer` 加进 inject 也无效（真实 Cordis 已验证）。完整根因、日志与源码行号见 DESIGN §8.17。
+- 为什么不用 session command（`ctx.remote.commands.execute()`）：`commands` 的 Remote 方法签名要求一个确切的 `Agent`，命令生命周期也绑定在某个会话上；右侧栏面板是全局页面，不持有会话上下文。`connection` 的精确 Fetch 路由是 transport-neutral 的公开入口，符合 `user-actions.md` 的「一个操作，两个调用者」规则。
 - 为什么不再尝试 typert Remote：见 §DESIGN 8.15，第三方 bundle 的 Client 面不在构建期装配清单里，运行期无法挂载新命名空间。
 - 错误从 Host 以 `{ok:false,error:{code,message,details}}` 返回，`code` 沿用 M3 错误码；面板只把 `code` 映射成本地化文案，`message` 是已脱敏诊断文本，不展示密钥。
 
@@ -217,14 +219,15 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 ### M3 未验证 / 未做
 
 - Jev 真实调用（用户裁定本轮只验 Clef）；自定义 System One 端点真实调用（无现成端点）。
-- `decision.run` typert Remote **未注册**：Client 的 Remote 命名空间来自 `@deepseek-ai/dsh-api-remotes` 的构建期静态装配清单，第三方 bundle 无运行时注册入口。M4 改用 `ctx.connection.rpc` 通道（见上），不再依赖自造 Remote（详见 DESIGN §8.15–§8.16）。
+- `decision.run` typert Remote **未注册**：Client 的 Remote 命名空间来自 `@deepseek-ai/dsh-api-remotes` 的构建期静态装配清单，第三方 bundle 无运行时注册入口。M4 改用 `connection.fetch.register` 的 `/api` 精确 Fetch 路由（见「面板调用桥」），不再依赖自造 Remote（详见 DESIGN §8.15–§8.17）。
 
 ### M4 已验证
 
-- 主机单测 `_m4_probe/test-m4-host.mjs`（52 项）：三题型输入归一化与拒绝路径、共享操作被 tool 与 bridge 同时调用、tool schema（name/description/参数枚举/output/render）、九种错误码到 RPC failure 的映射、`apply` 注册 tool 与 `/decision-playground` 通道、runner 每次调用读取 volatile 配置。
-- 客户端挂载 `_m4_probe/test-m4-client.mjs`（56 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案、无效输入拦截、响应式容器查询静态断言；设置页 `plugins.row.config` 注册与 summary 未破坏。
+- 主机单测 `_m4_probe/test-m4-host.mjs`（58 项）：三题型输入归一化与拒绝路径、共享操作被 tool 与 bridge 同时调用、tool schema（name/description/参数枚举/output/render）、九种错误码到 RPC failure 的映射、`apply` 注册 tool 与 `/api/decision-playground/run` 精确路由（POST/buffered、包络校验、rpcId 回显）、注册失败日志与重抛、runner 每次调用读取 volatile 配置。
+- 客户端挂载 `_m4_probe/test-m4-client.mjs`（62 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案、无效输入拦截、响应式容器查询静态断言；桥调用使用 `/api` + `decision-playground/run`；transport failure 保留为 `bridge-transport` 且带 HTTP 状态、日志含真实原因并脱敏；设置页 `plugins.row.config` 注册与 summary 未破坏。
 - **Clef 真实调用经 `decision_run` 工具路径通过**（`node _m4_probe/real-clef-tool.mjs`）：`clef-flash`、HTTP 200、1 次尝试、`usage.input_tokens=154`、`noul≈0.94`，输出只含状态/延迟/usage/答案形状，自检确认 key/account 未泄漏。Jev 仍按用户裁定不做真实调用。
-- 安装：bundle 1.4.0 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale 的 md5 一致；`node --check` 通过；`dump-config` 无明文；`_m2_probe` 三套、`_m3_probe/test-adapter.mjs` 与 M4 两套仍全绿。
+- **桥调用链路探针** `_m4_probe/test-m4-bridge-wire.mjs`（15 项）：用 asar 里真实的 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-client-connection` 构建 Host（`HostConnectionService` + `createSharedFetchHandler`）与浏览器（`installConnection` → `connection.rpc.call`），按官方 webserver 规则起最小 HTTP server。断言：精确路由声明、Client 发出文档相对路由 `api/decision-playground/run` 并解析为 `/api/decision-playground/run`、返回真实 provider answers、GET/未注册路径 404；负向用例复现旧 `rpc.handle` 的 `cannot get property "webServer" without inject` 且不留路由。
+- 安装：bundle 1.4.1 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale 的 md5 一致；`node --check` 通过；`dump-config` 无明文；`_m2_probe` 三套、`_m3_probe/test-adapter.mjs` 与 M4 两套仍全绿。
 
 ## 尚未实现（v2）
 

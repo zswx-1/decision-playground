@@ -95,7 +95,7 @@ function createHarness(snapshotValue, bridgeResult) {
 		locale: { bind: () => (key) => 'T:' + key, register: () => () => {} },
 		configForms: { get: () => configForm },
 		remote: { credentials: { describe: async () => ({ ok: true, value: {} }), set: async () => ({ ok: true }), unset: async () => ({ ok: true }) } },
-		connection: { rpc: { call: async (...args) => { rpcCalls.push(args); return bridgeResult; } } },
+		connection: { rpc: { call: async (...args) => { rpcCalls.push(args); return typeof bridgeResult === 'function' ? bridgeResult(...args) : bridgeResult; } } },
 		sidebarRightTabs: { register: (definition) => { tabDefinitions.push(definition); return () => {}; } },
 		sidebarRight: {},
 		slots: {
@@ -161,6 +161,7 @@ check('responsive container query ships', source.includes('@container dp-play (m
 check('narrow layout is the default single column', source.includes('grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start'));
 check('panel scrolls without clipping', source.includes('overflow: auto;') && source.includes('.dp-play {'));
 check('error copy covers every adapter code', ['bad-request', 'bad-config', 'credential-missing', 'invalid-credential', 'rate-limited', 'timeout', 'network', 'bad-response', 'provider-error'].every((code) => source.includes("'" + code + "'")));
+check('error copy covers the bridge diagnostics', source.includes("'bridge-transport': 'errBridge'") && source.includes("'bridge-failure': 'errUnknown'"));
 
 /* ---------------------------------------------------------------- mount */
 const harness = createHarness(snapshotValue, success);
@@ -262,7 +263,7 @@ check('running state disables the button and says running', byId(tree, 'dp-run-s
 await sleep(15);
 tree = harness.renderPanel();
 check('one bridge call was made', harness.rpcCalls.length === 1, 'n=' + harness.rpcCalls.length);
-check('bridge call uses the registered channel/endpoint', harness.rpcCalls[0]?.[0] === '/decision-playground' && harness.rpcCalls[0]?.[1] === 'run', JSON.stringify(harness.rpcCalls[0]?.slice(0, 2)));
+check('bridge call uses the shared channel and exact-route endpoint', harness.rpcCalls[0]?.[0] === '/api' && harness.rpcCalls[0]?.[1] === 'decision-playground/run', JSON.stringify(harness.rpcCalls[0]?.slice(0, 2)));
 const payload = harness.rpcCalls[0]?.[2];
 check('request carries state and all three questions', payload?.state === 'The build is green.' && Object.keys(payload?.questions ?? {}).join(',') === 'ready,risk,note', JSON.stringify(payload?.questions && Object.keys(payload.questions)));
 check('choice request carries the option map', JSON.stringify(payload?.questions?.ready?.criteria) === JSON.stringify({ ship: 'Ship now', wait: 'Wait for data' }), JSON.stringify(payload?.questions?.ready?.criteria));
@@ -298,6 +299,35 @@ check('error code maps to localized copy', errorText.includes('T:errRateLimited'
 check('error shows the technical code and status', errorText.includes('rate-limited') && errorText.includes('T:status 429'));
 check('error never renders raw provider text', !errorText.includes('SECRET_PROVIDER_TEXT'), errorText.slice(0, 200));
 check('failed run does not remember a model', errorHarness.mutateOps.length === 0, JSON.stringify(errorHarness.mutateOps));
+
+/* transport failure diagnostics */
+{
+	const warnings = [];
+	const originalWarn = console.warn;
+	console.warn = (...args) => { warnings.push(args.map(String).join(' ')); };
+	let transportTree;
+	try {
+		const transportHarness = createHarness(snapshotValue, () => Promise.reject(
+			new Error('transport failure for /api/decision-playground/run: HTTP 404 token=SECRET_WIRE_VALUE')
+		));
+		transportTree = transportHarness.renderPanel();
+		byId(transportTree, 'dp-q-0-id').props.onChange({ target: { value: 'ready' } });
+		transportTree = transportHarness.renderPanel();
+		byId(transportTree, 'dp-q-0-instructions').props.onChange({ target: { value: 'Is it ready?' } });
+		transportTree = transportHarness.renderPanel();
+		byId(transportTree, 'dp-run-submit').props.onClick();
+		await sleep(15);
+		transportTree = transportHarness.renderPanel();
+	} finally {
+		console.warn = originalWarn;
+	}
+	const transportText = textOf(transportTree);
+	check('transport failure keeps the reachability copy', transportText.includes('T:errBridge'), transportText.slice(0, 200));
+	check('transport failure exposes its code and HTTP status', transportText.includes('bridge-transport') && transportText.includes('T:status 404'), transportText.slice(0, 200));
+	check('transport failure no longer collapses into the opaque legacy code', !transportText.includes('bridge-unavailable'), transportText.slice(0, 200));
+	check('transport failure logs the real reason', warnings.some((line) => line.includes('transport failure for /api/decision-playground/run: HTTP 404')), JSON.stringify(warnings));
+	check('transport diagnostics redact credential-looking text', !warnings.some((line) => line.includes('SECRET_WIRE_VALUE')), JSON.stringify(warnings));
+}
 
 /* validation */
 const validationHarness = createHarness(snapshotValue, success);

@@ -11,8 +11,9 @@
  *
  * M4 scope (this version): one shared operation (`createDecisionOperation`) behind
  * both callers the user-actions guidance asks for — the right-sidebar panel through
- * the transport-neutral `ctx.connection.rpc` channel, and the `decision_run` agent
- * tool. The operation re-reads the volatile provider configuration on every call, so
+ * the Connection plugin's `/api` exact Fetch route (`connection.fetch.register`), and
+ * the `decision_run` agent tool. The operation re-reads the volatile provider
+ * configuration on every call, so
  * settings edits apply without a plugin restart.
  *
  * Configuration is persisted by the profile's config editor through the settings
@@ -1168,18 +1169,24 @@ export function createDecisionRunner(ctx, config) {
  * ================================================================== */
 
 /**
- * Absolute Channel of the Host RPC bridge the panel calls.
+ * Shared channel the panel's exact Fetch route lives under.
  *
- * This is the transport-neutral `connection.rpc` channel (not a generated Typert
- * Remote): `HostConnectionRpc.handle` registers one authenticated prefix and the
- * browser's `ClientConnectionRpc.call` posts to `<channel>/<endpoint>`. It is the
- * same public pair the carrier itself uses, so a third-party bundle needs no
- * build-time Remote contribution.
+ * `connection.fetch.register` is the only carrier a third-party Host plugin can
+ * register on. `connection.rpc.handle` looks like the natural generic-channel API,
+ * but its registration reads `owner.webServer` inside an effect whose service
+ * context resolves through the **Connection plugin's** fiber (which injects only
+ * `credentials`), so it throws `cannot get property "webServer" without inject`
+ * regardless of what the caller injects. The exact Fetch route is owned by the
+ * caller fiber and served by the `/api` prefix route the Connection plugin already
+ * mounted, so it needs no direct `webServer` access.
  */
-export const DECISION_RPC_CHANNEL = "/decision-playground";
+export const DECISION_RPC_CHANNEL = "/api";
 
-/** The only endpoint the bridge accepts. */
-export const DECISION_RPC_ENDPOINT = "run";
+/** The only endpoint the bridge accepts; the exact route path is channel + "/" + endpoint. */
+export const DECISION_RPC_ENDPOINT = "decision-playground/run";
+
+/** Exact Fetch route registered on the shared `/api` carrier. */
+export const DECISION_RPC_PATH = "/api/decision-playground/run";
 
 /** Name of the agent-facing tool. */
 export const DECISION_TOOL_NAME = "decision_run";
@@ -1334,7 +1341,7 @@ export function decisionFailurePayload(error) {
 }
 
 /**
- * The Host side of the panel bridge: one authenticated `connection.rpc` channel.
+ * The Host side of the panel bridge: one endpoint on the authenticated `/api` exact Fetch route.
  * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
  * @returns {(endpoint: string, payload: unknown, signal: AbortSignal) => Promise<object>} the RPC handler.
  */
@@ -1467,9 +1474,82 @@ export function registerDecisionRunTool(ctx, operation) {
 }
 
 /**
- * Register the panel bridge on the optional `connection` service. A deployment
- * without the browser carrier (or a probe context) simply has no bridge; the
- * tool path keeps working.
+ * Envelope the browser caller validates (`createWebConnectionRpc.call`): one
+ * `client-request` in, one `server-response` out. Mirrors the carrier's own
+ * `rpcFetchHandler`; the exact route lives under the shared `/api` prefix, so
+ * the outer carrier has already applied Host/Origin trust and Peer admission.
+ * @param {string} rpcId - correlation id echoed to the caller.
+ * @param {object} result - `{ok:true,value}` or `{ok:false,error}`.
+ * @returns {Response} JSON response envelope.
+ */
+function decisionEnvelope(rpcId, result) {
+	return Response.json({ type: "server-response", rpcId, result });
+}
+
+/** Correlation id when the request envelope itself is malformed. */
+const INVALID_REQUEST_RPC_ID = "invalid-request";
+
+/**
+ * Build the exact Fetch route the shared `/api` carrier dispatches to.
+ *
+ * `ConnectionFetchRoute.fetch` receives an already-admitted Fetch request and
+ * returns the response the browser's `connection.rpc.call` consumes. We perform
+ * the same envelope validation `rpcFetchHandler` performs for a generic channel
+ * (JSON content type, `client-request` shape, method/endpoint match, result
+ * envelope) so the client half stays the official `createWebConnectionRpc`.
+ * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
+ * @returns {object} a `connection.fetch.register` route.
+ */
+export function createDecisionFetchRoute(operation) {
+	const handler = createDecisionBridge(operation);
+	return {
+		path: DECISION_RPC_PATH,
+		methods: ["POST"],
+		requestBody: "buffered",
+		async fetch(request) {
+			const mediaType = request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+			if (mediaType !== "application/json") {
+				return new Response("content type must be application/json", { status: 415 });
+			}
+			let body;
+			try {
+				body = await request.json();
+			} catch {
+				return new Response("body is not JSON", { status: 400 });
+			}
+			if (!isObject(body) || body.type !== "client-request" || typeof body.rpcId !== "string"
+				|| typeof body.method !== "string") {
+				const rpcId = isObject(body) && typeof body.rpcId === "string" ? body.rpcId : INVALID_REQUEST_RPC_ID;
+				return decisionEnvelope(rpcId, {
+					ok: false,
+					error: { code: "gateway/bad-request", message: "invalid client-request message", details: { issues: [] } }
+				});
+			}
+			if (body.method !== DECISION_RPC_ENDPOINT) {
+				return decisionEnvelope(body.rpcId, {
+					ok: false,
+					error: {
+						code: "gateway/bad-request",
+						message: `method ${JSON.stringify(body.method)} does not match endpoint ${JSON.stringify(DECISION_RPC_ENDPOINT)}`,
+						details: { issues: [] }
+					}
+				});
+			}
+			try {
+				return decisionEnvelope(body.rpcId, await handler(body.method, body.payload));
+			} catch (error) {
+				return new Response(`handler failure: ${String(error)}`, { status: 500 });
+			}
+		}
+	};
+}
+
+/**
+ * Register the panel bridge as an exact Fetch route on the shared `/api` carrier.
+ * The route is owned by this fiber (`connection.fetch.register` returns an effect
+ * disposer), so unloading the plugin removes it. A deployment without a
+ * Connection service or without the exact-route registry simply has no panel
+ * bridge; the `decision_run` tool path keeps working.
  * @param {object} ctx - plugin context.
  * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
  * @returns {void}
@@ -1482,11 +1562,26 @@ export function registerDecisionBridge(ctx, operation) {
 			: typeof child.get === "function"
 				? child.get("connection")
 				: child.connection;
-		const rpc = connection === null || typeof connection !== "object" ? undefined : connection.rpc;
-		if (rpc === undefined || rpc === null || typeof rpc.handle !== "function") return;
-		const register = () => rpc.handle(DECISION_RPC_CHANNEL, createDecisionBridge(operation));
+		const fetchRoutes = connection === null || typeof connection !== "object" ? undefined : connection.fetch;
+		if (fetchRoutes === undefined || fetchRoutes === null || typeof fetchRoutes.register !== "function") {
+			child.logger?.warn?.(
+				`${ENTRY_ID}: connection.fetch.register is unavailable; the panel bridge ${DECISION_RPC_PATH} was not registered`
+			);
+			return;
+		}
+		const register = () => {
+			try {
+				return fetchRoutes.register(createDecisionFetchRoute(operation));
+			} catch (error) {
+				child.logger?.error?.(
+					`${ENTRY_ID}: mounting the panel Fetch route ${DECISION_RPC_PATH} failed: ` +
+					`${error instanceof Error ? error.message : String(error)}`
+				);
+				throw error;
+			}
+		};
 		if (typeof child.effect === "function") {
-			child.effect(register, "decision-playground: decision RPC bridge");
+			child.effect(register, "decision-playground: decision Fetch bridge");
 			return;
 		}
 		void register();

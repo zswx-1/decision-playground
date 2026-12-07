@@ -60,7 +60,7 @@ const operation = m.createDecisionOperation(async (request) => {
 	const tool = m.createDecisionTool(operation);
 	const bridge = m.createDecisionBridge(operation);
 	const viaTool = await tool.execute({ state: 's', questions: questionRecord });
-	const viaBridge = await bridge('run', { state: 's', questions: questionRecord });
+	const viaBridge = await bridge(m.DECISION_RPC_ENDPOINT, { state: 's', questions: questionRecord });
 	check('tool executes through the shared operation', viaTool.answers[0].noul === 0.9);
 	check('bridge executes through the shared operation', viaBridge.ok === true && viaBridge.value.answers[0].id === 'ready');
 	check('both callers hand the same normalized request', JSON.stringify(calls[0]) === JSON.stringify(calls[1]), JSON.stringify(calls.map((call) => call.questions.map((q) => q.id))));
@@ -96,7 +96,7 @@ const operation = m.createDecisionOperation(async (request) => {
 /* ---------------------------------------------------------------- bridge failures */
 {
 	const bridge = m.createDecisionBridge(async () => { throw new m.DecisionError('credential-missing', 'Credential reference X is not set'); });
-	const failure = await bridge('run', { state: '', questions: {} });
+	const failure = await bridge(m.DECISION_RPC_ENDPOINT, { state: '', questions: {} });
 	check('bridge maps a DecisionError to its stable code', failure.ok === false && failure.error.code === 'credential-missing', failure.error?.code);
 	check('bridge failure carries the redacted message', failure.error.message === 'Credential reference X is not set');
 	check('bridge failure details are always an object', failure.error.details !== null && typeof failure.error.details === 'object');
@@ -116,10 +116,9 @@ for (const code of Object.values(m.DECISION_ERROR_CODES)) {
 /* ---------------------------------------------------------------- apply wiring */
 {
 	const toolDefinitions = [];
-	const bridgeHandlers = [];
 	const effectLabels = [];
 	const injectedNames = [];
-	const channelHandlers = new Map();
+	const fetchRoutes = [];
 	const config = {
 		defaultProvider: 'clef',
 		defaultModels: { clef: 'clef-flash' },
@@ -140,23 +139,75 @@ for (const code of Object.values(m.DECISION_ERROR_CODES)) {
 		tools: { register(definition) { toolDefinitions.push(definition); return () => {}; } },
 		inject(names, callback) {
 			injectedNames.push(names);
+			if (!names.includes('connection')) return;
 			callback({
-				get: () => ({ rpc: { handle(channel, handler) { channelHandlers.set(channel, handler); bridgeHandlers.push(handler); return async () => {}; } } }),
-				effect(factory) { return factory(); }
+				get: () => ({ fetch: { register(route) { fetchRoutes.push(route); return async () => {}; } } }),
+				effect(factory) { return factory(); },
+				logger: { warn() {}, error() {} }
 			});
 		}
 	};
 	let error;
 	try { m.apply(ctx, config); } catch (caught) { error = caught; }
 	check('apply registers decision_run', error === undefined && toolDefinitions.length === 1 && toolDefinitions[0].name === 'decision_run', error === undefined ? 'n=' + toolDefinitions.length : String(error.message));
-	check('apply asks for the optional connection service', injectedNames.some((names) => names.length === 1 && names[0] === 'connection'), JSON.stringify(injectedNames));
-	check('apply registers the panel RPC channel', channelHandlers.has('/decision-playground'), JSON.stringify([...channelHandlers.keys()]));
-	const handler = channelHandlers.get('/decision-playground');
-	const wrong = await handler('other', {});
-	check('registered channel refuses unknown endpoints', wrong.ok === false && wrong.error.code === 'not-found');
-	const missing = await handler('run', { state: 's', questions: { q: { type: 'noul', instructions: 'x' } } });
-	check('registered channel reports a missing credential', missing.ok === false && missing.error.code === 'credential-missing', missing.error?.code);
+	check('apply injects the connection service', injectedNames.some((names) => names.includes('connection')), JSON.stringify(injectedNames));
+	const route = fetchRoutes.find((entry) => entry.path === '/api/decision-playground/run');
+	check('apply registers the exact Fetch route under /api', route !== undefined, JSON.stringify(fetchRoutes.map((entry) => entry.path)));
+	check('the route owns POST JSON bodies', route?.methods?.length === 1 && route.methods[0] === 'POST' && route.requestBody === 'buffered', JSON.stringify({ methods: route?.methods, requestBody: route?.requestBody }));
+	const callRoute = async (body, contentType = 'application/json') => {
+		const response = await route.fetch(new Request('http://127.0.0.1/api/decision-playground/run', {
+			method: 'POST', headers: { 'content-type': contentType }, body: JSON.stringify(body)
+		}));
+		return { status: response.status, body: await response.json() };
+	};
+	const missing = await callRoute({ type: 'client-request', rpcId: 'r1', method: 'decision-playground/run', payload: { state: 's', questions: { q: { type: 'noul', instructions: 'x' } } } });
+	check('the route echoes the rpcId', missing.body.rpcId === 'r1', JSON.stringify(missing.body));
+	check('the route reports a missing credential', missing.body.result?.ok === false && missing.body.result.error.code === 'credential-missing', missing.body.result?.error?.code);
+	const wrong = await callRoute({ type: 'client-request', rpcId: 'r2', method: 'other', payload: {} });
+	check('the route refuses unknown endpoints', wrong.body.result?.error?.code === 'gateway/bad-request', JSON.stringify(wrong.body));
+	const malformed = await callRoute({ type: 'nope', rpcId: 'r3' });
+	check('the route refuses a malformed envelope', malformed.body.rpcId === 'r3' && malformed.body.result?.error?.code === 'gateway/bad-request', JSON.stringify(malformed.body));
+	const wrongType = await route.fetch(new Request('http://127.0.0.1/api/decision-playground/run', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'x' }));
+	check('the route requires JSON content type', wrongType.status === 415);
 	check('apply uses the decision_run effect label', effectLabels.some((label) => String(label).includes('decision_run')), JSON.stringify(effectLabels));
+}
+
+/* ---------------------------------------------------------------- registration diagnostics */
+{
+	// A failing webServer.register used to surface only as Cordis' generic
+	// "cannot get property webServer without inject" (or be swallowed by the
+	// injection chain). The bundle now logs the channel and rethrows the real
+	// reason so the panel's silent 404 has a visible cause.
+	const logged = [];
+	const config = {
+		defaultProvider: 'clef',
+		defaultModels: { clef: 'clef-flash' },
+		timeoutMs: 5000,
+		providers: [{
+			id: 'clef', kind: 'clef', displayName: 'Clef', baseUrl: 'https://api.cloudflare.com/client/v4',
+			endpoint: '/accounts/{accountId}/ai/run/@cf/cloudflare/{model}',
+			credentialRef: 'CLOUDFLARE_AUTH_TOKEN', extraCredentialRef: 'CLOUDFLARE_ACCOUNT_ID',
+			retryPolicy: 'none', models: [{ label: 'clef-flash', id: 'clef-flash' }]
+		}]
+	};
+	const child = {
+		get: () => ({ fetch: { register() { throw new Error('route mount exploded'); } } }),
+		effect(factory) { return factory(); },
+		logger: { warn() {}, error(message) { logged.push(String(message)); } }
+	};
+	const ctx = {
+		logger: { warn() {}, error(message) { logged.push(String(message)); } },
+		fiber: {},
+		on() { return () => {}; },
+		effect(factory, label) { return factory(); },
+		credentials: { resolve: async () => undefined },
+		tools: { register() { return () => {}; } },
+		inject(names, callback) { if (names.includes('connection')) callback(child); }
+	};
+	let error;
+	try { m.apply(ctx, config); } catch (caught) { error = caught; }
+	check('a bridge registration failure is logged and rethrown', error?.message === 'route mount exploded', String(error?.message));
+	check('the diagnostic names the failing route', logged.some((line) => line.includes('/api/decision-playground/run') && line.includes('route mount exploded')), JSON.stringify(logged));
 }
 
 /* ---------------------------------------------------------------- live volatile config */

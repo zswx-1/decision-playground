@@ -13,8 +13,8 @@
  * (so it appears on the right sidebar's add/guide page) and its body/title occupy
  * the keyed `sidebar.right.pane.tab` seats. The panel reads the same configuration
  * form, edits noul/choice/score question cards, and sends runs through the Host's
- * `connection.rpc` channel; the agent's `decision_run` tool calls the same Host
- * operation, so both callers share one request path.
+ * `/api` exact Fetch route via `connection.rpc.call`; the agent's `decision_run`
+ * tool calls the same Host operation, so both callers share one request path.
  */
 window.__ModuleLoader__.load({
 	id: '@local/decision-playground',
@@ -1488,10 +1488,14 @@ window.__ModuleLoader__.load({
 		const PANEL_TAB_ID = '@local/decision-playground';
 		/** Tab type discriminator; `sidebarRight.openTab(kind)` names this. */
 		const PANEL_TAB_KIND = 'decision-playground';
-		/** Host RPC channel registered by `registerDecisionBridge` in index.js. */
-		const RUN_CHANNEL = '/decision-playground';
-		/** The one endpoint the Host bridge accepts. */
-		const RUN_ENDPOINT = 'run';
+		/**
+		 * Shared channel the Host registers the bridge on. The Host publishes one
+		 * exact Fetch route at `/api/decision-playground/run`; `connection.rpc.call`
+		 * posts `<channel>/<endpoint>`, so the pair below resolves to that path.
+		 */
+		const RUN_CHANNEL = '/api';
+		/** The one endpoint the Host bridge accepts (decides the exact route path). */
+		const RUN_ENDPOINT = 'decision-playground/run';
 		/** Question id grammar shared with the Host (`QUESTION_ID_PATTERN`). */
 		const QUESTION_ID_PATTERN = /^[A-Za-z0-9_.-]{1,100}$/;
 		/** The three question types the panel can edit. */
@@ -1507,10 +1511,50 @@ window.__ModuleLoader__.load({
 			'network': 'errNetwork',
 			'bad-response': 'errBadResponse',			'provider-error': 'errProviderError',
 			'bridge-unavailable': 'errBridge',
+			'bridge-transport': 'errBridge',
+			'bridge-failure': 'errUnknown',
 			'internal': 'errUnknown',
 			'gateway/bad-request': 'errBadRequest',
 			'not-found': 'errUnknown'
 		};
+		/** `createWebConnectionRpc.call` prefixes a rejected response with this text. */
+		const BRIDGE_TRANSPORT_PATTERN = /^transport failure\b/i;
+		/** HTTP status inside `transport failure for <channel>/<endpoint>: HTTP <status>`. */
+		const BRIDGE_HTTP_STATUS_PATTERN = /HTTP\s+(\d{3})\b/;
+		/** Bound the diagnostic retained for one failed bridge call. */
+		const BRIDGE_DIAGNOSTIC_LIMIT = 300;
+
+		/**
+		 * Turn a thrown `connection.rpc.call` rejection into a failure the result
+		 * pane can render without losing the transport reason. The transport layer
+		 * throws `transport failure for <channel>/<endpoint>: HTTP <status>` for a
+		 * non-2xx response and arbitrary errors for envelope/protocol problems;
+		 * both used to collapse into `bridge-unavailable`, which hid a 404 route
+		 * mismatch. The panel still shows localized copy, while `message` and
+		 * `details` keep the technical reason (and `details.status` the HTTP code)
+		 * for diagnosis. Credential-looking fragments are redacted and nothing
+		 * from the Host's provider error text is rendered.
+		 * @param {unknown} error - the rejection from `bridge.run`.
+		 * @returns {object} `{ code, message, details }` in the bridge failure shape.
+		 */
+		function bridgeCallFailure(error) {
+			const record = error !== null && typeof error === 'object' ? error : undefined;
+			const name = record !== undefined && typeof record.name === 'string' ? record.name : 'Error';
+			const raw = record !== undefined && typeof record.message === 'string'
+				? record.message
+				: String(error === null || error === undefined ? 'bridge failed' : error);
+			const message = raw
+				.replace(/((?:token|api[_-]?key|secret|authorization)\s*[=:]\s*)\S+/gi, '$1<redacted>')
+				.slice(0, BRIDGE_DIAGNOSTIC_LIMIT);
+			const status = Number((BRIDGE_HTTP_STATUS_PATTERN.exec(raw) ?? [])[1]);
+			const details = { name, reason: message };
+			if (Number.isFinite(status)) details.status = status;
+			return {
+				code: BRIDGE_TRANSPORT_PATTERN.test(raw) ? 'bridge-transport' : 'bridge-failure',
+				message,
+				details
+			};
+		}
 
 		/**
 		 * Build one empty question card. Type-specific rows are kept even for
@@ -1994,10 +2038,11 @@ window.__ModuleLoader__.load({
 						setLastRun({ questions: requestQuestions, error: failure });
 					}
 				} catch (runError) {
-					setLastRun({
-						questions: requestQuestions,
-						error: { code: 'bridge-unavailable', message: String(runError === null || runError === undefined ? 'bridge failed' : runError.message ?? runError), details: {} }
-					});
+					const failure = bridgeCallFailure(runError);
+					// Keep the reason visible outside the rendered copy (devtools), but
+					// never log the payload or any credential-looking text.
+					console.warn('[decision-playground] panel bridge call failed:', failure.code, failure.message);
+					setLastRun({ questions: requestQuestions, error: failure });
 				} finally {
 					setRunning(false);
 				}
@@ -2254,9 +2299,11 @@ window.__ModuleLoader__.load({
 				// detail page under Components as 「决策台 ›」.
 				const configForm = ctx.configForms.get(ENTRY_ID);
 				const remoteCredentials = { credentials: ctx.remote.credentials };
-				// M4: the panel calls one Host operation through the transport-neutral
-				// `connection.rpc` pair (Host `connection.rpc.handle`, browser
-				// `connection.rpc.call`). A generated Typert Remote is not available to a
+				// M4: the panel calls one Host operation through the Connection carrier.
+				// Host registers the exact Fetch route `/api/decision-playground/run`
+				// (`connection.fetch.register`); the browser posts the document-relative
+				// route `api/decision-playground/run` through the official
+				// `connection.rpc.call`. A generated Typert Remote is not available to a
 				// third-party bundle, and a session command would need an Agent context
 				// this global panel does not have. The adapter's failure result is passed
 				// through unchanged, so the panel can map stable codes to locale copy.
