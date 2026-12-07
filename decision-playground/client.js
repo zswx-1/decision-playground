@@ -382,7 +382,7 @@ window.__ModuleLoader__.load({
 				kind: 'clef',
 				displayName: 'Clef · Cloudflare',
 				baseUrl: 'https://api.cloudflare.com/client/v4',
-				endpoint: '/accounts/{accountId}/ai/run/@cf/cloudflare/clef',
+				endpoint: '/accounts/{accountId}/ai/run/@cf/cloudflare/{model}',
 				models: [
 					{ label: 'clef', id: 'clef' },
 					{ label: 'clef-flash', id: 'clef-flash' },

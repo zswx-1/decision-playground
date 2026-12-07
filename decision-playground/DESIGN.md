@@ -1,6 +1,6 @@
-# 决策台（Decision Playground）· DSH 插件详细设计 v1.6
+# 决策台（Decision Playground）· DSH 插件详细设计 v1.7
 
-依据：DSH 运行时检视（Slots / Service / Config）、app.asar 内官方模板与参考文档（`_asar_extract/out/`）、DSH 自带"模型"设置页（用户提供截图）、TypeSafe / Cloudflare / System One 官方文档。未发起真实付费调用。
+依据：DSH 运行时检视（Slots / Service / Config）、app.asar 内官方模板与参考文档（`_asar_extract/out/`）、DSH 自带"模型"设置页（用户提供截图）、TypeSafe / Cloudflare / System One 官方文档。M1–M2 未发起真实付费调用；M3 验收做了 Cloudflare Clef 的真实调用（最小 payload，见 §8.14）。
 
 已确认决策：
 1. 包名 `@local/decision-playground`、显示名"决策台"。
@@ -42,7 +42,7 @@ interface ProviderSpec {
   kind: 'jev' | 'clef' | 'system-one';
   baseUrl: string;
   endpoint: string;              // 路径模板 {model}、{accountId}
-                                 // jev 预设 /v1/systemone；clef 预设 /accounts/{accountId}/ai/run/@cf/cloudflare/clef
+                                 // jev 预设 /v1/systemone；clef 预设 /accounts/{accountId}/ai/run/@cf/cloudflare/{model}（M3 校正，见 §8.13）
   authHeader?: string;           // 默认 Authorization: Bearer <key>
   credentialRef: string;
   extraCredentialRef?: string;   // clef：accountId
@@ -71,7 +71,7 @@ config:
       kind: clef
       displayName: Clef · Cloudflare
       baseUrl: https://api.cloudflare.com/client/v4
-      endpoint: /accounts/{accountId}/ai/run/@cf/cloudflare/clef
+      endpoint: /accounts/{accountId}/ai/run/@cf/cloudflare/{model}
       credentialRef: CLOUDFLARE_AUTH_TOKEN          # 复用凭据中心已有值，不自建别名
       extraCredentialRef: CLOUDFLARE_ACCOUNT_ID
       retryPolicy: default
@@ -171,14 +171,14 @@ interface DecisionAnswer {
 |---|---|---|
 | M1 | bundle 骨架安装 | 插件列表出现"决策台"行，图标/标题/详情页正确 |
 | M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 折叠行形态与 DSH 模型设置一致；凭据保存后中心可见、config 无明文 |
-| M3 | 适配层 | 真实 key 各调通 Jev / Clef 一次；自定义 System One 端点可拨通（如有） |
+| M3 | 适配层 | 真实 key 调通 Clef 一次（用户裁定：本轮不验 Jev，Jev 适配代码由单测覆盖）；自定义 System One 端点可拨通（如有） |
 | M4 | 右侧栏 tab + 三题型 + 结果 + tool | 入口出现在**右侧栏**；模型下拉随提供商联动；Score/Choice 行可删；结果按类型渲染；`decision_run` 可被 agent 调用 |
 
 ## 7. 开放项
 
-- 无（v1.4 已按用户目检反馈修正设置页挂载点、凭据复用与新增提供商交互；M3 适配层待开工）。
+- 无（v1.6 已按用户目检反馈修正设置页挂载点、凭据复用与新增提供商交互；M3 适配层已完成并实测，见 §8.13–§8.15。M4 待开工）。
 
-## 8. 方案变更记录（v1.3 → v1.6）
+## 8. 方案变更记录（v1.3 → v1.7）
 
 本节记录 v1.3 设计稿与落地实现之间出现的方案变更及原因；受影响章节已在上文直接更正。
 
@@ -199,3 +199,25 @@ interface DecisionAnswer {
     - **载入路径防御**：`apply` 先用 `dedupeProviders(readProviders(config))` 处理存量配置——每个 id 的首行保留、后续行忽略，并 `ctx.logger.warn` 告警，插件照常启动。
     - **为什么不放进 schema**：cordis 在激活时也用同一份 `Config` 校验，schema 硬失败会让整个插件加载失败——正是本次要避免的"手改配置把插件搞崩"。`internal/config` 钩子只在本实例运行期间存在，于是"写入必拒、载入必容忍"两条路径各得其所。
     - **已知取舍**：存量配置里若有不符合 `PROVIDER_ID_PATTERN` 的历史 id（例如数字开头），载入不报错，但下一次设置页保存会被 Host 拒绝，需先删掉该行；重复 id 同理（多出来的行删掉后即可保存）。
+
+13. **M3 适配层落地（bundle v1.3.0）**：新增 `runDecision(request, deps)` 与绑定 Host 实例的 `createDecisionRunner(ctx, config)`（均在 `index.js` 模块级导出）。M2 结束语"M2 只读写配置与凭据记录：不发任何网络请求"在本版作废——适配层在调用时发真实请求。
+    - **提供商/模型解析**：`request.provider` → `defaultProvider` → 列表唯一一行；`request.model` → `defaultModels[provider.id]` → 模型目录首项。provider 列表先过 `dedupeProviders`，与 `apply` 的载入路径同源。
+    - **端点**：`expandEndpoint` 只认 `{model}` / `{accountId}`；未知占位符、模板需要却取不到值都判 `bad-config`（不发请求）。`joinUrl` 去掉首尾多余斜杠、折叠 base 与 endpoint 重复的首段（`.../v1` + `/v1/systemone` → `.../v1/systemone`），不做 `?`/`#` 拼接。
+    - **旧预设兼容**：v1.2.x 存量配置里的 Clef 端点写死为 `.../@cf/cloudflare/clef`（每个模型本是独立路径）。适配层用 `upgradeProviderSpec` 把这一种形状按 `.../@cf/cloudflare/{model}` 读取，因此不迁移配置也能用目录里的 `clef-flash` / `clef-omni`；设置页仍显示存量值，用户下次保存后落成 `{model}`。
+    - **鉴权**：`authHeader` 是整行头模板（默认 `Authorization: Bearer {key}`）；可写 `X-Api-Key: {key}` 或裸值 `Bearer {key}`；模板无 `{key}` 时把 key 追加到值尾。
+    - **请求体**：`{model, state, questions}`；`noul` 仅 type/instructions；`choice` 的 `criteria` 为选项 map；`score` 的本地 `levels: string[]` 在线上叫 `criteria: string[]`（见 14）。
+    - **响应归一化**：同时接受文档的 `{answers, usage}` 与 Clef 的真实包络 `{success, result:{answers, usage}}`；按请求顺序给答案，缺省字段留空，未回答的题给 `{id, type}` 壳，provider 多给的 id 追加在末尾；`probabilities` 只保留有限数值，`legend` 只保留字符串。
+    - **错误码表**：`bad-request`（调用方输入 / provider 4xx 校验）、`bad-config`（provider 行、URL 模板、缺 model）、`credential-missing`（引用未设置）、`invalid-credential`（401/403）、`rate-limited`（429，读 `Retry-After` 秒数或 HTTP 日期）、`timeout`、`network`、`bad-response`（非 JSON、缺 answers）、`provider-error`（5xx、`success:false`）。错误对象只暴露 `code` / `status` / `retryAfterMs` / `attempts` 与已脱敏 message；key 与 accountId 不会进入 message、日志、错误 JSON 或返回结果。
+    - **重试语义**：`none` = 0 次；`default` = 1 次（300 ms 退避）；`aggressive` = 3 次（500/1000/2000 ms）。429 取 max(退避, `Retry-After`)，上限 30 s；401/403、4xx、bad-response、bad-config/credential-missing 不重试。`retryDecision` 是纯函数，单测覆盖全部档位。
+    - **超时**：`timeoutMs` → 每次尝试独立 AbortController；超时归 `timeout` 并可重试。
+    - **探针**：`_m3_probe/test-adapter.mjs`（纯函数 + fake fetch，含 FAKE_KEY 泄漏断言）、`_m3_probe/real-clef.mjs`（真实调用，只输出状态码/延迟/usage/答案形状）。
+14. **System One 真实线格式校正（M3 实测，Clef）**：
+    - **每个 Clef 模型是独立路径**：`/accounts/{accountId}/ai/run/@cf/cloudflare/{model}`（`clef`、`clef-flash`、`clef-omni` 各有自己的模型 ID）。原预设把路径写死成 `.../@cf/cloudflare/clef`，用目录里的 `clef-flash` / `clef-omni` 会被 provider 以 3030 `Unsupported model 'clef-flash'. Use 'clef'.` 拒绝（422）。预设与默认配置已改成 `{model}`；实测 `clef-flash`、`clef-omni` 均 200（2026-12-07，各一次）。§2 端点与 YAML 示例已同步。
+    - **score 的档位字段是 `criteria: string[]`，不是 `levels`**：发 `levels` 会被 422 拒绝（`questions.<id>.score.levels: Extra inputs are not permitted` / `questions.<id>.score.criteria: Field required`）。适配层把本地 `levels` 映射为线上 `criteria`；答案 `score` 是 0..1 的加权分值，`legend` / `probabilities` 以档位下标字符串为键（`"0"`、`"1"`…）。
+    - **Clef 响应是 Cloudflare 包络**：`{success, result:{model, answers, usage}, errors, messages}`，`answers` 与 `usage` 在 `result` 内；归一化兼容该形状与文档的平坦 `{answers, usage}`。
+    - **各题型实测答案形状**：noul → `{type:'noul', noul:0..1}`（无 confidence）；choice → `{type:'choice', choice, probabilities, confidence}`；score → `{type:'score', score:0..1, legend, probabilities, confidence}`。
+15. **服务入口结论（M3 核实，`decision.run` 不注册）**：
+    - Client 侧的 Remote 命名空间来自 `@deepseek-ai/dsh-api-remotes` 的**构建期装配清单**：`src/client/index.ts` 静态 import 各包 `/remote` 产物，并在 `apply` 中逐个 `ctx.remote.$mount(contribution)`（约 199–210 行）。第三方 bundle 的 `client.js` 不在清单内，运行时没有把新命名空间加进 `api-remotes` 的入口。
+    - `ctx.remote.$mount` 虽是公开方法（`@deepseek-ai/dsh-typert-protocol/src/types.ts:626`），参数是构建期由 `@deepseek-ai/dsh-typert-generator` 生成的 `TypertRemoteContribution`（生成产物首行 "Generated by ... do not edit"）；运行时安装里没有该生成器，手写贡献属于硬造通道。
+    - Host 侧 `ctx.typert.register()` 可手工注册调用描述符（`@deepseek-ai/dsh-typert-loader` 明确保留该路径），gateway 也按 `ctx.typert.local` 派发（`@deepseek-ai/dsh-api-gateway/src/index.ts:384`），但没有 Client 面可达，注册了也无入口。
+    - **结论**：`runDecision` 保持模块级导出，并新增 `createDecisionRunner(ctx, config)` 绑定本实例有效 provider 列表与 `ctx.credentials.resolve`。M4 的 `decision_run` tool（Host `tools` 注册）直接调用它；右侧栏按钮待 M4，经 `decision_run` 或后续官方通道接入，不再尝试自造 Remote。

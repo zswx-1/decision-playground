@@ -22,7 +22,7 @@
             kind: clef
             displayName: 'Clef · Cloudflare'
             baseUrl: https://api.cloudflare.com/client/v4
-            endpoint: '/accounts/{accountId}/ai/run/@cf/cloudflare/clef'
+            endpoint: '/accounts/{accountId}/ai/run/@cf/cloudflare/{model}'
             credentialRef: CLOUDFLARE_AUTH_TOKEN
             extraCredentialRef: CLOUDFLARE_ACCOUNT_ID
             retryPolicy: default

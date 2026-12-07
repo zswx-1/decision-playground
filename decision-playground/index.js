@@ -1,8 +1,13 @@
 /** Host half of the decision-playground bundle.
  *
  * M2 scope: the provider/model configuration model plus the small pure helpers the
- * browser settings page and (from M3) the adapter share. No network requests and no
- * credential values are ever read, stored, or logged here.
+ * browser settings page and (from M3) the adapter share.
+ *
+ * M3 scope (this version): the network adapter `runDecision`. It resolves a provider
+ * spec and its credentials through `ctx.credentials.resolve` (the same reference a
+ * settings page writes), expands the endpoint template, sends the System One request,
+ * normalizes the answer list, and maps failures to stable codes. Credential values
+ * stay in this process: they are never persisted, logged, or attached to an error.
  *
  * Configuration is persisted by the profile's config editor through the settings
  * form (`@deepseek-ai/dsh-settings`); fields are declared volatile so the browser
@@ -400,4 +405,743 @@ export function apply(ctx, config) {
 			return settings.configure({ auto: false }, ctx.fiber);
 		}, "decision-playground: own settings page");
 	});
+}
+
+/* ================================================================== *
+ * M3 adapter: one System One request
+ * ================================================================== */
+
+/**
+ * Stable failure codes returned by {@link runDecision}. The Client never renders
+ * provider text directly; it maps these codes to locale copy, and the message is
+ * diagnostic prose with every credential value redacted.
+ */
+export const DECISION_ERROR_CODES = Object.freeze({
+	badRequest: "bad-request",
+	badConfig: "bad-config",
+	credentialMissing: "credential-missing",
+	invalidCredential: "invalid-credential",
+	rateLimited: "rate-limited",
+	timeout: "timeout",
+	network: "network",
+	badResponse: "bad-response",
+	providerError: "provider-error"
+});
+
+/** A failure raised by the decision adapter. Never carries a credential value. */
+export class DecisionError extends Error {
+	/**
+	 * @param {string} code - one of {@link DECISION_ERROR_CODES}.
+	 * @param {string} message - diagnostic text, already redacted.
+	 * @param {{status?: number, retryAfterMs?: number, attempts?: number}} [details] - safe facts.
+	 */
+	constructor(code, message, details = {}) {
+		super(message);
+		this.name = "DecisionError";
+		this.code = code;
+		if (details.status !== undefined) this.status = details.status;
+		if (details.retryAfterMs !== undefined) this.retryAfterMs = details.retryAfterMs;
+		if (details.attempts !== undefined) this.attempts = details.attempts;
+	}
+
+	/** Project the safe facts only; `message` must already be redacted. */
+	toJSON() {
+		const out = { code: this.code, message: this.message };
+		if (this.status !== undefined) out.status = this.status;
+		if (this.retryAfterMs !== undefined) out.retryAfterMs = this.retryAfterMs;
+		if (this.attempts !== undefined) out.attempts = this.attempts;
+		return out;
+	}
+}
+
+/** Question ids are shared with the Client form and the tool schema. */
+export const QUESTION_ID_PATTERN = /^[A-Za-z0-9_.-]{1,100}$/;
+
+/** Timeout used when the configuration leaves `timeoutMs` empty or invalid. */
+export const DEFAULT_TIMEOUT_MS = 30000;
+
+/**
+ * Retry semantics, one row per provider `retryPolicy`:
+ *
+ * - `none`       0 retries (one attempt).
+ * - `default`    1 retry (two attempts), 300 ms backoff.
+ * - `aggressive` 3 retries (four attempts), 500/1000/2000 ms backoff.
+ *
+ * A `Retry-After` header is honored for every retryable failure and raises the wait
+ * to at least the header value (capped at 30 s). `invalid-credential`, `bad-request`,
+ * `bad-config`, `credential-missing` and `bad-response` are never retried: repeating
+ * them only burns quota.
+ */
+export const RETRY_POLICIES = Object.freeze({
+	none: Object.freeze({ maxRetries: 0, baseDelayMs: 0, maxDelayMs: 0 }),
+	default: Object.freeze({ maxRetries: 1, baseDelayMs: 300, maxDelayMs: 5000 }),
+	aggressive: Object.freeze({ maxRetries: 3, baseDelayMs: 500, maxDelayMs: 5000 })
+});
+
+/** Upper bound on a provider `Retry-After` wait, so one header cannot stall a turn. */
+export const MAX_RETRY_AFTER_MS = 30000;
+
+const RETRYABLE_CODES = new Set([
+	DECISION_ERROR_CODES.rateLimited,
+	DECISION_ERROR_CODES.timeout,
+	DECISION_ERROR_CODES.network,
+	DECISION_ERROR_CODES.providerError
+]);
+
+const QUESTION_TYPES = new Set(["noul", "choice", "score"]);
+
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isObject(value) {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** @param {unknown} value @returns {boolean} */
+function isNonEmptyString(value) {
+	return typeof value === "string" && value.trim() !== "";
+}
+
+/**
+ * Join a base URL and an endpoint path without producing `//` or a repeated
+ * `/v1` segment.
+ *
+ * Rule: trailing slashes on the base and leading slashes on the path are dropped,
+ * then a path whose first segment repeats the base's last segment loses that
+ * segment (`https://gw/v1` + `/v1/systemone` → `https://gw/v1/systemone`). A
+ * repeated slash is collapsed everywhere except in the scheme separator.
+ * @param {string} baseUrl - provider base address.
+ * @param {string} endpoint - expanded endpoint path.
+ * @returns {string} the request URL, empty when `baseUrl` is empty.
+ */
+export function joinUrl(baseUrl, endpoint) {
+	const base = String(baseUrl === undefined || baseUrl === null ? "" : baseUrl).trim();
+	if (base === "") return "";
+	const path = String(endpoint === undefined || endpoint === null ? "" : endpoint).trim();
+	if (/^https?:\/\//i.test(path)) return path.replace(/([^:])\/{2,}/g, "$1/");
+	const head = base.replace(/\/+$/, "");
+	let tail = path.replace(/^\/+/, "");
+	if (tail === "") return head;
+	const headSegments = head.split("/");
+	const firstTail = tail.split("/")[0];
+	if (firstTail !== "" && headSegments[headSegments.length - 1] === firstTail) {
+		tail = tail.slice(firstTail.length).replace(/^\/+/, "");
+	}
+	const joined = tail === "" ? head : `${head}/${tail}`;
+	return joined.replace(/([^:])\/{2,}/g, "$1/");
+}
+
+/**
+ * Expand `{model}` and `{accountId}` in one endpoint template.
+ *
+ * Unknown placeholders are refused instead of sent literally: a typo should fail
+ * as `bad-config` before any request, not as a provider 404. A template that needs
+ * a value the request cannot supply also fails here.
+ * @param {string} template - endpoint path template.
+ * @param {{model?: string, accountId?: string}} [values] - substitution values.
+ * @returns {string} the expanded path.
+ * @throws {DecisionError} `bad-config` for an unknown or unsupplied placeholder.
+ */
+export function expandEndpoint(template, values = {}) {
+	const text = String(template === undefined || template === null ? "" : template);
+	for (const match of text.matchAll(/\{([A-Za-z][A-Za-z0-9]*)\}/g)) {
+		if (match[1] !== "model" && match[1] !== "accountId") {
+			throw new DecisionError(DECISION_ERROR_CODES.badConfig, `Unsupported endpoint placeholder {${match[1]}}`);
+		}
+	}
+	const model = values.model;
+	const accountId = values.accountId;
+	if (text.includes("{model}") && !isNonEmptyString(model)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Endpoint needs {model} but no model was selected");
+	}
+	if (text.includes("{accountId}") && !isNonEmptyString(accountId)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Endpoint needs {accountId} but the provider has no account credential");
+	}
+	const substituted = text
+		.replace(/\{model\}/g, String(model).trim())
+		.replace(/\{accountId\}/g, String(accountId).trim());
+	if (/[\s]/.test(substituted)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Model or account id contains whitespace and cannot be used in a URL path");
+	}
+	return substituted;
+}
+
+/**
+ * Upgrade the one legacy preset shape M3 found broken.
+ *
+ * v1.2.x shipped the Clef preset endpoint as `.../@cf/cloudflare/clef`, but each
+ * Cloudflare Clef model is its own path (`clef`, `clef-flash`, `clef-omni`). A
+ * profile saved before v1.3.0 (every existing install) still carries the fixed
+ * path, so the catalog's `clef-flash` / `clef-omni` would keep failing with a 422
+ * `Unsupported model` even though the package now ships `{model}`. The adapter
+ * therefore reads the legacy native-Clef shape as `.../@cf/cloudflare/{model}`;
+ * the settings page keeps showing the stored value until the user saves it.
+ * @param {object} spec - one provider row.
+ * @returns {object} the same row, or the upgraded endpoint view.
+ */
+export function upgradeProviderSpec(spec) {
+	if (!isObject(spec) || spec.kind !== "clef") return spec;
+	const endpoint = spec.endpoint;
+	if (typeof endpoint !== "string" || endpoint.includes("{model}")) return spec;
+	if (!endpoint.endsWith("/@cf/cloudflare/clef")) return spec;
+	return { ...spec, endpoint: `${endpoint.slice(0, -"/clef".length)}/{model}` };
+}
+
+/**
+ * Resolve a provider's request URL from its spec.
+ * @param {object} spec - provider row.
+ * @param {{model?: string, accountId?: string}} values - template values.
+ * @returns {string} the absolute request URL.
+ * @throws {DecisionError} `bad-config` when the base address is not HTTP(S).
+ */
+export function resolveProviderUrl(spec, values = {}) {
+	const baseUrl = isObject(spec) ? spec.baseUrl : undefined;
+	if (!isNonEmptyString(baseUrl) || !/^https?:\/\//i.test(baseUrl.trim())) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Provider API address must start with http:// or https://");
+	}
+	return joinUrl(baseUrl, expandEndpoint(isObject(spec) ? spec.endpoint : "", values));
+}
+
+/**
+ * Build the one authentication header a provider request carries.
+ *
+ * `authHeader` is a whole header line template. `Authorization: Bearer {key}` is
+ * the default; a bare value such as `Bearer {key}` uses the `Authorization` name.
+ * When the template has no `{key}` placeholder the key is appended to its value,
+ * so `Authorization: Bearer` still works, and an empty value becomes the key.
+ * @param {string|undefined} authHeader - configured header template.
+ * @param {string} key - credential value.
+ * @returns {{name: string, value: string}} the header pair.
+ * @throws {DecisionError} `bad-config` for an empty header name.
+ */
+export function buildAuthHeader(authHeader, key) {
+	if (!isNonEmptyString(key)) {
+		throw new DecisionError(DECISION_ERROR_CODES.credentialMissing, "Credential value is empty");
+	}
+	const template = isNonEmptyString(authHeader) ? authHeader.trim() : "Authorization: Bearer {key}";
+	const colon = template.indexOf(":");
+	const name = (colon === -1 ? "Authorization" : template.slice(0, colon)).trim();
+	let value = (colon === -1 ? template : template.slice(colon + 1)).trim();
+	if (name === "") {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Authentication header name is empty");
+	}
+	if (value.includes("{key}")) value = value.split("{key}").join(key);
+	else value = value === "" ? key : `${value} ${key}`;
+	return { name, value };
+}
+
+/**
+ * Build the request headers for one provider call.
+ * @param {object} spec - provider row.
+ * @param {string} key - credential value.
+ * @returns {Record<string, string>} `content-type` plus the auth header.
+ */
+export function buildRequestHeaders(spec, key) {
+	const auth = buildAuthHeader(isObject(spec) ? spec.authHeader : undefined, key);
+	return { "content-type": "application/json", [auth.name]: auth.value };
+}
+
+/**
+ * Convert the local question model into the System One `questions` map.
+ *
+ * Wire mapping, established against the real Clef endpoint (M3):
+ * - `noul`   → `{ type, instructions }`.
+ * - `choice` → `{ type, instructions, criteria: Record<optionKey, description> }`;
+ *   criteria is passed through as the option map the form already edits.
+ * - `score`  → `{ type, instructions, criteria: string[] }`. The local model keeps
+ *   the ordered level labels in `levels`; the wire calls that same ordered list
+ *   `criteria` (a score question sending `levels` is rejected with
+ *   `questions.<id>.score.levels: Extra inputs are not permitted`, while
+ *   `questions.<id>.score.criteria: Field required`). Index i of the list is the
+ *   meaning of `score` probabilities key `"i"` and of `legend["i"]` in the answer.
+ * @param {object[]} questions - local questions.
+ * @returns {Record<string, object>} the wire question map.
+ * @throws {DecisionError} `bad-request` for a missing/duplicate/malformed question.
+ */
+export function buildQuestions(questions) {
+	if (!Array.isArray(questions) || questions.length === 0) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "At least one question is required");
+	}
+	const wire = {};
+	const seen = new Set();
+	for (const question of questions) {
+		if (!isObject(question)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Every question must be an object");
+		}
+		const id = question.id;
+		if (typeof id !== "string" || !QUESTION_ID_PATTERN.test(id)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question id ${JSON.stringify(id)} must match ${String(QUESTION_ID_PATTERN)}`);
+		}
+		if (seen.has(id)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question id "${id}" is used more than once`);
+		}
+		seen.add(id);
+		if (!QUESTION_TYPES.has(question.type)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" has unsupported type ${JSON.stringify(question.type)}`);
+		}
+		if (!isNonEmptyString(question.instructions)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs instructions`);
+		}
+		const entry = { type: question.type, instructions: question.instructions };
+		if (question.type === "choice" && question.criteria !== undefined) {
+			if (!isObject(question.criteria)) {
+				throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" criteria must be an option map`);
+			}
+			const criteria = {};
+			for (const [option, description] of Object.entries(question.criteria)) {
+				if (typeof description !== "string") {
+					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" option "${option}" needs a text description`);
+				}
+				criteria[option] = description;
+			}
+			entry.criteria = criteria;
+		}
+		if (question.type === "score") {
+			const levels = question.levels === undefined && Array.isArray(question.criteria) ? question.criteria : question.levels;
+			if (levels !== undefined) {
+				if (!Array.isArray(levels) || levels.length === 0) {
+					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" levels must be a non-empty list`);
+				}
+				entry.criteria = levels.map((level) => {
+					if (typeof level !== "string" || level.trim() === "") {
+						throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs a text label for every level`);
+					}
+					return level;
+				});
+			}
+		}
+		wire[id] = entry;
+	}
+	return wire;
+}
+
+/**
+ * Build the System One request body `{ model, state, questions }`.
+ * @param {{model: string, state: string, questions: object[]}} request - local request.
+ * @returns {{model: string, state: string, questions: Record<string, object>}} wire body.
+ * @throws {DecisionError} `bad-request` for a missing model/state or bad questions.
+ */
+export function buildRequestBody(request) {
+	if (!isObject(request)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Decision request must be an object");
+	}
+	const model = request.model;
+	if (!isNonEmptyString(model)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No model is selected");
+	}
+	if (typeof request.state !== "string") {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Decision request state must be a string");
+	}
+	return {
+		model: model.trim(),
+		state: request.state,
+		questions: buildQuestions(request.questions)
+	};
+}
+
+/**
+ * Read a `Retry-After` header value as milliseconds.
+ * @param {string|undefined|null} value - header value (seconds or an HTTP date).
+ * @param {number} [now] - epoch milliseconds used to resolve a date value.
+ * @returns {number|undefined} wait in milliseconds, clamped at zero.
+ */
+export function parseRetryAfter(value, now = Date.now()) {
+	if (typeof value !== "string" || value.trim() === "") return undefined;
+	const seconds = Number(value);
+	if (Number.isFinite(seconds)) return Math.max(0, Math.round(seconds * 1000));
+	const date = Date.parse(value);
+	if (Number.isFinite(date)) return Math.max(0, date - now);
+	return undefined;
+}
+
+/**
+ * Pull a diagnostic message out of a provider error body.
+ * @param {unknown} payload - parsed response body.
+ * @returns {string|undefined} the first provider message, unredacted.
+ */
+export function providerMessageOf(payload) {
+	if (!isObject(payload)) return undefined;
+	if (Array.isArray(payload.errors)) {
+		const messages = payload.errors
+			.map((entry) => (isObject(entry) && typeof entry.message === "string" ? entry.message : undefined))
+			.filter((message) => message !== undefined);
+		if (messages.length > 0) return messages.join("; ");
+	}
+	if (typeof payload.error === "string") return payload.error;
+	if (isObject(payload.error) && typeof payload.error.message === "string") return payload.error.message;
+	if (typeof payload.message === "string") return payload.message;
+	return undefined;
+}
+
+/**
+ * Remove every known credential value and any `Bearer <token>` substring, then
+ * clamp the text. This is the only way provider text may enter a message.
+ * @param {unknown} text - candidate text.
+ * @param {string[]} [secrets] - values that must never appear in output.
+ * @returns {string} redacted, whitespace-collapsed, at most 300 characters.
+ */
+export function redactSecrets(text, secrets = []) {
+	let out = String(text === undefined || text === null ? "" : text);
+	for (const secret of secrets) {
+		if (typeof secret === "string" && secret !== "") out = out.split(secret).join("[redacted]");
+	}
+	out = out.replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, "$1[redacted]");
+	return out.replace(/\s+/g, " ").trim().slice(0, 300);
+}
+
+/**
+ * Map one non-2xx response to a {@link DecisionError}.
+ * @param {number} status - HTTP status.
+ * @param {{retryAfterMs?: number, payload?: unknown, secrets?: string[]}} [details] - response facts.
+ * @returns {DecisionError} the classified failure.
+ */
+export function classifyHttpFailure(status, details = {}) {
+	const retryAfterMs = details.retryAfterMs;
+	const providerMessage = redactSecrets(providerMessageOf(details.payload), details.secrets ?? []);
+	const suffix = providerMessage === "" ? "" : `: ${providerMessage}`;
+	if (status === 401 || status === 403) {
+		return new DecisionError(DECISION_ERROR_CODES.invalidCredential, `Provider rejected the credential (${status})`, { status });
+	}
+	if (status === 429) {
+		return new DecisionError(DECISION_ERROR_CODES.rateLimited, `Provider rate-limited the request (429)${suffix}`, { status, retryAfterMs });
+	}
+	if (status >= 400 && status < 500) {
+		return new DecisionError(DECISION_ERROR_CODES.badRequest, `Provider refused the request (${status})${suffix}`, { status });
+	}
+	if (status >= 500) {
+		return new DecisionError(DECISION_ERROR_CODES.providerError, `Provider failed (${status})${suffix}`, { status, retryAfterMs });
+	}
+	return new DecisionError(DECISION_ERROR_CODES.providerError, `Provider returned an unexpected status (${status})${suffix}`, { status });
+}
+
+/**
+ * Decide whether one failed attempt may be retried, and how long to wait first.
+ * Pure so the retry table is testable without a network.
+ * @param {{code: string, policy?: string, attempt: number, retryAfterMs?: number}} input -
+ *   `attempt` is the number of attempts already made (1 after the first failure).
+ * @returns {{retry: boolean, delayMs: number}} the decision and its wait.
+ */
+export function retryDecision(input) {
+	const policyName = isObject(RETRY_POLICIES[input.policy]) ? input.policy : "default";
+	const plan = RETRY_POLICIES[policyName];
+	const attempt = Number.isFinite(input.attempt) && input.attempt > 0 ? input.attempt : 1;
+	if (!RETRYABLE_CODES.has(input.code)) return { retry: false, delayMs: 0 };
+	if (attempt > plan.maxRetries) return { retry: false, delayMs: 0 };
+	const backoff = plan.baseDelayMs * 2 ** (attempt - 1);
+	let delayMs = plan.maxDelayMs === 0 ? 0 : Math.min(backoff, plan.maxDelayMs);
+	if (Number.isFinite(input.retryAfterMs)) {
+		delayMs = Math.min(Math.max(delayMs, input.retryAfterMs), MAX_RETRY_AFTER_MS);
+	}
+	return { retry: true, delayMs };
+}
+
+/**
+ * Normalize a provider payload into the answer list of DESIGN §3.
+ *
+ * Accepted envelopes: the documented `{ answers, usage }`, and the real Clef
+ * envelope `{ success, result: { answers, usage } }`. Every requested question
+ * yields one entry in request order (an unanswered question becomes `{id, type}`
+ * only), then any answer the provider added for an unrequested id is appended.
+ * Missing optional fields stay absent; `score` probabilities/legend keys are
+ * normalized to strings so a renderer can index them.
+ * @param {unknown} payload - parsed provider body.
+ * @param {object[]} questions - the requested questions.
+ * @returns {{answers: object[], usage?: object}} normalized answers and passthrough usage.
+ * @throws {DecisionError} `bad-response` when no answers object exists.
+ */
+export function normalizeAnswers(payload, questions) {
+	if (!isObject(payload)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badResponse, "Provider response is not a JSON object");
+	}
+	const root = isObject(payload.result) ? payload.result : payload;
+	const answers = root.answers;
+	if (!isObject(answers)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badResponse, "Provider response has no answers object");
+	}
+	const requested = Array.isArray(questions) ? questions : [];
+	const byId = new Map();
+	for (const question of requested) {
+		if (isObject(question) && typeof question.id === "string") byId.set(question.id, question);
+	}
+	const order = requested
+		.filter((question) => isObject(question) && typeof question.id === "string")
+		.map((question) => question.id);
+	for (const id of Object.keys(answers)) {
+		if (!byId.has(id)) order.push(id);
+	}
+	const normalized = [];
+	for (const id of order) {
+		const raw = answers[id];
+		const question = byId.get(id);
+		const type = isObject(raw) && QUESTION_TYPES.has(raw.type) ? raw.type : isObject(question) ? question.type : "noul";
+		if (!isObject(raw)) {
+			if (question !== undefined) normalized.push({ id, type });
+			continue;
+		}
+		const answer = { id, type };
+		if (typeof raw.choice === "string") answer.choice = raw.choice;
+		if (Number.isFinite(raw.score)) answer.score = raw.score;
+		if (typeof raw.noul === "number" && Number.isFinite(raw.noul)) answer.noul = raw.noul;
+		if (isObject(raw.probabilities)) {
+			const probabilities = {};
+			for (const [key, probability] of Object.entries(raw.probabilities)) {
+				if (typeof probability === "number" && Number.isFinite(probability)) probabilities[key] = probability;
+			}
+			if (Object.keys(probabilities).length > 0) answer.probabilities = probabilities;
+		}
+		if (isObject(raw.legend)) {
+			const legend = {};
+			for (const [key, label] of Object.entries(raw.legend)) {
+				if (typeof label === "string") legend[key] = label;
+			}
+			if (Object.keys(legend).length > 0) answer.legend = legend;
+		}
+		if (Number.isFinite(raw.confidence)) answer.confidence = raw.confidence;
+		normalized.push(answer);
+	}
+	const usage = isObject(root.usage) ? root.usage : isObject(payload.usage) ? payload.usage : undefined;
+	return usage === undefined ? { answers: normalized } : { answers: normalized, usage };
+}
+
+/**
+ * One HTTP attempt with its own timeout. Never retries; {@link runDecision} owns
+ * the retry loop so every failure passes through one classification point.
+ * @param {object} options - attempt inputs.
+ * @returns {Promise<{answers: object[], usage?: object, status: number}>} normalized result.
+ */
+async function attemptOnce(options) {
+	const { fetchImpl, url, headers, body, timeoutMs, dispatcher, questions, secrets } = options;
+	const controller = new AbortController();
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		controller.abort();
+	}, timeoutMs);
+	let response;
+	try {
+		const init = { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal };
+		if (dispatcher !== undefined) init.dispatcher = dispatcher;
+		response = await fetchImpl(url, init);
+	} catch (error) {
+		if (timedOut) {
+			throw new DecisionError(DECISION_ERROR_CODES.timeout, `Provider request timed out after ${timeoutMs} ms`);
+		}
+		const message = redactSecrets(isObject(error) && typeof error.message === "string" ? error.message : "request failed", secrets);
+		throw new DecisionError(DECISION_ERROR_CODES.network, `Network request failed: ${message}`);
+	} finally {
+		clearTimeout(timer);
+	}
+	const status = response.status;
+	const retryAfterMs = parseRetryAfter(response.headers !== undefined && typeof response.headers.get === "function" ? response.headers.get("retry-after") : undefined);
+	let text;
+	try {
+		text = await response.text();
+	} catch (error) {
+		const message = redactSecrets(isObject(error) && typeof error.message === "string" ? error.message : "read failed", secrets);
+		throw new DecisionError(DECISION_ERROR_CODES.network, `Could not read the provider response: ${message}`, { status });
+	}
+	let payload;
+	try {
+		payload = text === "" ? undefined : JSON.parse(text);
+	} catch {
+		payload = undefined;
+	}
+	if (response.ok !== true) {
+		throw classifyHttpFailure(status, { retryAfterMs, payload, secrets });
+	}
+	if (payload === undefined) {
+		throw new DecisionError(DECISION_ERROR_CODES.badResponse, `Provider returned ${status} with a non-JSON body`, { status });
+	}
+	if (payload.success === false) {
+		const message = redactSecrets(providerMessageOf(payload), secrets);
+		throw new DecisionError(
+			DECISION_ERROR_CODES.providerError,
+			message === "" ? `Provider reported a failed request (${status})` : `Provider reported a failed request (${status}): ${message}`,
+			{ status }
+		);
+	}
+	const normalized = normalizeAnswers(payload, questions);
+	return { answers: normalized.answers, usage: normalized.usage, status };
+}
+
+/**
+ * Resolve one credential reference through an injected resolver.
+ * @param {(ref: string) => unknown} resolver - `ctx.credentials.resolve` or a probe double.
+ * @param {string} ref - reference name.
+ * @returns {Promise<string|undefined>} the non-empty value, or undefined.
+ */
+async function resolveCredentialValue(resolver, ref) {
+	if (!isCredentialRefName(ref)) return undefined;
+	let hit;
+	try {
+		hit = await resolver(ref);
+	} catch {
+		return undefined;
+	}
+	const value = isObject(hit) ? hit.value : hit;
+	return isNonEmptyString(value) ? value.trim() : undefined;
+}
+
+/**
+ * Run one decision request end to end.
+ *
+ * Steps: pick the provider row (request → defaultProvider → the only row), pick the
+ * model (request → defaultModels → first catalog entry), resolve the API key and,
+ * for a `{accountId}` endpoint, the account id through `resolveCredential`, expand
+ * the URL, send the System One body, then normalize the answer list. Credential
+ * values exist only as local variables here; errors are redacted and carry a code.
+ *
+ * The dependency object is explicit so the unit tests can drive fetch/sleep without
+ * a live Host, while {@link createDecisionRunner} binds the same function to a live
+ * `ctx.credentials` service.
+ * @param {object} request - `{ state, questions, provider?, model? }`.
+ * @param {object} options - resolved configuration plus dependencies.
+ * @param {object[]} [options.providers] - provider rows (already deduped or not).
+ * @param {string} [options.defaultProvider] - fallback provider id.
+ * @param {Record<string, string>} [options.defaultModels] - provider id → model id.
+ * @param {number} [options.timeoutMs] - per-attempt timeout.
+ * @param {(ref: string) => Promise<{value: string}|string|undefined>} options.resolveCredential - credential resolver.
+ * @param {typeof fetch} [options.fetch] - fetch implementation.
+ * @param {(ms: number) => Promise<unknown>} [options.sleep] - backoff implementation.
+ * @param {unknown} [options.dispatcher] - optional fetch dispatcher (proxy agent in a probe).
+ * @returns {Promise<{answers: object[], usage?: object, provider: string, model: string, attempts: number, status: number, latencyMs: number}>}
+ *   the normalized result and call facts.
+ * @throws {DecisionError} a stable failure code with a redacted message.
+ */
+export async function runDecision(request, options = {}) {
+	if (!isObject(request)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Decision request must be an object");
+	}
+	const settings = isObject(options) ? options : {};
+	const providers = dedupeProviders(settings.providers).providers;
+	if (providers.length === 0) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No providers are configured");
+	}
+	const requestedProvider = isNonEmptyString(request.provider)
+		? request.provider.trim()
+		: isNonEmptyString(settings.defaultProvider)
+			? settings.defaultProvider.trim()
+			: undefined;
+	let spec = requestedProvider === undefined ? undefined : providers.find((entry) => isObject(entry) && entry.id === requestedProvider);
+	if (spec === undefined && requestedProvider !== undefined) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, `Provider "${requestedProvider}" is not configured`);
+	}
+	if (spec === undefined) spec = providers.length === 1 ? providers[0] : undefined;
+	if (spec === undefined) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No provider was selected");
+	}
+	spec = upgradeProviderSpec(spec);
+	const providerId = String(spec.id);
+	const defaultModels = isObject(settings.defaultModels) ? settings.defaultModels : {};
+	const catalogModel = Array.isArray(spec.models) && isObject(spec.models[0]) && isNonEmptyString(spec.models[0].id) ? spec.models[0].id.trim() : "";
+	const model = isNonEmptyString(request.model)
+		? request.model.trim()
+		: isNonEmptyString(defaultModels[providerId])
+			? defaultModels[providerId].trim()
+			: catalogModel;
+	if (model === "") {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, `No model is selected for provider "${providerId}"`);
+	}
+	const resolver = typeof settings.resolveCredential === "function"
+		? settings.resolveCredential
+		: isObject(settings.credentials) && typeof settings.credentials.resolve === "function"
+			? (ref) => settings.credentials.resolve(ref)
+			: undefined;
+	if (resolver === undefined) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No credential resolver is available");
+	}
+	const refs = providerCredentialRefs(spec.kind, providerId);
+	const key = await resolveCredentialValue(resolver, refs.credentialRef);
+	if (key === undefined) {
+		throw new DecisionError(DECISION_ERROR_CODES.credentialMissing, `Credential reference ${refs.credentialRef} is not set`);
+	}
+	const needsAccount = typeof spec.endpoint === "string" && spec.endpoint.includes("{accountId}");
+	let accountId;
+	if (needsAccount) {
+		const extraRef = refs.extraCredentialRef;
+		accountId = extraRef === undefined ? undefined : await resolveCredentialValue(resolver, extraRef);
+		if (accountId === undefined) {
+			throw new DecisionError(
+				DECISION_ERROR_CODES.credentialMissing,
+				`Credential reference ${extraRef ?? accountIdRef(providerId)} is not set`
+			);
+		}
+	}
+	const url = resolveProviderUrl(spec, { model, accountId });
+	const body = buildRequestBody({ model, state: request.state, questions: request.questions });
+	const headers = buildRequestHeaders(spec, key);
+	const timeoutMs = Number.isFinite(settings.timeoutMs) && settings.timeoutMs > 0 ? settings.timeoutMs : DEFAULT_TIMEOUT_MS;
+	const fetchImpl = typeof settings.fetch === "function" ? settings.fetch : globalThis.fetch;
+	if (typeof fetchImpl !== "function") {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No fetch implementation is available");
+	}
+	const sleep = typeof settings.sleep === "function" ? settings.sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+	const policy = isObject(RETRY_POLICIES[spec.retryPolicy]) ? spec.retryPolicy : "default";
+	const secrets = [key, accountId].filter((secret) => isNonEmptyString(secret));
+	const started = Date.now();
+	let attempts = 0;
+	for (;;) {
+		attempts += 1;
+		try {
+			const outcome = await attemptOnce({
+				fetchImpl,
+				url,
+				headers,
+				body,
+				timeoutMs,
+				dispatcher: settings.dispatcher,
+				questions: Array.isArray(request.questions) ? request.questions : [],
+				secrets
+			});
+			return {
+				answers: outcome.answers,
+				...(outcome.usage === undefined ? {} : { usage: outcome.usage }),
+				provider: providerId,
+				model,
+				attempts,
+				status: outcome.status,
+				latencyMs: Date.now() - started
+			};
+		} catch (error) {
+			if (!(error instanceof DecisionError)) throw error;
+			const plan = retryDecision({ code: error.code, policy, attempt: attempts, retryAfterMs: error.retryAfterMs });
+			if (!plan.retry) {
+				error.attempts = attempts;
+				throw error;
+			}
+			await sleep(plan.delayMs);
+		}
+	}
+}
+
+/**
+ * Bind {@link runDecision} to one running plugin instance: the effective provider
+ * list of this instance (same `dedupeProviders(readProviders(...))` pair `apply`
+ * uses) plus `ctx.credentials.resolve` as the credential path.
+ *
+ * M4's `decision_run` tool and the right-sidebar entry call the returned function;
+ * M3 exposes it so the entry point question is settled without inventing a Remote
+ * namespace the Client assembly cannot mount.
+ * @param {object} ctx - plugin context with the `credentials` service.
+ * @param {object} config - the configuration object passed to `apply`.
+ * @returns {(request: object, overrides?: object) => Promise<object>} a runner bound to this instance.
+ */
+export function createDecisionRunner(ctx, config) {
+	const loaded = dedupeProviders(readProviders(config));
+	const base = {
+		providers: loaded.providers,
+		defaultProvider: readField(config === null || typeof config !== "object" ? undefined : config.defaultProvider),
+		defaultModels: readField(config === null || typeof config !== "object" ? undefined : config.defaultModels),
+		timeoutMs: readField(config === null || typeof config !== "object" ? undefined : config.timeoutMs)
+	};
+	return (request, overrides = {}) => {
+		const merged = isObject(overrides) ? overrides : {};
+		const resolveCredential = typeof merged.resolveCredential === "function"
+			? merged.resolveCredential
+			: (ref) => {
+				if (!isCredentialRefName(ref)) return undefined;
+				const credentials = ctx === null || typeof ctx !== "object" ? undefined : ctx.credentials;
+				if (credentials === undefined || typeof credentials.resolve !== "function") return undefined;
+				return credentials.resolve(ref);
+			};
+		return runDecision(request, { ...base, ...merged, resolveCredential });
+	};
 }

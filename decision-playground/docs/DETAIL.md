@@ -15,11 +15,11 @@
 | 里程碑 | 内容 | 状态 |
 |---|---|---|
 | M1 | bundle 骨架安装 | 已完成 |
-| M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成（本版本） |
-| M3 | 适配层：真实调通 Jev / Clef / System One | 待做 |
+| M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成 |
+| M3 | 适配层：真实调通 Jev / Clef / System One | 已完成（本版本 1.3.0；Clef 真实调用通过，Jev 适配代码由单测覆盖，未做真实调用——用户裁定） |
 | M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 待做 |
 
-M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭据值**。
+M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**（本版尚无 UI/tool 入口，Host 侧模块级导出供 M4 调用）。
 
 ## 设置页位置
 
@@ -103,26 +103,26 @@ M2 只读写配置与凭据记录：**不发任何网络请求，也不读取凭
 - 引用语法是 `^[A-Za-z_][A-Za-z0-9_]*$`（`@deepseek-ai/dsh-credentials` 的 `REF_PATTERN`，`credentials.describe` 校验同一规则）：**不能含 `/`、`-`**。旧版本用过 `decision-playground/jev-api-key` 这种带 `/` 与 `-` 的写法，会被 Host 整批拒绝（`invalid payload for credentials.describe`），页面因此曾恒显示「未设置」。现在读取状态时跳过不合规的残留引用，保存或删除时把该提供商的引用按上面的规则重建。
 - 配置里只存引用名，**任何路径都不把密钥值写进配置**；Client 不缓存密钥，不读回已存值回显，报错与日志只带键名和 Host 诊断文本。
 - 读取状态用 `credentials.describe(refs)`（Host 返回 `{configured, source, writable, masked?}`），写入/清除用 `credentials.set` / `credentials.unset`。三者都不会返回明文。
-- 凭据值由 Host 进程持有；本插件的 Host 半没实现任何网络请求，所以 M2 期间凭据不会被发出。
+- 凭据值由 Host 进程持有：M3 起 `runDecision` 会在每次调用时用 `ctx.credentials.resolve(ref)` 现取（不缓存、不写回），值只作为请求头与 URL 模板的局部变量存在；错误对象、日志、返回结果都只带引用名与脱敏文本。
 
 ## 实现要点
 
 - **配置持久化**走官方设置通道：Host 把 `defaultProvider` / `defaultModels` / `timeoutMs` / `providers` 四个字段声明为 `.volatile()`，Client 用 `ctx.configForms.get('decision-playground')` 拿到该条目的表单（`getSnapshot` / `subscribe` / `mutate`），写入由 `@deepseek-ai/dsh-settings` 落到活动 profile 的 patch，并由 config-editor 校验整份 Config。浏览器半不自己拼 RPC：第三方 bundle 无法在构建期把新命名空间加进 `api-remotes` 的装配清单，自造命名空间只会在运行时找不到。
 - **设置页挂载点**：`plugins.row.config`，键为 `<包名>#<行 id>`（本包 `@local/decision-playground#decision-playground`），由 Plugins 页详情页的「包含的组件」行打开；`view === 'summary'` 时只回一行摘要（该行缺描述时的兜底），`view === 'page'` 时渲染本页。Host 侧仍调用 `settings.configure({ auto: false }, ctx.fiber)`，避免 Plugins 页再为同一份 schema 自动生成一张表单。
 - **页面文案**：Client 半在运行时注册字典（`ctx.locale.register`），因此 `locale/*.json` 只保留插件元数据（`meta.title` / `meta.description` / `meta.detail`）；两者键名一致，便于翻译对照。浏览器半读不到包内的 locale JSON，所以不能只写 JSON。
-- **ProviderSpec 与 System One 契约**：见下节表格；请求 `{ model, state, questions }`，响应 `{ answers, usage? }`（M3 实现）。
+- **ProviderSpec 与 System One 契约**：见下节表格；请求 `{ model, state, questions }`，响应兼容 `{ answers, usage? }` 与 Clef 的 `{ success, result: { answers, usage } }`（M3 实现，归一化细节见下文「适配层（M3）」）。
 
 ## 提供商一览
 
 | 提供商 | kind | 端点 | 凭据 |
 |---|---|---|---|
 | Jev · TypeSafe | jev | `POST https://api.typesafe.ai/v1/systemone` | `DECISION_PLAYGROUND_JEV_API_KEY` |
-| Clef · Cloudflare | clef | `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/cloudflare/clef` | `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`（仅内置原生行复用） |
+| Clef · Cloudflare | clef | `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/cloudflare/{model}` | `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`（仅内置原生行复用） |
 | 自定义（设置页添加） | system-one | 用户填写 baseUrl + endpoint（默认 `/v1/systemone`） | `DECISION_PLAYGROUND_<ID>_API_KEY` |
 
-各家共用 System One 契约：请求 `{ model, state, questions }`，响应 `{ answers, usage? }`。
+各家共用 System One 契约：请求 `{ model, state, questions }`，响应 `{ answers, usage? }`（Clef 的真实响应在 `result` 内，适配层已兼容）。
 
-Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`（Cloudflare Workers AI 的模型 id 原样作为请求 `model` 字段，见 <https://developers.cloudflare.com/workers-ai/models/clef-omni/>）。
+Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型是**独立路径**，端点模板用 `{model}` 展开（M3 实测：写死 `.../clef` 会让 `clef-flash` / `clef-omni` 被 3030 拒绝）。模型 id 原样作为请求 `model` 字段，见 <https://developers.cloudflare.com/workers-ai/models/clef-omni/>。
 
 ## 题型一览
 
@@ -132,7 +132,33 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`（Cloudflare W
 | choice | instructions + 选项行（可增删） | 选中项 + 各选项概率分布 |
 | score | instructions + 档位行（可增删） | 分值 + 档位分布 + confidence |
 
+## 适配层（M3，bundle 1.3.0）
+
+`index.js` 模块级导出 `runDecision(request, options)`；Host 实例用 `createDecisionRunner(ctx, config)` 绑定有效 provider 列表与 `ctx.credentials.resolve`。本版没有 UI/tool 入口，M4 的 `decision_run` tool 直接调用后者。
+
+- **解析顺序**：provider = `request.provider` → `defaultProvider` → 唯一一行；model = `request.model` → `defaultModels[provider]` → 模型目录首项。provider 列表先经 `dedupeProviders`（与 `apply` 的载入路径同源）。
+- **端点展开**：只认 `{model}` / `{accountId}`；未知占位符或取不到值在发请求前判 `bad-config`。`joinUrl` 去重斜杠并折叠重复首段（`.../v1` + `/v1/systemone`）。**旧预设兼容**：v1.2.x 存量配置的 Clef 端点写死为 `.../@cf/cloudflare/clef`，适配层用 `upgradeProviderSpec` 按 `.../{model}` 读取，不迁移配置也能用 `clef-flash` / `clef-omni`；设置页仍显示存量值，下次保存后落成 `{model}`。
+- **鉴权**：`authHeader` 为整行模板（默认 `Authorization: Bearer {key}`），支持 `X-Api-Key: {key}` 或裸值 `Bearer {key}`；无 `{key}` 时把 key 追加到值尾。
+- **请求体**：`{ model, state, questions }`。`choice.criteria` 是选项 map；**`score` 的本地 `levels: string[]` 在线上映射为 `criteria: string[]`**（发 `levels` 会被 Clef 422 拒绝）；答案 `score` 是 0..1 加权分值，`legend` / `probabilities` 以档位下标字符串为键。
+- **响应归一化**：兼容 `{answers, usage}` 与 `{success, result:{answers, usage}}`；按请求顺序返回，缺省字段留空，未答题给 `{id, type}` 壳；`probabilities` 只保留有限数值。
+- **错误码**：`bad-request`、`bad-config`、`credential-missing`、`invalid-credential`（401/403）、`rate-limited`（429，读 `Retry-After`）、`timeout`、`network`、`bad-response`、`provider-error`（5xx / `success:false`）。错误对象只暴露 code/status/retryAfterMs/attempts 与脱敏 message。
+- **重试**：`none` 0 次；`default` 1 次（300 ms）；`aggressive` 3 次（500/1000/2000 ms）。429 取 max(退避, `Retry-After`)，上限 30 s；401/403、4xx、bad-response 不重试。
+- **超时**：`timeoutMs` 为每次尝试独立计时（AbortController）。
+
+### M3 已验证
+
+- 纯函数与 fake-fetch 单测 **115 项全过**（`node _m3_probe/test-adapter.mjs`）：端点展开/拼接、旧 Clef 预设升级、鉴权头、请求体（含 score 映射）、归一化、错误码、Retry-After、三档重试、`createDecisionRunner`、FAKE_KEY 零泄漏。
+- **Clef 真实调用通过**（`node _m3_probe/real-clef.mjs`）：`clef-flash`，HTTP 200、1 次尝试、约 5.9–6.8 s、`usage.input_tokens=154`、`noul≈0.94`（无 confidence）；配置用的是存量旧端点（`.../@cf/cloudflare/clef`），由适配层的旧预设升级展开到模型路径；凭据从 Host 管理的 `~/.dsh/.credentials.yaml` 按官方优先级解析，探针自检输出不含 key/account。
+- `clef` / `clef-flash` / `clef-omni` 三条独立路径各实测 200（2026-12-07）。
+- 安装：bundle 1.3.0 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` 的 md5 一致；`node --check` 通过；`dump-config` 无明文；`_m2_probe` 三套用例仍全过。
+- Jev 适配代码由单测覆盖（`/v1/systemone`、`DECISION_PLAYGROUND_JEV_API_KEY`、默认模型），**按用户裁定不做真实调用**。
+
+### M3 未验证 / 未做
+
+- Jev 真实调用（用户裁定本轮只验 Clef）；自定义 System One 端点真实调用（无现成端点）。
+- `decision.run` typert Remote **未注册**：Client 的 Remote 命名空间来自 `@deepseek-ai/dsh-api-remotes` 的构建期静态装配清单，第三方 bundle 无运行时注册入口；`runDecision`/`createDecisionRunner` 保持模块级导出，M4 经 `decision_run` tool 调用（详见 DESIGN §8.15）。
+- 右侧栏按钮、结果渲染、`decision_run` tool：M4。
+
 ## 尚未实现
 
-M3：真实适配层（端点展开 `{model}` / `{accountId}`、鉴权头、超时与重试策略的实际执行、错误映射 401/403/429）。
 M4：右侧栏 tab 与主面板、三题型表单、结果渲染、`decision_run` 工具。
