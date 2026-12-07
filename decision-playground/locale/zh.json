@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "决策台",
+    "description": "把状态与 noul / choice / score 三类问题组成一次请求，交给 Jev、Clef 或自定义 System One 兼容提供商作答。M2 已交付提供商设置页：折叠行列表、编辑面板（API 密钥、自定义端点设置、模型目录），密钥入凭据中心、不进配置。Clef 直接复用凭据中心已有的 Cloudflare 条目（CLOUDFLARE_AUTH_TOKEN 与 CLOUDFLARE_ACCOUNT_ID），不再自建空引用。「＋ 添加模型提供商」打开一张平铺表单（Provider ID、显示名称、API 地址、API 协议、API 密钥、模型目录），保存后进入折叠行列表，后续编辑仍用折叠行 + 编辑面板。入口：插件 → 决策台详情页 → 「包含的组件」→ 点组件名「决策台 ›」。适配层、右侧面板与 decision_run 工具尚未实现。",
+    "detail": "docs/DETAIL.md"
+  }
+}

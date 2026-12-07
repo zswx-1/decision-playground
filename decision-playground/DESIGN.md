@@ -1,0 +1,182 @@
+# 决策台（Decision Playground）· DSH 插件详细设计 v1.4
+
+依据：DSH 运行时检视（Slots / Service / Config）、app.asar 内官方模板与参考文档（`_asar_extract/out/`）、DSH 自带"模型"设置页（用户提供截图）、TypeSafe / Cloudflare / System One 官方文档。未发起真实付费调用。
+
+已确认决策：
+1. 包名 `@local/decision-playground`、显示名"决策台"。
+2. Clef Account ID 与 token 一样入凭据中心。
+3. agent tool `decision_run` 进 v1。
+4. 一次请求多问题保留。
+5. 提供商可自定义，兼容 System One 请求格式（`{model, state, questions}` → `answers`）。
+6. 问题修订（问题1.txt）：①设置页不平铺模型，按 DSH 自带"模型"设置页的折叠行+编辑面板来做；②入口放**右侧栏**，不用左侧栏；③主面板模型为下拉选择，切换提供商时联动切换；④Choice/Score 的选项行可删除。
+
+## 0. 范围
+
+- v1：右侧栏 tab 入口 + 面板；可增删提供商（Jev / Clef 预设 + 自定义 System One 兼容）；每提供商可维护模型目录；noul / choice / score 三题型表单（Score 档位、Choice 选项均可增删行）；结果按题型渲染；凭据全入凭据中心；设置进插件设置；agent tool `decision_run`。
+- v2：box 题型、图片输入、历史持久化、批量测试集。
+
+## 1. Bundle 结构（已对照官方模板核实，v1.2 起未变）
+
+```
+decision-playground/
+├── package.json          # exports: . / ./client / ./locale/*.json / ./icon
+│                         # dsh.bundle.patch → ./cordis.patch.yml；dsh.client: { platform: "web", immediately: true }
+├── cordis.patch.yml      # - insert: [{ id, name, config }]
+├── index.js              # Host：apply(ctx, config)；inject ['credentials','configEditor','tools']；export const Config
+├── client.js             # Client：ModuleLoader.load → slots 注册（设置页挂 plugins.row.config；M4 再挂右侧栏 tab）+ 面板/设置组件
+├── locale/en.json, zh.json
+├── docs/DETAIL.md
+└── icon.svg
+```
+
+## 2. 提供商模型
+
+`kind` 只决定端点模板与凭据取法，不改变 System One 契约；每提供商携带**模型目录**（主面板模型下拉的选项来源）：
+
+```ts
+interface ModelEntry { label: string; id: string }   // 模型目录一行：显示名 → 实际模型 id
+
+interface ProviderSpec {
+  id: string;
+  displayName: string;           // 设置页折叠行与下拉显示名
+  kind: 'jev' | 'clef' | 'system-one';
+  baseUrl: string;
+  endpoint: string;              // 路径模板 {model}、{accountId}
+                                 // jev 预设 /v1/systemone；clef 预设 /accounts/{accountId}/ai/run/@cf/cloudflare/clef
+  authHeader?: string;           // 默认 Authorization: Bearer <key>
+  credentialRef: string;
+  extraCredentialRef?: string;   // clef：accountId
+  retryPolicy: 'default' | 'none' | 'aggressive';   // 对应 DSH 模型设置的"重试策略"
+  models: ModelEntry[];          // 模型目录，可增删行
+}
+```
+
+config（configEditor 持久化）：
+
+```yaml
+config:
+  defaultProvider: jev
+  defaultModels: { jev: jev-latest, clef: clef }   # 各提供商当前选中模型
+  timeoutMs: 30000
+  providers:
+    - id: jev
+      kind: jev
+      displayName: Jev · TypeSafe
+      baseUrl: https://api.typesafe.ai
+      endpoint: /v1/systemone
+      credentialRef: DECISION_PLAYGROUND_JEV_API_KEY
+      retryPolicy: default
+      models: [{ label: jev-latest, id: jev-latest }, { label: jev-1.14.0, id: jev-1.14.0 }]
+    - id: clef
+      kind: clef
+      displayName: Clef · Cloudflare
+      baseUrl: https://api.cloudflare.com/client/v4
+      endpoint: /accounts/{accountId}/ai/run/@cf/cloudflare/clef
+      credentialRef: CLOUDFLARE_AUTH_TOKEN          # 复用凭据中心已有值，不自建别名
+      extraCredentialRef: CLOUDFLARE_ACCOUNT_ID
+      retryPolicy: default
+      models: [{ label: clef, id: clef }, { label: clef-flash, id: clef-flash }, { label: clef-omni, id: clef-omni }]
+    # 设置页"＋添加模型提供商"生成：
+    - id: sensenova
+      kind: system-one
+      displayName: SenseNova
+      baseUrl: https://token.sensenova.cn/v1
+      endpoint: /v1/systemone
+      credentialRef: DECISION_PLAYGROUND_SENSENOVA_API_KEY
+      retryPolicy: default
+      models: [{ label: sensenova-6.8-flash, id: sensenova-6.8-flash }, ...]
+```
+
+System One 契约（三家共用）：
+
+```
+POST {baseUrl}{endpoint}          # 展开 {model}/{accountId}
+Authorization: Bearer <key>
+{ "model": "<模型 id>", "state": "...", "questions": { [id]: { type, instructions, criteria? } } }
+→ { "answers": { [id]: { type, choice|score|noul, probabilities?, confidence?, legend? } }, "usage"? }
+```
+
+凭据（走 `remote.credentials` 的 CredentialRef 通道：`describe(refs)` / `set(ref, value)` / `unset(ref)`，全部不回显明文）：自定义提供商与 Jev 用 `DECISION_PLAYGROUND_<PROVIDER_ID>_API_KEY`；**clef 复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`**，不自建 `DECISION_PLAYGROUND_CLEF_*` 别名（否则真实值永远读不到）。引用名语法 `^[A-Za-z_][A-Za-z0-9_]*$`，不能含 `/` 与 `-`，一个不合规名字会让整批 `describe` 被 Host 拒绝。
+
+## 3. 数据模型（问题与答案，与提供商解耦）
+
+```ts
+type QuestionType = 'noul' | 'choice' | 'score';
+interface Question {
+  id: string;                    // [A-Za-z0-9_.-]{1,100}
+  type: QuestionType;
+  instructions: string;
+  criteria?: Record<string, string>;  // choice：选项 key → 说明（表单行可增删）
+  levels?: string[];                  // score：档位 0..n-1（表单行可增删）
+}
+interface DecisionRequest { state: string; questions: Question[]; provider?: string; model?: string; }
+interface DecisionAnswer {
+  id: string; type: QuestionType;
+  choice?: string; score?: number; noul?: number;
+  probabilities?: Record<string, number>;
+  legend?: Record<string, string>;
+  confidence?: number;
+}
+```
+
+## 4. Host ↔ Client 调用链（v1.2 起未变，M4 实现）
+
+面板按钮 → Host 入口 `decision.run`（typert Remote，实现时核对；备选 `ctx.connection.rpc` / 同源 webServer 路由）→ `runDecision(request)` → 按 ProviderSpec 解析端点与凭据 → fetch → 归一化 `DecisionAnswer[]` → 渲染。
+同一方法包 agent tool `decision_run`（state + questions + 可选 provider/model）。错误映射：401/403 → 凭据无效；429 → 限流；超时可配。凭据不出 Host 进程。
+
+## 5. 界面（草图见交付画布；已按问题 1 修订）
+
+### 5.1 入口：右侧栏 tab（不用左侧栏）
+
+- tab 体注册 `sidebar.right.pane.tab`（keyed，key = 自定义 tab 类型 id），标题注册 `sidebar.right.pane.tab.title`（同 key），两者官方语义即"右侧栏一个 tab 的正文/标题"；打开时调 `ctx.layout.openRightbar()`。
+- tab 类型进入右侧栏 tab 条的注册方式以右侧栏控制器约定为准（guide / document 等内置 tab 为参照，实现时检视确认）。
+
+### 5.2 主面板
+
+1. 顶部：**Provider 下拉** + **模型下拉**（选项 = 当前 ProviderSpec.models 的 label；切换提供商即联动刷新模型下拉并恢复该提供商上次选中模型）+ 运行按钮。
+2. State 多行文本。
+3. 问题卡：类型 segmented（Noul / Choice / Score）+ instructions + 类型专属区：
+   - Score → 档位行（每行带 **× 删除**，可添加）；
+   - Choice → 选项 key + 说明行（每行带 **× 删除**，可添加）；
+   - Noul → 无附加。
+4. 结果区：按题型渲染（选项概率条 / 分值+档位分布 / 0–1 概率）+ confidence/usage。
+5. **响应式布局（问题 2 补充）**：容器宽度不足时自动改单栏堆叠 —— State → 问题 → **结果（移至 State 下方）**，控件防溢出、长文本换行；高度不足时面板内部滚动，不裁剪内容。右侧栏实际形态以窄栏单栏为主，宽容器（预览/测试页）才用"输入 | 结果"双栏。设置页同规则（编辑面板内双列字段在窄宽下堆叠为单列）。
+
+### 5.3 设置页（`plugins.row.config`，键 `@local/decision-playground#decision-playground`；对齐 DSH 自带"模型"设置页形态）
+
+- 入口：插件 → 已安装插件 → 「决策台」详情页 → 「包含的组件」→ 点组件名「决策台 ›」。挂的是行配置槽位 `plugins.row.config`（组件设置页），不是包层 `plugins.bundle.config`，也不是「设置 → 内置插件」里的 tab。
+- **折叠行列表**：每个提供商一行 —— `displayName（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`；行默认折叠，不平铺字段。
+- 点"编辑"展开**编辑面板**（一次只展开一个）：
+  - API 密钥（密码框 + "使用已保存的 API key。"状态行）；Clef 多一行 Account ID（复用 `CLOUDFLARE_ACCOUNT_ID`）；
+  - 自定义设置（可折叠分组）：显示名称、API 地址、API 协议（System One）、端点路径、重试策略；
+  - **模型目录**：行 = `显示名 | 模型 id | 🗑 删除` + "＋ 添加模型"；
+  - `取消` / `保存`（保存经 `ctx.configForms.get('decision-playground').mutate(...)`）。
+- 底部：`＋ 添加模型提供商`，点击后**在卡片内直接平铺展开全部设置项**（不套折叠组）：
+  - Provider ID（占位 `acme-gateway`，小写字母开头校验，帮助文案说明用于派生凭据名）、显示名称、API 地址（占位 `https://gateway.example/v1`）、API 协议（固定 System One）、API 密钥（密码框，走凭据中心）、模型目录（`＋ 添加模型`，空目录提示"模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。"）。
+  - 保存后进入折叠行列表；后续编辑仍用上面的折叠行 + 编辑面板。
+- 全局项（默认 Provider、超时）收在列表上方一行内，不占卡片。
+
+## 6. 里程碑与验收
+
+| 里程碑 | 内容 | 验收 |
+|---|---|---|
+| M1 | bundle 骨架安装 | 插件列表出现"决策台"行，图标/标题/详情页正确 |
+| M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 折叠行形态与 DSH 模型设置一致；凭据保存后中心可见、config 无明文 |
+| M3 | 适配层 | 真实 key 各调通 Jev / Clef 一次；自定义 System One 端点可拨通（如有） |
+| M4 | 右侧栏 tab + 三题型 + 结果 + tool | 入口出现在**右侧栏**；模型下拉随提供商联动；Score/Choice 行可删；结果按类型渲染；`decision_run` 可被 agent 调用 |
+
+## 7. 开放项
+
+- 无（v1.4 已按用户目检反馈修正设置页挂载点、凭据复用与新增提供商交互；M3 适配层待开工）。
+
+## 8. 方案变更记录（v1.3 → v1.4）
+
+本节记录 v1.3 设计稿与落地实现之间出现的方案变更及原因；受影响章节已在上文直接更正。
+
+1. **设置页挂载点**：由 `plugins.bundle.config` 改为 `plugins.row.config`（键 `@local/decision-playground#decision-playground`）。入口 = 插件详情页 → 「包含的组件」→ 组件名「决策台 ›」。原因：按 `dsh-client-ui-plugin-manager` 的 slot contract，`bundle.config` 是**包层**详情页配置，`row.config` 才是**组件**设置页；「设置 → 内置插件」也不承载第三方 bundle 页面。改挂 row slot 后才出现在组件行右侧并能打开完整设置页。
+2. **凭据通道**：由 `ctx.credentials.modifyRecord()` 改为 Host 的 `remote.credentials` CredentialRef 通道（`describe(refs)` / `set(ref, value)` / `unset(ref)`）。原因：第三方 Client 半在构建期拿不到 `credentials` Service 的命名空间，`modifyRecord` 无法从浏览器调用；而 CredentialRef 是官方暴露的 Remote，只返回 `{configured, source, writable, masked?}`，不回显明文。引用名必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`（不能含 `/` 与 `-`），否则整批 `describe` 被拒（早期 `decision-playground/jev-api-key` 写法因此恒显示"未设置"）。三态文案：未设置 / 仅环境变量（面板清除无效）/ 已设置，可清除。
+3. **Clef 凭据复用**：clef 提供商从自建 `DECISION_PLAYGROUND_CLEF_*` 改为复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN`（API token）与 `CLOUDFLARE_ACCOUNT_ID`（Account ID）。原因：凭据中心这两个条目本来就有真实值，自建空别名让状态恒为"未设置"；复用后装好即显示"已设置，可清除"。Jev 与自定义提供商维持自建 `DECISION_PLAYGROUND_<ID>_API_KEY`。删除提供商的自动 `unset` 跳过这两个共享引用，避免误删其他集成仍在用的值。
+4. **配置传输通道**：Client 半统一经 `ctx.configForms.get('decision-playground')` 的 `getSnapshot` / `subscribe` / `mutate` 读写配置。原因：第三方 bundle 无法在构建期把新命名空间加进 `api-remotes` 的装配清单，自造 Remote 运行时找不到；configForms 是唯一可用通道。
+5. **提供商模型目录**：Clef 预设增加 `clef-omni`（Cloudflare Workers AI 模型，请求 `model` 字段原样发送 `clef-omni`，与 `clef` / `clef-flash` 同规则），连同原有的 `clef`、`clef-flash` 一起进默认配置与模型目录。
+6. **「＋ 添加模型提供商」交互**：从"折叠行 + 编辑面板里套自定义设置折叠组"改为**平铺展开表单**，字段一次可见：Provider ID（小写字母开头校验、占位 `acme-gateway`）、显示名称、API 地址（占位 `https://gateway.example/v1`）、API 协议（固定 System One）、API 密钥（密码框，走凭据中心）、模型目录（`＋ 添加模型` 可增删）。保存后进入折叠行列表，后续编辑仍用折叠行 + 编辑面板；内置 jev / clef 的编辑面板保持原样。原因：用户目检时字段被折叠组藏起来，与 DSH 自带「自定义模型 API」表单形态不一致。
+7. **安装要点**：`file:` 依赖是拷贝语义，版本号不变时 pnpm 不会刷新已安装副本；改代码后必须 bump `package.json` 版本再 `dsh plugin --profile test remove` → `add "file:..."`，并核对 node_modules 副本 md5。只允许安装到 `test` profile。

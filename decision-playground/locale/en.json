@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Decision Playground",
+    "description": "Compose state plus noul, choice, and score questions and run them against Jev, Clef, or custom System One compatible providers. M2 ships the provider settings page: folded provider rows, an editor panel with an API key field, custom endpoint settings, and a model catalog; keys live in the credential center, never in configuration. Clef reuses the existing Cloudflare credential-center entries (CLOUDFLARE_AUTH_TOKEN and CLOUDFLARE_ACCOUNT_ID) instead of asking for bundle-owned aliases. Adding a provider opens one flat form (Provider ID, display name, API address, protocol, API key, model catalog); saving it into the folded row list, where later edits use the compact row + panel again. Open it in Plugins → the Decision Playground package → Components → the component name. The provider adapter, right-sidebar panel, and decision_run tool are not implemented yet.",
+    "detail": "docs/DETAIL.md"
+  }
+}

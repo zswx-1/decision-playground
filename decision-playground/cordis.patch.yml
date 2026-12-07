@@ -1,0 +1,32 @@
+- insert:
+    - id: decision-playground
+      name: '@local/decision-playground'
+      config:
+        defaultProvider: jev
+        defaultModels:
+          jev: jev-latest
+          clef: clef
+        timeoutMs: 30000
+        providers:
+          - id: jev
+            kind: jev
+            displayName: 'Jev · TypeSafe'
+            baseUrl: https://api.typesafe.ai
+            endpoint: /v1/systemone
+            credentialRef: DECISION_PLAYGROUND_JEV_API_KEY
+            retryPolicy: default
+            models:
+              - { label: jev-latest, id: jev-latest }
+              - { label: jev-1.14.0, id: jev-1.14.0 }
+          - id: clef
+            kind: clef
+            displayName: 'Clef · Cloudflare'
+            baseUrl: https://api.cloudflare.com/client/v4
+            endpoint: '/accounts/{accountId}/ai/run/@cf/cloudflare/clef'
+            credentialRef: CLOUDFLARE_AUTH_TOKEN
+            extraCredentialRef: CLOUDFLARE_ACCOUNT_ID
+            retryPolicy: default
+            models:
+              - { label: clef, id: clef }
+              - { label: clef-flash, id: clef-flash }
+              - { label: clef-omni, id: clef-omni }

@@ -1,0 +1,8 @@
+dsh: warning: [/120] config/contactFormUrl: regular-expression syntax or Unicode semantics require native validation
+dsh: warning: [/128] config/host: transform callback validation and normalization are not executed or projected
+dsh: warning: [/129] config/publicUrl: transform callback validation and normalization are not executed or projected
+dsh: warning: [/162] config/transcriptView: loose validation can replace invalid values with defaults
+dsh: error: [/198] unrecognized Loader tree carrier; use cordis:group or cordis:include for native child collection
+dsh: error: [/199] unrecognized Loader tree carrier; use cordis:group or cordis:include for native child collection
+dsh: error: [/200] unrecognized Loader tree carrier; use cordis:group or cordis:include for native child collection
+dsh: error: [/201] unrecognized Loader tree carrier; use cordis:group or cordis:include for native child collection

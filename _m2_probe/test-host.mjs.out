@@ -1,0 +1,35 @@
+PASS config parses :: providers=2
+PASS clef catalog keeps clef-omni :: ["clef","clef-flash","clef-omni"]
+PASS schema marks volatile fields :: defaultProvider,defaultModels,timeoutMs,providers
+PASS volatile under providers :: {"default":[],"volatile":true}
+PASS readProviders handles volatile ref
+PASS readField plain
+PASS apiKeyRef grammar :: DECISION_PLAYGROUND_SENSENOVA_API_KEY
+PASS apiKeyRef sanitizes slug :: DECISION_PLAYGROUND_MY_VENDOR_2_API_KEY
+PASS accountIdRef per provider :: DECISION_PLAYGROUND_OTHER_ACCOUNT_ID
+PASS clef reuses Cloudflare token :: CLOUDFLARE_AUTH_TOKEN
+PASS clef reuses Cloudflare account :: CLOUDFLARE_ACCOUNT_ID
+PASS jev keeps its own ref :: DECISION_PLAYGROUND_JEV_API_KEY
+PASS custom derives its own ref :: DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY
+PASS custom has no extra ref
+PASS builtin table is frozen
+PASS slug dedupe :: my-model-2
+PASS slug empty fallback :: provider
+PASS validate rejects bad id :: Provider id must start with a lowercase letter
+PASS validate rejects digit-leading id
+PASS validate accepts dotted id
+PASS newProvider shape
+PASS validate accepts new provider :: undefined
+PASS remove drops provider
+PASS remove drops model selection :: {"clef":"clef"}
+PASS remove falls back default :: clef
+PASS upsert appends
+PASS reconcile keeps
+PASS reconcile resets
+PASS reconcile empty
+PASS every page ref passes the grammar :: ["DECISION_PLAYGROUND_JEV_API_KEY","CLOUDFLARE_AUTH_TOKEN","CLOUDFLARE_ACCOUNT_ID"]
+PASS describe payload accepted
+PASS describe payload rejected for slash refs
+PASS no secret in parsed config
+FAILURES=0
+VOLATILE_META=["uid","refs"]
