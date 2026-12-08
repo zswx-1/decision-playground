@@ -98,6 +98,9 @@ window.__ModuleLoader__.load({
 				loadFailed: 'Configuration could not be loaded.',
 				saveRefused: 'The Host refused the change. Reload the page and try again.',
 				secretFailed: 'The configuration was saved, but the credential write failed.',
+				credentialCleanupFailed: 'The provider was removed, but these saved credentials could not be cleared. Deleting configuration and clearing credentials are not atomic; retry below, or clear them in the credential center.',
+				retryCredentialCleanup: 'Retry clearing credentials',
+				credentialCleanupDone: 'Residual credentials cleared.',
 				invalidName: 'Display name is required.',
 				invalidBaseUrl: 'API address must start with http:// or https://.',
 				invalidEndpoint: 'Endpoint must start with /.',
@@ -232,6 +235,9 @@ window.__ModuleLoader__.load({
 				loadFailed: '配置读取失败。',
 				saveRefused: 'Host 拒绝了这次修改。刷新页面后重试。',
 				secretFailed: '配置已保存，但凭据写入失败。',
+				credentialCleanupFailed: '提供商配置已删除，但以下已保存凭据未能清除。配置删除与凭据清除非原子；可在下方重试清除，或到凭据中心手动清除。',
+				retryCredentialCleanup: '重试清除',
+				credentialCleanupDone: '残留凭据已清除。',
 				invalidName: '显示名称不能为空。',
 				invalidBaseUrl: 'API 地址必须以 http:// 或 https:// 开头。',
 				invalidEndpoint: '端点路径必须以 / 开头。',
@@ -354,6 +360,8 @@ window.__ModuleLoader__.load({
 .dp-create .dp-model-row { grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto; }
 .dp-footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .dp-error { color: var(--dsw-alias-state-error-primary); font-size: 12px; overflow-wrap: anywhere; }
+.dp-residual-refs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.dp-residual-refs code { font-size: 11px; }
 .dp-ok { color: var(--dsw-alias-state-success-primary); font-size: 12px; }
 .dp-empty { padding: 14px; color: var(--dsw-alias-label-secondary); }
 .dp-add { display: flex; flex-direction: column; gap: 10px; }
@@ -465,22 +473,122 @@ window.__ModuleLoader__.load({
 			return typeof ref === 'string' && CREDENTIAL_REF_PATTERN.test(ref);
 		}
 
+		/** SHA-256 round constants (FIPS 180-4); the browser half has no node:crypto. */
+		const SHA256_K = new Uint32Array([
+			0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+			0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+			0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+			0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+			0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+			0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+			0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+			0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+		]);
+
+		/**
+		 * SHA-256 of one string as lowercase hex.
+		 *
+		 * The reference tail normalizes `-`, `.` and `_` to `_`, so two distinct
+		 * provider ids can share a tail. The Host appends the first six hex digits
+		 * of `sha256(id)`; this is the byte-identical browser implementation (the
+		 * client loader exposes no synchronous package-relative module, so it is
+		 * duplicated and pinned by the R3 equivalence matrix).
+		 * @param {string} text - UTF-8 text to hash.
+		 * @returns {string} 64 lowercase hexadecimal digits.
+		 */
+		function sha256Hex(text) {
+			const input = new TextEncoder().encode(String(text));
+			const blocks = Math.ceil((input.length + 9) / 64);
+			const padded = new Uint8Array(blocks * 64);
+			padded.set(input);
+			padded[input.length] = 0x80;
+			const view = new DataView(padded.buffer);
+			const bitLength = input.length * 8;
+			view.setUint32(padded.length - 8, Math.floor(bitLength / 0x100000000), false);
+			view.setUint32(padded.length - 4, bitLength >>> 0, false);
+			const hash = new Uint32Array([
+				0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+			]);
+			const w = new Uint32Array(64);
+			const rotr = (value, bits) => (value >>> bits) | (value << (32 - bits));
+			for (let offset = 0; offset < padded.length; offset += 64) {
+				for (let index = 0; index < 16; index += 1) w[index] = view.getUint32(offset + index * 4, false);
+				for (let index = 16; index < 64; index += 1) {
+					const s0 = rotr(w[index - 15], 7) ^ rotr(w[index - 15], 18) ^ (w[index - 15] >>> 3);
+					const s1 = rotr(w[index - 2], 17) ^ rotr(w[index - 2], 19) ^ (w[index - 2] >>> 10);
+					w[index] = (w[index - 16] + s0 + w[index - 7] + s1) >>> 0;
+				}
+				let a = hash[0];
+				let b = hash[1];
+				let c = hash[2];
+				let d = hash[3];
+				let e = hash[4];
+				let f = hash[5];
+				let g = hash[6];
+				let hh = hash[7];
+				for (let index = 0; index < 64; index += 1) {
+					const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+					const ch = (e & f) ^ (~e & g);
+					const temp1 = (hh + S1 + ch + SHA256_K[index] + w[index]) >>> 0;
+					const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+					const maj = (a & b) ^ (a & c) ^ (b & c);
+					const temp2 = (S0 + maj) >>> 0;
+					hh = g;
+					g = f;
+					f = e;
+					e = (d + temp1) >>> 0;
+					d = c;
+					c = b;
+					b = a;
+					a = (temp1 + temp2) >>> 0;
+				}
+				hash[0] = (hash[0] + a) >>> 0;
+				hash[1] = (hash[1] + b) >>> 0;
+				hash[2] = (hash[2] + c) >>> 0;
+				hash[3] = (hash[3] + d) >>> 0;
+				hash[4] = (hash[4] + e) >>> 0;
+				hash[5] = (hash[5] + f) >>> 0;
+				hash[6] = (hash[6] + g) >>> 0;
+				hash[7] = (hash[7] + hh) >>> 0;
+			}
+			return Array.from(hash, (value) => value.toString(16).padStart(8, '0')).join('');
+		}
+
+		/**
+		 * Deterministic short hash suffix of one provider id.
+		 * @param {string|undefined} id - provider id as stored.
+		 * @returns {string} the first six hex digits of `sha256(id)`.
+		 */
+		function credentialHash6(id) {
+			return sha256Hex(id === undefined || id === null ? '' : id).slice(0, 6);
+		}
+
+		/**
+		 * Uppercase the id into the reference tail (same rule as the Host).
+		 * @param {string|undefined} id - provider id.
+		 * @returns {string} `[A-Z0-9_]` only.
+		 */
+		function refSegment(id) {
+			return String(id === undefined || id === null ? '' : id).toUpperCase().replace(/[^A-Z0-9]/g, '_') || 'PROVIDER';
+		}
+
 		/**
 		 * Build the reference one provider's API key is stored under.
 		 * @param {string} id - provider id.
-		 * @returns {string} an environment-variable-style reference.
+		 * @returns {string} `DECISION_PLAYGROUND_<ID>_<HASH6>_API_KEY`.
 		 */
 		function apiKeyRef(id) {
-			return 'DECISION_PLAYGROUND_' + String(id).toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_API_KEY';
+			return 'DECISION_PLAYGROUND_' + refSegment(id) + '_' + credentialHash6(id) + '_API_KEY';
 		}
 
 		/**
 		 * Build the reference one provider's account id is stored under.
-		 * @param {string} id - provider id.
-		 * @returns {string} an environment-variable-style reference.
+		 * @param {string} id - provider id; Clef when omitted.
+		 * @returns {string} `DECISION_PLAYGROUND_<ID>_<HASH6>_ACCOUNT_ID`.
 		 */
 		function accountIdRef(id) {
-			return 'DECISION_PLAYGROUND_' + String(id).toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_ACCOUNT_ID';
+			const source = id === undefined ? 'clef' : id;
+			return 'DECISION_PLAYGROUND_' + refSegment(source) + '_' + credentialHash6(source) + '_ACCOUNT_ID';
 		}
 
 		/**
@@ -583,11 +691,18 @@ window.__ModuleLoader__.load({
 		];
 
 		/**
-		 * Resolve the references a provider reads and writes. The native built-in row
-		 * reuses its existing credential-center names; every other row — including a
-		 * second provider of the same kind — owns references derived from its id, and
-		 * never inherits a credential-center name, so two rows cannot fight over one
-		 * stored key.
+		 * Resolve the references a provider reads and writes. This is the client
+		 * half of the one Host-owned rule (`providerCredentialRefsFor`):
+		 *
+		 *  1. The native built-in row reuses its existing credential-center names.
+		 *  2. Every other row — including a second provider of the same kind —
+		 *     keeps a conforming, non-shared persisted reference when one exists
+		 *     (pre-hash rows and hand-picked aliases keep working, no migration).
+		 *  3. Otherwise it derives references from its id, including the
+		 *     deterministic hash suffix that keeps sanitized collisions apart.
+		 *
+		 * The same rule is duplicated in `index.js`; the R3 probe asserts both
+		 * halves return byte-identical names for one matrix.
 		 * @param {object} spec - stored provider or draft.
 		 * @returns {{credentialRef: string|undefined, extraCredentialRef: string|undefined}} refs.
 		 */
@@ -687,6 +802,12 @@ window.__ModuleLoader__.load({
 			const [credentialTick, setCredentialTick] = useState(0);
 			/** Whether the preset / custom chooser under 「＋ 添加模型提供商」 is open. */
 			const [addChooserOpen, setAddChooserOpen] = useState(false);
+			/**
+			 * References whose `credentials.unset` failed while deleting a provider.
+			 * Configuration deletion and credential clearing are not atomic, so the
+			 * page keeps the names (never the values) and offers a retry.
+			 */
+			const [residualRefs, setResidualRefs] = useState([]);
 
 			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
 			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
@@ -927,7 +1048,31 @@ window.__ModuleLoader__.load({
 			}
 
 			/**
+			 * Clear credential references one by one, collecting the names that did
+			 * not clear. Values never reach this page; only references are reported.
+			 * @param {string[]} refs - references owned by the removed row.
+			 * @returns {Promise<string[]>} references whose `unset` failed.
+			 */
+			async function clearCredentialRefs(refs) {
+				const failed = [];
+				for (const ref of refs) {
+					try {
+						const response = await remote.credentials.unset(ref);
+						if (response === null || response === undefined || response.ok !== true) failed.push(ref);
+					} catch (clearError) {
+						failed.push(ref);
+					}
+				}
+				return failed;
+			}
+
+			/**
 			 * Delete one provider, its model selection, and its saved credentials.
+			 *
+			 * The configuration write and the credential clears are two operations,
+			 * so a failed `unset` must not be silent: the residual reference names
+			 * stay on screen with a retry action, and the copy says the two steps
+			 * are not atomic.
 			 * @param {object} provider - the provider to delete.
 			 * @returns {Promise<void>} settles after the write attempt.
 			 */
@@ -936,6 +1081,7 @@ window.__ModuleLoader__.load({
 				setBusy(true);
 				setError(null);
 				setNotice(null);
+				setResidualRefs([]);
 				try {
 					const remaining = providers.filter((entry) => entry.id !== provider.id);
 					const nextDefaultModels = { ...defaultModels };
@@ -956,11 +1102,35 @@ window.__ModuleLoader__.load({
 					const rowRefs = credentialRefsOf(provider);
 					// A reused reference belongs to the credential center, so removing this row
 					// must not revoke a value other integrations still read.
-					const refs = [rowRefs.credentialRef, rowRefs.extraCredentialRef].filter((ref) => isCredentialRef(ref) && !isSharedRef(ref));
-					for (const ref of refs) await remote.credentials.unset(ref);
+					const refs = [rowRefs.credentialRef, rowRefs.extraCredentialRef]
+						.filter((ref) => isCredentialRef(ref) && !isSharedRef(ref));
+					const failed = await clearCredentialRefs(refs);
+					setResidualRefs(failed);
 					setCredentialTick((tick) => tick + 1);
+					if (failed.length === 0) setNotice(t('credentialCleared'));
 				} catch (deleteError) {
 					setError(t('saveRefused'));
+				} finally {
+					setBusy(false);
+				}
+			}
+
+			/**
+			 * Retry the residual clears left by a failed provider deletion. The
+			 * configuration row is already gone; only its own reference names are
+			 * retried, and a full success clears the notice block.
+			 * @returns {Promise<void>} settles after the retry attempt.
+			 */
+			async function retryCredentialCleanup() {
+				if (residualRefs.length === 0) return;
+				setBusy(true);
+				setError(null);
+				setNotice(null);
+				try {
+					const failed = await clearCredentialRefs(residualRefs);
+					setResidualRefs(failed);
+					setCredentialTick((tick) => tick + 1);
+					if (failed.length === 0) setNotice(t('credentialCleanupDone'));
 				} finally {
 					setBusy(false);
 				}
@@ -1465,6 +1635,16 @@ window.__ModuleLoader__.load({
 					)
 				),
 				credentialError !== null ? h('div', { className: 'dp-error' }, credentialError) : null,
+				residualRefs.length === 0 ? null : h('div', { id: 'dp-residual-credentials', className: 'dp-error' },
+					h('div', null, t('credentialCleanupFailed')),
+					h('div', { className: 'dp-residual-refs' }, residualRefs.map((ref) => h('code', { key: ref }, ref))),
+					h('button', {
+						type: 'button',
+						className: 'dp-btn',
+						disabled: busy || !writable,
+						onClick: () => { void retryCredentialCleanup(); }
+					}, t('retryCredentialCleanup'))
+				),
 				notice !== null && openId === null ? h('div', { className: 'dp-ok' }, notice) : null,
 				error !== null && openId === null ? h('div', { className: 'dp-error' }, error) : null,
 				h('div', { className: 'dp-add' },
@@ -2389,7 +2569,13 @@ window.__ModuleLoader__.load({
 					locale: NS,
 					inject: () => ({ configForm, remote: remoteCredentials, t })
 				}, SettingsPage));
-			}
+			},
+			// R3 test seam: the settings page and the Host runtime must resolve one
+			// provider row to the same references. The client loader has no
+			// synchronous package-relative module, so the rule is implemented twice
+			// and pinned by the byte-identical matrix in `_m4_probe/test-m4-credentials.mjs`.
+			resolveCredentialRefs: credentialRefsOf,
+			credentialHash6
 		};
 	}
 });

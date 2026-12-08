@@ -6,12 +6,16 @@
  * Defaults to the bundle installed into the test profile; pass a file URL or
  * path as argv[2] to check the repo source before installing it.
  */
+import { createHash } from 'node:crypto';
 import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
 
 installExitGuards('m2-test-write');
 const target = resolveTarget(process.argv[2], installedTargetUrl('index.js'));
 describeTarget(target, { probe: 'm2-test-write' });
 const m = await import(target);
+// R3: derived references append the first six sha256 hex digits of the original id.
+const hash6 = (id) => createHash('sha256').update(String(id), 'utf8').digest('hex').slice(0, 6);
+const refOf = (id, tail = 'API_KEY') => `DECISION_PLAYGROUND_${String(id).toUpperCase().replace(/[^A-Z0-9]/g, '_')}_${hash6(id)}_${tail}`;
 
 /** The exact payload the settings page writes for one provider edit. */
 const base = {
@@ -67,7 +71,7 @@ const pageRefs = nextProviders.flatMap((provider) => [provider.credentialRef, pr
 check('saved refs pass the grammar', pageRefs.every((ref) => REF.test(ref)), JSON.stringify(pageRefs));
 check('describe request accepted', pageRefs.length <= 64 && pageRefs.every((ref) => REF.test(ref)));
 check('new provider ref is canonical', acme.credentialRef === m.apiKeyRef('acme-gateway'), acme.credentialRef);
-check('new provider ref derives from typed id', m.newProvider('acme-gateway', '').credentialRef === 'DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY');
+check('new provider ref derives from typed id', m.newProvider('acme-gateway', '').credentialRef === refOf('acme-gateway'));
 check('fake secret is not a ref', !pageRefs.includes(secretLike));
 check('clef refs are not bundle-owned', !pageRefs.some((ref) => ref.startsWith('DECISION_PLAYGROUND_CLEF')));
 
@@ -96,8 +100,8 @@ const withSecondClef = {
 const parsedSecond = new m.Config(withSecondClef);
 const parsedRows = parsedSecond.providers.get();
 check('two same-kind providers save together', parsedRows.length === 4, 'n=' + parsedRows.length);
-check('second clef owns its key ref', secondClefRefs.credentialRef === 'DECISION_PLAYGROUND_CLEF_2_API_KEY', secondClefRefs.credentialRef);
-check('second clef owns its account ref', secondClefRefs.extraCredentialRef === 'DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID', secondClefRefs.extraCredentialRef);
+check('second clef owns its key ref', secondClefRefs.credentialRef === refOf('clef-2'), secondClefRefs.credentialRef);
+check('second clef owns its account ref', secondClefRefs.extraCredentialRef === refOf('clef-2', 'ACCOUNT_ID'), secondClefRefs.extraCredentialRef);
 check('native clef still reuses Cloudflare', parsedRows.find((provider) => provider.id === 'clef').credentialRef === 'CLOUDFLARE_AUTH_TOKEN');
 check('same-kind rows hold different refs', parsedRows.find((provider) => provider.id === 'clef').credentialRef !== parsedRows.find((provider) => provider.id === 'clef-2').credentialRef, JSON.stringify(parsedRows.filter((provider) => provider.kind === 'clef').map((provider) => provider.credentialRef)));
 check('second clef shares no ref with the native row', (() => {

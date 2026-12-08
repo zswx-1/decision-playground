@@ -7,6 +7,7 @@
  * Defaults to the client half installed into the test profile; pass a file URL
  * or path as argv[2] to check the source bundle before installing it.
  */
+import { createHash } from 'node:crypto';
 import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
 
 installExitGuards('m2-test-client-mount');
@@ -17,6 +18,9 @@ const NL = String.fromCharCode(10);
 const results = [];
 const check = (name, ok, detail) => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail === undefined ? '' : ' :: ' + detail}`);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// R3: derived references append the first six sha256 hex digits of the original id.
+const hash6 = (id) => createHash('sha256').update(String(id), 'utf8').digest('hex').slice(0, 6);
+const refOf = (id, tail = 'API_KEY') => `DECISION_PLAYGROUND_${String(id).toUpperCase().replace(/[^A-Z0-9]/g, '_')}_${hash6(id)}_${tail}`;
 
 const source = await import('node:fs').then((fs) => fs.readFileSync(new URL(target), 'utf8'));
 
@@ -300,7 +304,7 @@ check('R5: custom form has no Account ID field', byId(tree, 'dp-new-account') ==
 
 byId(tree, 'dp-new-id').props.onChange({ target: { value: 'acme-gateway' } });
 tree = harness.render();
-check('typed id derives the credential name', textOf(tree).includes('DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY'), textOf(tree).match(/DECISION_PLAYGROUND_[A-Z0-9_]+/)?.[0]);
+check('typed id derives the credential name', textOf(tree).includes(refOf('acme-gateway')), textOf(tree).match(/DECISION_PLAYGROUND_[A-Z0-9_]+/)?.[0]);
 
 byId(tree, 'dp-new-name').props.onChange({ target: { value: 'Acme' } });
 tree = harness.render();
@@ -327,11 +331,11 @@ check('save wrote one mutate batch', harness.mutateOps.length === 1, 'n=' + harn
 const providersOp = harness.mutateOps[0]?.find((op) => op.path?.[0] === 'providers');
 const stored = providersOp?.value?.[providersOp.value.length - 1];
 check('saved provider has the typed id', stored?.id === 'acme-gateway', stored?.id);
-check('saved provider derives its credential ref', stored?.credentialRef === 'DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY', stored?.credentialRef);
+check('saved provider derives its credential ref', stored?.credentialRef === refOf('acme-gateway'), stored?.credentialRef);
 check('saved provider keeps display name and address', stored?.displayName === 'Acme' && stored?.baseUrl === 'https://gateway.example/v1', JSON.stringify([stored?.displayName, stored?.baseUrl]));
 check('saved provider keeps the model row', JSON.stringify(stored?.models) === JSON.stringify([{ label: 'acme-1', id: 'acme-1' }]), JSON.stringify(stored?.models));
 check('save keeps the existing default provider', harness.mutateOps[0]?.find((op) => op.path?.[0] === 'defaultProvider')?.value === 'jev');
-check('secret goes to the derived credential ref', harness.setCalls.length === 1 && harness.setCalls[0][0] === 'DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY' && harness.setCalls[0][1] === 'FAKE_KEY_123', JSON.stringify(harness.setCalls.map((call) => call[0])));
+check('secret goes to the derived credential ref', harness.setCalls.length === 1 && harness.setCalls[0][0] === refOf('acme-gateway') && harness.setCalls[0][1] === 'FAKE_KEY_123', JSON.stringify(harness.setCalls.map((call) => call[0])));
 check('form closes after save', byId(tree, 'dp-new-id') === undefined);
 check('secret never entered the config payload', !JSON.stringify(harness.mutateOps).includes('FAKE_KEY_123'));
 
@@ -370,7 +374,7 @@ check('R5: preset opens the flat prefilled form', byId(tree, 'dp-new-id')?.props
 check('R5: preset prefills display name and address', byId(tree, 'dp-new-name')?.props.value === 'Clef \u00b7 Cloudflare' && byId(tree, 'dp-new-base-url')?.props.value === 'https://api.cloudflare.com/client/v4', JSON.stringify([byId(tree, 'dp-new-name')?.props.value, byId(tree, 'dp-new-base-url')?.props.value]));
 check('R5: preset prefills the model catalog', findAll(tree, (node) => node.props?.['aria-label'] === 'T:modelName 3').length === 1, 'modelRows=' + findAll(tree, (node) => node.props?.['aria-label']?.startsWith('T:modelName')).length);
 check('R5: preset form asks for the Account ID', byId(tree, 'dp-new-account') !== undefined);
-check('R5: preset derives per-row credential refs', textOf(tree).includes('DECISION_PLAYGROUND_CLEF_2_API_KEY') && textOf(tree).includes('DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID'));
+check('R5: preset derives per-row credential refs', textOf(tree).includes(refOf('clef-2')) && textOf(tree).includes(refOf('clef-2', 'ACCOUNT_ID')));
 byText(tree, 'T:save').props.onClick();
 await sleep(15);
 tree = harness.render();
@@ -378,8 +382,8 @@ const presetBatch = harness.mutateOps[harness.mutateOps.length - 1];
 const presetProviders = presetBatch.find((op) => op.path?.[0] === 'providers')?.value;
 const savedClef2 = presetProviders.find((provider) => provider.id === 'clef-2');
 check('R5: saved preset row keeps the preset kind', savedClef2?.kind === 'clef', savedClef2?.kind);
-check('R6: second clef row owns its key ref', savedClef2?.credentialRef === 'DECISION_PLAYGROUND_CLEF_2_API_KEY', savedClef2?.credentialRef);
-check('R6: second clef row owns its account ref', savedClef2?.extraCredentialRef === 'DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID', savedClef2?.extraCredentialRef);
+check('R6: second clef row owns its key ref', savedClef2?.credentialRef === refOf('clef-2'), savedClef2?.credentialRef);
+check('R6: second clef row owns its account ref', savedClef2?.extraCredentialRef === refOf('clef-2', 'ACCOUNT_ID'), savedClef2?.extraCredentialRef);
 check('R6: adding a second clef leaves the native row untouched', presetProviders.find((provider) => provider.id === 'clef')?.credentialRef === 'DECISION_PLAYGROUND_CLEF_API_TOKEN', presetProviders.find((provider) => provider.id === 'clef')?.credentialRef);
 check('R6: preset save wrote no shared credential', !harness.setCalls.some((call) => call[0].startsWith('CLOUDFLARE_')), JSON.stringify(harness.setCalls.map((call) => call[0])));
 
@@ -430,19 +434,19 @@ const legacySnapshot = {
 const r6 = createHarness(legacySnapshot, [
   'CLOUDFLARE_AUTH_TOKEN',
   'CLOUDFLARE_ACCOUNT_ID',
-  'DECISION_PLAYGROUND_CLEF_2_API_KEY',
-  'DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID',
+  refOf('clef-2'),
+  refOf('clef-2', 'ACCOUNT_ID'),
 ]);
 let r6Tree = r6.render();
 await sleep(10);
 const r6Refs = r6.describeCalls[0] ?? [];
-check('R6: second clef row describes its own refs', r6Refs.includes('DECISION_PLAYGROUND_CLEF_2_API_KEY') && r6Refs.includes('DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID'), JSON.stringify(r6Refs));
+check('R6: second clef row describes its own refs', r6Refs.includes(refOf('clef-2')) && r6Refs.includes(refOf('clef-2', 'ACCOUNT_ID')), JSON.stringify(r6Refs));
 check('R6: legacy shared alias is not read for the second row', r6Refs.filter((ref) => ref === 'CLOUDFLARE_AUTH_TOKEN').length === 1, JSON.stringify(r6Refs));
 
 const r6Edits = findAll(r6Tree, (node) => node.type === 'button' && textOf(node) === 'T:edit');
 r6Edits[2].props.onClick();
 r6Tree = r6.render();
-check('R6: second clef editor shows its own refs', textOf(r6Tree).includes('DECISION_PLAYGROUND_CLEF_2_API_KEY') && textOf(r6Tree).includes('DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID'));
+check('R6: second clef editor shows its own refs', textOf(r6Tree).includes(refOf('clef-2')) && textOf(r6Tree).includes(refOf('clef-2', 'ACCOUNT_ID')));
 byId(r6Tree, 'dp-secret').props.onChange({ target: { value: 'FAKE_KEY_123' } });
 r6Tree = r6.render();
 byId(r6Tree, 'dp-account').props.onChange({ target: { value: 'acct-2' } });
@@ -452,16 +456,16 @@ await sleep(15);
 r6Tree = r6.render();
 const r6Providers = r6.mutateOps[0]?.find((op) => op.path?.[0] === 'providers')?.value ?? [];
 const r6Saved = r6Providers.find((provider) => provider.id === 'clef-2');
-check('R6: saved second clef re-derives its own key ref', r6Saved?.credentialRef === 'DECISION_PLAYGROUND_CLEF_2_API_KEY', r6Saved?.credentialRef);
-check('R6: saved second clef re-derives its own account ref', r6Saved?.extraCredentialRef === 'DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID', r6Saved?.extraCredentialRef);
+check('R6: saved second clef re-derives its own key ref', r6Saved?.credentialRef === refOf('clef-2'), r6Saved?.credentialRef);
+check('R6: saved second clef re-derives its own account ref', r6Saved?.extraCredentialRef === refOf('clef-2', 'ACCOUNT_ID'), r6Saved?.extraCredentialRef);
 check('R6: native clef row keeps the Cloudflare refs', r6Providers.find((provider) => provider.id === 'clef')?.credentialRef === 'CLOUDFLARE_AUTH_TOKEN', r6Providers.find((provider) => provider.id === 'clef')?.credentialRef);
-check('R6: second clef key went to its own ref', r6.setCalls.some((call) => call[0] === 'DECISION_PLAYGROUND_CLEF_2_API_KEY' && call[1] === 'FAKE_KEY_123'), JSON.stringify(r6.setCalls.map((call) => call[0])));
-check('R6: second clef account went to its own ref', r6.setCalls.some((call) => call[0] === 'DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID' && call[1] === 'acct-2'), JSON.stringify(r6.setCalls.map((call) => call[0])));
+check('R6: second clef key went to its own ref', r6.setCalls.some((call) => call[0] === refOf('clef-2') && call[1] === 'FAKE_KEY_123'), JSON.stringify(r6.setCalls.map((call) => call[0])));
+check('R6: second clef account went to its own ref', r6.setCalls.some((call) => call[0] === refOf('clef-2', 'ACCOUNT_ID') && call[1] === 'acct-2'), JSON.stringify(r6.setCalls.map((call) => call[0])));
 check('R6: no shared credential was overwritten', !r6.setCalls.some((call) => call[0].startsWith('CLOUDFLARE_')), JSON.stringify(r6.setCalls.map((call) => call[0])));
 
 const r6Deletes = findAll(r6Tree, (node) => node.type === 'button' && textOf(node) === 'T:remove');
 r6Deletes[2].props.onClick();
 await sleep(15);
-check('R6: deleting a second clef clears only its own refs', r6.unsetCalls.includes('DECISION_PLAYGROUND_CLEF_2_API_KEY') && r6.unsetCalls.includes('DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID') && !r6.unsetCalls.some((ref) => ref.startsWith('CLOUDFLARE_')), JSON.stringify(r6.unsetCalls));
+check('R6: deleting a second clef clears only its own refs', r6.unsetCalls.includes(refOf('clef-2')) && r6.unsetCalls.includes(refOf('clef-2', 'ACCOUNT_ID')) && !r6.unsetCalls.some((ref) => ref.startsWith('CLOUDFLARE_')), JSON.stringify(r6.unsetCalls));
 
 finish(results, { join: NL });

@@ -20,6 +20,7 @@
  * form (`@deepseek-ai/dsh-settings`); fields are declared volatile so the browser
  * settings page can edit them in place instead of restarting the plugin.
  */
+import { createHash } from "node:crypto";
 import z from "@deepseek-ai/schemastery";
 
 export const inject = ["credentials", "configEditor", "tools"];
@@ -203,22 +204,40 @@ function refSegment(id) {
 		|| "PROVIDER";
 }
 
+/** Length of the deterministic suffix that separates colliding sanitized ids. */
+export const CREDENTIAL_HASH_LENGTH = 6;
+
+/**
+ * Deterministic short hash of the **original** provider id.
+ *
+ * The sanitized tail is lossy (`a-b`, `a_b` and `a.b` all become `A_B`), so the
+ * tail alone cannot identify one row. Appending the first six hex digits of
+ * sha256 keeps two legal ids apart without a migration table.
+ * @param {string|undefined} id - provider id as stored.
+ * @returns {string} six lowercase hexadecimal digits.
+ */
+export function credentialHash6(id) {
+	const source = id === undefined || id === null ? "" : String(id);
+	return createHash("sha256").update(source, "utf8").digest("hex").slice(0, CREDENTIAL_HASH_LENGTH);
+}
+
 /**
  * Build the credential reference a provider's API key is stored under.
  * @param {string} id - provider id.
- * @returns {string} `DECISION_PLAYGROUND_<ID>_API_KEY`.
+ * @returns {string} `DECISION_PLAYGROUND_<ID>_<HASH6>_API_KEY`.
  */
 export function apiKeyRef(id) {
-	return `DECISION_PLAYGROUND_${refSegment(id)}_API_KEY`;
+	return `DECISION_PLAYGROUND_${refSegment(id)}_${credentialHash6(id)}_API_KEY`;
 }
 
 /**
  * Build the credential reference a provider's account id is stored under.
  * @param {string} id - provider id; Clef when omitted.
- * @returns {string} `DECISION_PLAYGROUND_<ID>_ACCOUNT_ID`.
+ * @returns {string} `DECISION_PLAYGROUND_<ID>_<HASH6>_ACCOUNT_ID`.
  */
 export function accountIdRef(id) {
-	return `DECISION_PLAYGROUND_${refSegment(id === undefined ? "clef" : id)}_ACCOUNT_ID`;
+	const source = id === undefined ? "clef" : id;
+	return `DECISION_PLAYGROUND_${refSegment(source)}_${credentialHash6(source)}_ACCOUNT_ID`;
 }
 
 /**
@@ -265,6 +284,63 @@ export function providerCredentialRefs(kind, id) {
 	}
 	const refs = { credentialRef: apiKeyRef(id) };
 	if (EXTRA_CREDENTIAL_KINDS[kind] === true) refs.extraCredentialRef = accountIdRef(id);
+	return refs;
+}
+
+/**
+ * References owned by the credential center rather than by one provider row.
+ * A non-native row that still stores one of these names must not read or
+ * delete it: those names are shared with other integrations.
+ */
+export const SHARED_CREDENTIAL_REFS = Object.freeze(
+	Object.values(BUILTIN_CREDENTIAL_REFS).flatMap((refs) => [refs.credentialRef, refs.extraCredentialRef])
+);
+
+/**
+ * Whether one reference belongs to the credential center (shared), so a row's
+ * deletion must skip it.
+ * @param {unknown} ref - candidate reference.
+ * @returns {boolean} true for `CLOUDFLARE_*` and any future shared name.
+ */
+export function isSharedCredentialRef(ref) {
+	return typeof ref === "string" && SHARED_CREDENTIAL_REFS.includes(ref);
+}
+
+/**
+ * Resolve the **effective** references one stored provider row reads and
+ * writes. This is the single rule the Host runtime and the settings page must
+ * agree on:
+ *
+ *  1. A native built-in row (id === builtin.id) reuses the credential-center
+ *     names; a stale stored alias on that row never wins.
+ *  2. Every other row takes a persisted `credentialRef` when it satisfies the
+ *     credential grammar and is not a shared credential-center name. This
+ *     keeps pre-hash references (and hand-picked aliases) working with zero
+ *     migration.
+ *  3. Otherwise the reference is derived from the id, including the
+ *     deterministic hash suffix that keeps sanitized collisions apart.
+ *
+ * @param {object} spec - one stored provider row or draft.
+ * @returns {{credentialRef: string|undefined, extraCredentialRef?: string|undefined}} refs.
+ */
+export function providerCredentialRefsFor(spec) {
+	if (spec === null || typeof spec !== "object") return { credentialRef: undefined };
+	const kind = spec.kind;
+	const id = providerIdOf(spec);
+	const builtin = BUILTIN_CREDENTIAL_REFS[kind];
+	if (builtin !== undefined && builtin.id === id) {
+		return { credentialRef: builtin.credentialRef, extraCredentialRef: builtin.extraCredentialRef };
+	}
+	const derivable = id !== undefined && PROVIDER_ID_PATTERN.test(id);
+	const credentialRef = isCredentialRefName(spec.credentialRef) && !isSharedCredentialRef(spec.credentialRef)
+		? spec.credentialRef
+		: (derivable ? apiKeyRef(id) : undefined);
+	const refs = { credentialRef };
+	if (EXTRA_CREDENTIAL_KINDS[kind] === true) {
+		refs.extraCredentialRef = isCredentialRefName(spec.extraCredentialRef) && !isSharedCredentialRef(spec.extraCredentialRef)
+			? spec.extraCredentialRef
+			: (derivable ? accountIdRef(id) : undefined);
+	}
 	return refs;
 }
 
@@ -598,6 +674,12 @@ export function expandEndpoint(template, values = {}) {
  * `Unsupported model` even though the package now ships `{model}`. The adapter
  * therefore reads the legacy native-Clef shape as `.../@cf/cloudflare/{model}`;
  * the settings page keeps showing the stored value until the user saves it.
+ *
+ * Credential references are deliberately not rewritten here: the effective
+ * reference rule ({@link providerCredentialRefsFor}) keeps a conforming stored
+ * reference first, so a pre-hash `DECISION_PLAYGROUND_<ID>_API_KEY` keeps
+ * reading the same value with no secret movement. Only a newly saved row
+ * derives the hash-suffixed name.
  * @param {object} spec - one provider row.
  * @returns {object} the same row, or the upgraded endpoint view.
  */
@@ -1314,7 +1396,10 @@ export async function runDecision(request, options = {}) {
 	if (resolver === undefined) {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No credential resolver is available");
 	}
-	const refs = providerCredentialRefs(spec.kind, providerId);
+	const refs = providerCredentialRefsFor(spec);
+	if (refs.credentialRef === undefined) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, `Provider "${providerId}" has no usable credential reference`);
+	}
 	const key = await resolveCredentialValue(resolver, refs.credentialRef);
 	if (key === undefined) {
 		throw new DecisionError(DECISION_ERROR_CODES.credentialMissing, `Credential reference ${refs.credentialRef} is not set`);

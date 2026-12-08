@@ -108,7 +108,9 @@ Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `d
 
 ## 删除提供商的凭据行为
 
-删除一个提供商会同时做三件事：从 `providers` 移除该行、删掉 `defaultModels[id]`、按 `credentialRef` 与 `extraCredentialRef` 清除已保存的凭据记录（`unset`，幂等）。若删掉的是默认 Provider，默认值顺延到剩余列表的第一家；列表空了则默认值置空。
+删除一个提供商会同时做三件事：从 `providers` 移除该行、删掉 `defaultModels[id]`、按该行**有效引用**（`credentialRef` 与 `extraCredentialRef`）清除已保存的凭据记录（`unset`，幂等）。若删掉的是默认 Provider，默认值顺延到剩余列表的第一家；列表空了则默认值置空。
+
+**删除与清除非原子**：配置写入和凭据清除是两个操作，配置已删除而 `unset` 失败时密钥会变成无主记录。v1.4.2 起逐项检查每个 `unset` 的返回值；失败的引用在设置页列出**引用名（不列值）**并给出「重试清除」按钮，文案明确"配置删除与凭据清除非原子"。重试只重试残留引用，全部成功后才清空提示；再次失败则保留清单。删除本身的行匹配语义（`providers.filter(entry => entry.id !== provider.id)`）不在本次改动内。
 
 **理由**：密钥属于该提供商，留下的是无主记录。环境变量来源的凭据不受影响（`unset` 只清存储层，环境层仍在，状态仍是「仅环境变量」）。
 
@@ -121,14 +123,15 @@ Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `d
   - 写入路径：Host 的配置级校验 `validateProviderList` 逐行要求 id 合法（`^[a-z][a-z0-9._-]{0,63}$`，**空 id 同样拒绝**）且列表内不重复；设置页每次保存都先过这道校验，重复 id 的配置被拒绝、不会写进 profile patch，报错点名 `Provider id "<id>" is used by more than one provider`。
   - 载入路径：历史或被手改的 profile patch 若已带重复 id，插件**不拒绝启动**——保留每个 id 的首行、忽略后续行，并写一条 WARN 日志（`decision-playground: ignoring duplicate provider id(s) <ids> ...`）。设置页里会看到重复的两行；再次保存时只要还带着重复 id 就会被 Host 拒绝，删掉多余那行即可。
   - 语法以 `PROVIDER_ID_PATTERN`（`^[a-z][a-z0-9._-]{0,63}$`）为准：存量配置里不符合该语法的历史 id 载入不报错，但设置页保存会被拒绝，删掉该行后才能保存。
-- 凭据引用按**每一行自己的 Provider ID** 派生：`DECISION_PLAYGROUND_<ID>_API_KEY`，`clef` 类再加 `DECISION_PLAYGROUND_<ID>_ACCOUNT_ID`。第二家 Clef（id `clef-2`）因此写入/读取 `DECISION_PLAYGROUND_CLEF_2_API_KEY` 与 `DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID`，不会碰第一家的值。
-- **只有内置原生行**（id 恰为 `jev` / `clef` 的那一行）保留原有复用：`clef` 原生行继续用凭据中心的 `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`；`jev` 原生行用 `DECISION_PLAYGROUND_JEV_API_KEY`。
-- 行内若残留指向凭据中心共享名（`CLOUDFLARE_*`）的非原生引用，读取状态与保存时都按该行 id 重新派生，避免两行争用同一个值。
-- 删除某一行只 `unset` 该行自有的引用；`CLOUDFLARE_*` 属于凭据中心，删除原生 Clef 行时跳过。
+- 凭据引用按**每一行自己的 Provider ID** 派生：`DECISION_PLAYGROUND_<SANITIZED_ID>_<HASH6>_API_KEY`，`clef` 类再加 `DECISION_PLAYGROUND_<SANITIZED_ID>_<HASH6>_ACCOUNT_ID`；`HASH6` 是**原始 Provider ID** 的 sha256 前 6 位十六进制。哈希后缀是必需的：`-`/`.`/`_` 都归一为 `_`，没有后缀时 `a-b` 与 `a_b` 会派生同名引用（v1.4.2 修复）。第二家 Clef（id `clef-2`）因此写入/读取 `DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY` 与 `DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID`，不会碰第一家的值。
+- **有效引用规则（Host 与 Client 同源）**：合法的持久化非共享 `credentialRef`（若存在）优先；没有才按 ID 派生（含 HASH6）。因此 `a-b` 与 `a_b` 各自独立，旧的无哈希引用（如 `DECISION_PLAYGROUND_JEV_API_KEY`、`CUSTOM_ALIAS`）作为持久化引用继续生效，零迁移；设置页显示、保存回写、runner 读取三处使用同一结论。
+- **只有内置原生行**（id 恰为 `jev` / `clef` 的那一行）保留原有复用：`clef` 原生行继续用凭据中心的 `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`；`jev` 原生行用 `DECISION_PLAYGROUND_JEV_API_KEY`（存量持久化引用）。
+- 行内若残留指向凭据中心共享名（`CLOUDFLARE_*`）的非原生引用，读取状态、保存与运行都按该行 id 重新派生，避免两行争用同一个值。
+- 删除某一行只 `unset` 该行自有的有效引用；`CLOUDFLARE_*` 属于凭据中心，删除原生 Clef 行时跳过。
 
 ## 凭据与隐私面
 
-- 凭据键（`credentialRef`）走 Host 的引用语法：形如 `DECISION_PLAYGROUND_<PROVIDER_ID>_API_KEY` 的环境变量式标识符。**内置 Clef 原生行（id 恰为 `clef`）是例外：它复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN`（API token）与 `CLOUDFLARE_ACCOUNT_ID`（Account ID）**——请求本来就发往 Cloudflare，凭据中心里的这两个名字才是真实值；自建 `DECISION_PLAYGROUND_CLEF_*` 别名只会恒显示「未设置」。这两个名字同时写在该行的 `credentialRef` / `extraCredentialRef` 里，是唯一的取用来源。Jev 与自定义提供商维持自建 `DECISION_PLAYGROUND_<ID>_API_KEY` 不动；**再添加的 Clef（id 如 `clef-2`）属于新的一行，用自己的派生引用**，复用只给原生行（见上节）。
+- 凭据键（`credentialRef`）走 Host 的引用语法：形如 `DECISION_PLAYGROUND_<SANITIZED_ID>_<HASH6>_API_KEY` 的环境变量式标识符（v1.4.2 起带哈希后缀；合法的旧持久化名继续优先生效，见上节）。**内置 Clef 原生行（id 恰为 `clef`）是例外：它复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN`（API token）与 `CLOUDFLARE_ACCOUNT_ID`（Account ID）**——请求本来就发往 Cloudflare，凭据中心里的这两个名字才是真实值；自建 `DECISION_PLAYGROUND_CLEF_*` 别名只会恒显示「未设置」。这两个名字同时写在该行的 `credentialRef` / `extraCredentialRef` 里，是唯一的取用来源。Jev 与自定义提供商维持自建 `DECISION_PLAYGROUND_<SANITIZED_ID>_<HASH6>_API_KEY`（旧的无哈希持久化名零迁移继续生效）；**再添加的 Clef（id 如 `clef-2`）属于新的一行，用自己的派生引用**，复用只给原生行（见上节）。
 - 状态行三态：「未设置」/「仅环境变量 — 面板清除无效」/「已设置，可清除」，并显示 Host 报告的来源串。复用 Cloudflare 引用后，装好即显示「已设置」，并可在面板里显式清除。
 - 删除一个提供商只清除**该提供商自有**的凭据引用；`CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 属于凭据中心、可能被其他集成共用，删除行时跳过 `unset`，避免误删仍在使用的值（要清除请到面板或凭据中心显式操作）。
 - 引用语法是 `^[A-Za-z_][A-Za-z0-9_]*$`（`@deepseek-ai/dsh-credentials` 的 `REF_PATTERN`，`credentials.describe` 校验同一规则）：**不能含 `/`、`-`**。旧版本用过 `decision-playground/jev-api-key` 这种带 `/` 与 `-` 的写法，会被 Host 整批拒绝（`invalid payload for credentials.describe`），页面因此曾恒显示「未设置」。现在读取状态时跳过不合规的残留引用，保存或删除时把该提供商的引用按上面的规则重建。
@@ -149,7 +152,7 @@ Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `d
 |---|---|---|---|
 | Jev · TypeSafe | jev | `POST https://api.typesafe.ai/v1/systemone` | `DECISION_PLAYGROUND_JEV_API_KEY` |
 | Clef · Cloudflare | clef | `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/cloudflare/{model}` | `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`（仅内置原生行复用） |
-| 自定义（设置页添加） | system-one | 用户填写 baseUrl + endpoint（默认 `/v1/systemone`） | `DECISION_PLAYGROUND_<ID>_API_KEY` |
+| 自定义（设置页添加） | system-one | 用户填写 baseUrl + endpoint（默认 `/v1/systemone`） | `DECISION_PLAYGROUND_<SANITIZED_ID>_<HASH6>_API_KEY` |
 
 各家共用 System One 契约：请求 `{ model, state, questions }`，响应 `{ answers, usage? }`（Clef 的真实响应在 `result` 内，适配层已兼容）。
 

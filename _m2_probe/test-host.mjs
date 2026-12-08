@@ -6,6 +6,7 @@
  * Defaults to the bundle installed into the test profile; pass a file URL or
  * path as argv[2] to check the repo source before installing it.
  */
+import { createHash } from 'node:crypto';
 import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
 
 installExitGuards('m2-test-host');
@@ -14,6 +15,10 @@ describeTarget(target, { probe: 'm2-test-host' });
 const m = await import(target);
 const results = [];
 const check = (name, ok, detail) => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail === undefined ? '' : ' :: ' + detail}`);
+// R3: the derived reference now carries the first six sha256 hex digits of the
+// original id, so expectations are computed rather than spelled out.
+const hash6 = (id) => createHash('sha256').update(String(id), 'utf8').digest('hex').slice(0, 6);
+const refOf = (id, tail = 'API_KEY') => `DECISION_PLAYGROUND_${String(id).toUpperCase().replace(/[^A-Z0-9]/g, '_')}_${hash6(id)}_${tail}`;
 
 const sample = {
   defaultProvider: 'jev',
@@ -43,18 +48,19 @@ check('volatile under providers', meta.refs[String(topFields.providers)].meta.vo
 const fakeVolatile = { get: () => sample.providers };
 check('readProviders handles volatile ref', m.readProviders({ providers: fakeVolatile }).length === 2);
 check('readField plain', m.readField(7) === 7);
-check('apiKeyRef grammar', m.apiKeyRef('acme') === 'DECISION_PLAYGROUND_ACME_API_KEY', m.apiKeyRef('acme'));
-check('apiKeyRef sanitizes slug', m.apiKeyRef('my.vendor-2') === 'DECISION_PLAYGROUND_MY_VENDOR_2_API_KEY', m.apiKeyRef('my.vendor-2'));
-check('accountIdRef per provider', m.accountIdRef('other') === 'DECISION_PLAYGROUND_OTHER_ACCOUNT_ID', m.accountIdRef('other'));
+check('apiKeyRef grammar', m.apiKeyRef('acme') === refOf('acme'), m.apiKeyRef('acme'));
+check('apiKeyRef sanitizes slug', m.apiKeyRef('my.vendor-2') === refOf('my.vendor-2'), m.apiKeyRef('my.vendor-2'));
+check('apiKeyRef keeps colliding slugs apart', m.apiKeyRef('a-b') !== m.apiKeyRef('a_b'), m.apiKeyRef('a-b') + ' vs ' + m.apiKeyRef('a_b'));
+check('accountIdRef per provider', m.accountIdRef('other') === refOf('other', 'ACCOUNT_ID'), m.accountIdRef('other'));
 
 // R1: a built-in kind reuses the credential-center name instead of a bundle alias.
 const clefRefs = m.providerCredentialRefs('clef', 'clef');
 check('clef reuses Cloudflare token', clefRefs.credentialRef === 'CLOUDFLARE_AUTH_TOKEN', clefRefs.credentialRef);
 check('clef reuses Cloudflare account', clefRefs.extraCredentialRef === 'CLOUDFLARE_ACCOUNT_ID', clefRefs.extraCredentialRef);
 const jevRefs = m.providerCredentialRefs('jev', 'jev');
-check('jev keeps its own ref', jevRefs.credentialRef === 'DECISION_PLAYGROUND_JEV_API_KEY', jevRefs.credentialRef);
+check('jev keeps its own ref', jevRefs.credentialRef === refOf('jev'), jevRefs.credentialRef);
 const customRefs = m.providerCredentialRefs('system-one', 'acme-gateway');
-check('custom derives its own ref', customRefs.credentialRef === 'DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY', customRefs.credentialRef);
+check('custom derives its own ref', customRefs.credentialRef === refOf('acme-gateway'), customRefs.credentialRef);
 check('custom has no extra ref', customRefs.extraCredentialRef === undefined);
 check('builtin table is frozen', Object.isFrozen(m.BUILTIN_CREDENTIAL_REFS) && Object.isFrozen(m.BUILTIN_CREDENTIAL_REFS.clef));
 
@@ -67,7 +73,7 @@ check('validate rejects bad id', typeof bad === 'string', bad);
 check('validate rejects digit-leading id', m.validateProvider({ id: '1acme', displayName: 'x', baseUrl: 'https://x', endpoint: '/', models: [] }) === 'Provider id must start with a lowercase letter');
 check('validate accepts dotted id', m.validateProvider({ id: 'acme-gateway.1', displayName: 'x', baseUrl: 'https://x', endpoint: '/', models: [] }) === undefined);
 const good = { ...m.newProvider('acme', 'Acme'), baseUrl: 'https://api.acme.ai' };
-check('newProvider shape', good.kind === 'system-one' && good.endpoint === '/v1/systemone' && good.credentialRef === 'DECISION_PLAYGROUND_ACME_API_KEY');
+check('newProvider shape', good.kind === 'system-one' && good.endpoint === '/v1/systemone' && good.credentialRef === refOf('acme'));
 check('validate accepts new provider', m.validateProvider(good) === undefined, String(m.validateProvider(good)));
 
 const removed = m.removeProvider({ providers: sample.providers, defaultProvider: 'jev', defaultModels: { jev: 'jev-latest', clef: 'clef' } }, 'jev');
@@ -103,12 +109,12 @@ check('no secret in parsed config', !/FAKE_KEY_123/.test(text));
  * Cloudflare names already present in the credential center.
  */
 const secondClef = m.providerCredentialRefs('clef', 'clef-2');
-check('second clef derives its own key ref', secondClef.credentialRef === 'DECISION_PLAYGROUND_CLEF_2_API_KEY', secondClef.credentialRef);
-check('second clef derives its own account ref', secondClef.extraCredentialRef === 'DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID', secondClef.extraCredentialRef);
+check('second clef derives its own key ref', secondClef.credentialRef === refOf('clef-2'), secondClef.credentialRef);
+check('second clef derives its own account ref', secondClef.extraCredentialRef === refOf('clef-2', 'ACCOUNT_ID'), secondClef.extraCredentialRef);
 check('native clef row is pinned by id', m.BUILTIN_CREDENTIAL_REFS.clef.id === 'clef', String(m.BUILTIN_CREDENTIAL_REFS.clef.id));
 check('extra credential kinds are declared', m.EXTRA_CREDENTIAL_KINDS.clef === true);
 const secondJev = m.providerCredentialRefs('jev', 'jev-2');
-check('second jev derives its own ref', secondJev.credentialRef === 'DECISION_PLAYGROUND_JEV_2_API_KEY' && secondJev.extraCredentialRef === undefined, JSON.stringify(secondJev));
+check('second jev derives its own ref', secondJev.credentialRef === refOf('jev-2') && secondJev.extraCredentialRef === undefined, JSON.stringify(secondJev));
 
 const twoClef = {
 	defaultProvider: 'jev',
@@ -135,7 +141,7 @@ const clefRows = parsedTwo.providers.get();
 const nativeClefRow = clefRows.find((provider) => provider.id === 'clef');
 const secondClefRow = clefRows.find((provider) => provider.id === 'clef-2');
 check('two providers of one kind parse', clefRows.length === 3, 'n=' + clefRows.length);
-check('same-kind rows keep distinct refs', nativeClefRow.credentialRef === 'CLOUDFLARE_AUTH_TOKEN' && secondClefRow.credentialRef === 'DECISION_PLAYGROUND_CLEF_2_API_KEY', [nativeClefRow.credentialRef, secondClefRow.credentialRef].join(' vs '));
+check('same-kind rows keep distinct refs', nativeClefRow.credentialRef === 'CLOUDFLARE_AUTH_TOKEN' && secondClefRow.credentialRef === refOf('clef-2'), [nativeClefRow.credentialRef, secondClefRow.credentialRef].join(' vs '));
 check('second clef refs pass the grammar', [secondClefRow.credentialRef, secondClefRow.extraCredentialRef].every((ref) => REF.test(ref)), JSON.stringify([secondClefRow.credentialRef, secondClefRow.extraCredentialRef]));
 
 

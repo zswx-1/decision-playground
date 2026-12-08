@@ -82,7 +82,7 @@ config:
       displayName: Acme Gateway
       baseUrl: https://gateway.example/v1
       endpoint: /v1/systemone
-      credentialRef: DECISION_PLAYGROUND_ACME_GATEWAY_API_KEY
+      credentialRef: DECISION_PLAYGROUND_ACME_GATEWAY_b3cb47_API_KEY   # <ID>_<sha256前6位>，v1.4.2 起
       retryPolicy: default
       models: [{ label: acme-decision, id: acme-decision }, ...]
 ```
@@ -96,9 +96,9 @@ Authorization: Bearer <key>
 → { "answers": { [id]: { type, choice|score|noul, probabilities?, confidence?, legend? } }, "usage"? }
 ```
 
-凭据（走 `remote.credentials` 的 CredentialRef 通道：`describe(refs)` / `set(ref, value)` / `unset(ref)`，全部不回显明文）：自定义提供商与 Jev 用 `DECISION_PLAYGROUND_<PROVIDER_ID>_API_KEY`；**clef 复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`**，不自建 `DECISION_PLAYGROUND_CLEF_*` 别名（否则真实值永远读不到）。引用名语法 `^[A-Za-z_][A-Za-z0-9_]*$`，不能含 `/` 与 `-`，一个不合规名字会让整批 `describe` 被 Host 拒绝。
+凭据（走 `remote.credentials` 的 CredentialRef 通道：`describe(refs)` / `set(ref, value)` / `unset(ref)`，全部不回显明文）：自定义提供商与 Jev 用 `DECISION_PLAYGROUND_<SANITIZED_ID>_<HASH6>_API_KEY`（`HASH6` 为原始 ID 的 sha256 前 6 位十六进制，v1.4.2 起；旧的无哈希持久化引用继续优先生效，见 §8.18 R3）；**clef 复用凭据中心已有的 `CLOUDFLARE_AUTH_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`**，不自建 `DECISION_PLAYGROUND_CLEF_*` 别名（否则真实值永远读不到）。**有效引用规则**：合法的持久化非共享 `credentialRef` 优先，否则按 ID 派生；设置页显示、保存回写与 runner 读取同源。引用名语法 `^[A-Za-z_][A-Za-z0-9_]*$`，不能含 `/` 与 `-`，一个不合规名字会让整批 `describe` 被 Host 拒绝。
 
-Provider ID 是这份配置的唯一键（v1.2.7 用户裁定）：两行同一个 id 会派生同一个凭据引用（`DECISION_PLAYGROUND_<ID>_API_KEY`），所以列表内不允许重复。Host 侧分两条路径处理，细节见 §8.12：
+Provider ID 是这份配置的唯一键（v1.2.7 用户裁定）：两行同一个 id 会派生同一个凭据引用（`DECISION_PLAYGROUND_<ID>_<HASH6>_API_KEY`），所以列表内不允许重复。Host 侧分两条路径处理，细节见 §8.12：
 
 - **写入**：配置级校验 `validateProviderList(providers)`（在 `validateProvider` 之上）逐行要求 id 合法（`^[a-z][a-z0-9._-]{0,63}$`，空串同样拒绝）且不重复，报错点名重复的 id；`apply` 把这道校验挂在 `internal/config` 钩子上，config editor 落盘前必经，重复配置不会被写进 profile patch。
 - **载入**：不拒绝启动。`apply` 用 `dedupeProviders` 保留每个 id 的首行、忽略后续行并写 WARN 日志；`Config` schema 保持宽容，避免手改配置让整个插件加载失败。
@@ -167,7 +167,7 @@ interface DecisionAnswer {
   - **自定义模型 API**：打开原来的空白平铺表单（`kind: system-one`）。
   - 平铺表单字段：Provider ID（占位 `acme-gateway`）、显示名称、API 地址（占位 `https://gateway.example/v1`）、API 协议（只读，按 kind 显示 `System One` / `System One · Jev` / `System One · Cloudflare`）、API 密钥（密码框 + 下方状态行 + 清除按钮）、Account ID（仅 clef）、模型目录（`＋ 添加模型`，空目录提示"模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。"）。
   - 保存后进入折叠行列表；后续编辑仍用上面的折叠行 + 编辑面板。
-- **同一 kind 多个提供商（R6）**：Provider ID 是唯一键（新建时校验并拒绝重复）；凭据引用按**每行自己的 Provider ID** 派生（`DECISION_PLAYGROUND_<ID>_API_KEY`，clef 类加 `_ACCOUNT_ID`），因此两家 Clef / 两家 Jev 各存各的 key，互不读写；只有内置原生行（id 恰为 `jev` / `clef`）保留原有凭据中心复用。删除行只清该行自有引用，跳过 `CLOUDFLARE_*`。
+- **同一 kind 多个提供商（R6）**：Provider ID 是唯一键（新建时校验并拒绝重复）；凭据引用按**每行自己的 Provider ID** 派生（`DECISION_PLAYGROUND_<ID>_<HASH6>_API_KEY`，clef 类加 `_ACCOUNT_ID`），因此两家 Clef / 两家 Jev 各存各的 key，互不读写；只有内置原生行（id 恰为 `jev` / `clef`）保留原有凭据中心复用。删除行只清该行自有引用，跳过 `CLOUDFLARE_*`。
 - 全局项（默认 Provider、超时）收在列表上方一行内，不占卡片。
 
 ## 6. 里程碑与验收
@@ -196,7 +196,7 @@ interface DecisionAnswer {
 7. **安装要点**：`file:` 依赖是拷贝语义，版本号不变时 pnpm 不会刷新已安装副本；改代码后必须 bump `package.json` 版本再 `dsh plugin --profile test remove` → `add "file:..."`，并核对 node_modules 副本 md5。只允许安装到 `test` profile。
 8. **R4 凭据清除按钮归位（v1.2.5）**：编辑面板原先有两处「清除已保存凭据」——面板顶部的状态行清 API 密钥，Account ID 输入框下方的状态行清 Account ID。两者语义不同（分别清 `CLOUDFLARE_AUTH_TOKEN` 与 `CLOUDFLARE_ACCOUNT_ID`），但位置分散、容易被读成同一份凭据的两个按钮。改为统一形态：每项凭据 = 输入框 → 下方一行「状态文案 + 凭据名 + 来源 + 清除按钮（仅已设置时）」，顶部独立状态行删除；Jev、自定义与新建表单的 API 密钥字段同形态。原因：用户目检时指出两个按钮位置不同、语义不清。
 9. **R5 预设 / 自定义入口（v1.2.5）**：`＋ 添加模型提供商` 从"直接打开空白平铺表单"改为**按钮下方展开选项**：预设模型提供商（Jev · TypeSafe、Clef · Cloudflare，按 §2 预填 kind / 显示名 / API 地址 / 端点 / 模型目录）+ 自定义模型 API（原空白表单）。Provider ID 自动生成不重复建议值（`jev-2`、`clef-2`），可改。原因：用户目检时提出"新增提供商只能从零填写、缺预设入口"；预填复用 §2 已核实的端点与模型目录，减少手填错误，且预设只预填、不锁字段。
-10. **R6 同一 kind 多提供商凭据独立（v1.2.5）**：原实现按 **kind** 复用凭据中心名——任何 `clef` 类提供商都映射到 `CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`，于是第二家 Clef 会覆盖、读取第一家的密钥（`providerCredentialRefs(kind,id)` 只看 kind，不看 id）。改为按 **Provider ID** 派生每行凭据（`DECISION_PLAYGROUND_<ID>_API_KEY`，`clef` 类加 `DECISION_PLAYGROUND_<ID>_ACCOUNT_ID`），仅内置原生行（id 恰为 `clef`，`jev` 本就用自有引用）保留凭据中心复用；行内残留的共享引用在读取与保存时按该行 id 重新派生，删除只清自有引用。原因：同 kind 多账号（两家 Cloudflare 账号、两家 Jev）是合法用法，撞引用会让密钥互相覆盖。
+10. **R6 同一 kind 多提供商凭据独立（v1.2.5）**：原实现按 **kind** 复用凭据中心名——任何 `clef` 类提供商都映射到 `CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`，于是第二家 Clef 会覆盖、读取第一家的密钥（`providerCredentialRefs(kind,id)` 只看 kind，不看 id）。改为按 **Provider ID** 派生每行凭据（`DECISION_PLAYGROUND_<ID>_API_KEY`，`clef` 类加 `DECISION_PLAYGROUND_<ID>_ACCOUNT_ID`），仅内置原生行（id 恰为 `clef`，`jev` 本就用自有引用）保留凭据中心复用；行内残留的共享引用在读取与保存时按该行 id 重新派生，删除只清自有引用。原因：同 kind 多账号（两家 Cloudflare 账号、两家 Jev）是合法用法，撞引用会让密钥互相覆盖。**v1.4.2 R3 更正**：`-`/`.`/`_` 归一化后仍可能碰撞（`a-b` 与 `a_b`），派生名追加 sha256 前 6 位后缀，且持久化合法引用优先，见 §8.18 R3。
 11. **移除 SenseNova 预设（v1.6）**：预设区只保留 Jev · TypeSafe、Clef · Cloudflare；SenseNova 条目从 `PROVIDER_PRESETS` 删除，§2 的 YAML 示例也改为中性的 `acme-gateway` / Acme Gateway 占位（`kind: system-one`，端点与地址自定）。原因：用户裁定该厂商压根没有决策模型，留着预设没有意义。版本升 v1.6。
 12. **Host 侧 Provider ID 唯一性校验（bundle v1.2.7，用户裁定）**：此前 id 唯一性只在 client 新建表单里校验（`duplicateId` 文案 + 拒绝保存），`Config.providers` 是数组、schema 不做唯一性，手改 `cordis.patch.yml` 可写出重复 id，两行会派生同一个凭据引用。现在 Host 侧分两条路径：
     - **配置级校验**：`validateProviderList(providers)`（在 `validateProvider` 之上）逐行要求 id 合法（复用 `PROVIDER_ID_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/`，空字符串同样拒绝），再查重复，报错文案 `Provider id "<id>" is used by more than one provider`。
@@ -253,5 +253,12 @@ interface DecisionAnswer {
     - **R2 补记（审查 #1 Critical：`timeoutMs` 不覆盖响应体读取）**。`attemptOnce` 的计时器改为覆盖 fetch + 读体整段，只在正文消费完后清理；读到一半超时由 `AbortController` 中止，错误码仍为 `timeout`。新增 `MAX_RESPONSE_BYTES = 1 MiB`：先查 `content-length`，再按流分块累计，超限一律按 `bad-response` 处理（缺失或撒谎的头都拦得住）。
     - **R2 补记（审查 #2 Important：AbortSignal 不贯穿执行链）**。`cancelled` 成为 M3 九码表之外的第十个稳定错误码（不重试，与 `timeout` 共用 abort 通道但错误码区分）；`createDecisionOperation` 把 `{signal}` 交给 runner，`runDecision` 传入每次 `attemptOnce`，重试 backoff 用可中断等待（abort 立即醒，并清掉计时器）。bridge、`decision_run` tool、`/api` 精确 Fetch 路由三条入口都转发 signal；面板运行中按钮变「取消」并真传 `AbortController.signal`，取消后按钮恢复、结果区显示 `errCancelled`（中英文），`cancelled` 不会被误报成 bridge transport。
     - **R2 验证（先红后绿）**：修复前用审查复现（`timeoutMs=20` + 永不结束的 `response.text()`）在安装副本上跑新增用例：`kind=pending elapsed=1009ms`（14 FAIL / 退出 1）；运行中 abort 与 backoff abort 同为 `pending`（约 1501ms），已 aborted 的 signal 仍发起 2 次 fetch，1 MiB+ 响应不被拒绝，operation/bridge/route 丢失 signal。修复后同一套用例 17/17 PASS：body 超时 30ms、fetch 挂起 31ms、请求中 abort 31ms（fetch=1）、backoff abort 46ms（fetch=1）、超限 text/content-length/stream 均 `bad-response`，正常流式体不受影响；client 取消 5/5 PASS。7 套探针在安装副本 1.4.2 上退出 0（M2 70/89/35、M3 138、M4 host 62 / client 71 / bridge 15），`verify-probe-exits.mjs` 9/9；`real-clef-tool.mjs` 仍为 200 / 1 次 / 1666ms / 154 input tokens。
+    - **R3 补记（审查 #3/#4/#6，bundle 保持 1.4.2）**：本批处理凭据隔离与所有权三项，两项设计决策由用户拍板。新增第 8 套探针 `_m4_probe/test-m4-credentials.mjs`，修复前在安装副本 1.4.2 上 **17 FAIL / exit 1**（其中 1 条是首轮过严的 UI 断言——行只显示三态文案、不显示引用名——已校准；其余 16 条对应 #3/#4/#6），修复后 **0 FAIL / exit 0**。
+      - **#3 凭据派生碰撞（拍板：哈希后缀）**：`refSegment` 把 `-`/`.`/`_` 都归一为 `_`，而唯一性只查原始 ID，因此 `a-b` 与 `a_b` 旧派生同为 `DECISION_PLAYGROUND_A_B_API_KEY`，两行合法共存却共用/互删凭据。现在派生名统一为 `DECISION_PLAYGROUND_<SANITIZED>_<HASH6>_API_KEY`（附加凭据 `..._ACCOUNT_ID`），`HASH6 = sha256(原始 ID)` 前 6 位十六进制：`a-b → d44362`、`a_b → 648fa9`、`a.b → 2e7336`、`a__b → 63e5c1`；名字仍满足 `^[A-Za-z_][A-Za-z0-9_]*$`。内置共享引用 `CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 规则不变，仅原生行复用。
+      - **存量零迁移**：有效引用规则把合法的持久化非共享引用放在派生之前，旧的无哈希派生名作为 persisted ref 继续生效；`upgradeProviderSpec` 只补注释说明、**不搬移任何 secret 值**；只有新保存的行才写新名。
+      - **#4 引用解释不一致（拍板：Host 规则为唯一 owner，零迁移）**：唯一规则 = **合法的持久化非共享 `credentialRef`（若存在） > 按 ID 派生（含 HASH6）**；内置原生行固定共享名。Host 新增 `providerCredentialRefsFor(spec)`（`runDecision` 使用），Client 的 `credentialRefsOf(spec)` 同规则（设置页显示与保存回写使用），三处从此同一结论。存量 `CUSTOM_ALIAS` 在设置页显示「已保存」，runner 也读 `CUSTOM_ALIAS`；修复前 runner 读 `DECISION_PLAYGROUND_ACME_822b33_API_KEY` 并报 `credential-missing`，即"显示已保存而运行读别的引用"。
+      - **等价机制结论（双实现 + 强制矩阵）**：核实 `@deepseek-ai/dsh-client-modules` 的浏览器模块表后确认共享模块做不到——factory 的同步 `require(spec)` 只解析 platform seed 与已注册包 factory，**不支持包内相对文件**；`require.async('./client.<name>.js')` 只接受构建期产出的 `client.*.js` chunk，且异步返回，无法在渲染/保存路径同步求值。故采用双实现：Host 用 `node:crypto` sha256，Client 内置等价纯 JS SHA-256；探针用 15 行输入逐字符比对两端 `resolveCredentialRefs` 结果，并比对 9 个 id（含非 ASCII）的 hash6，任何漂移立即变红。
+      - **#6 删除静默残留**：`deleteProvider` 逐项 `await credentials.unset` 并检查 `ok`，失败引用**只列名字不列值**，页面出现「重试清除」入口；文案明确"配置删除与凭据清除非原子"；重试只重试残留引用，全部成功才清空。删除配置的 `providers.filter(entry => entry.id !== provider.id)` 行身份语义本批未改（重复 id 的 filter 全灭属 R4 #5）。
+      - **验证**：修复后 8 套探针全部退出 0（M2 host / client / write、M3 adapter、M4 host / client / bridge / credentials），`verify-probe-exits.mjs` 10/10；`real-clef-tool.mjs` 仍 200 / 1 次尝试 / 2618ms / 154 input tokens（原生 clef 共享引用未被破坏）；`dsh --profile test --dump-config` 不含任何凭据明文；仓库与 test profile 安装副本 `index.js`/`client.js` md5 两两一致，`node --check` 全过。
 
 
