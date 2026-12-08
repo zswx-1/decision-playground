@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "决策台",
+    "description": "把状态与 noul / choice / score 三类问题组成一次请求，交给 Jev、Clef 或自定义 System One 兼容提供商作答。右侧栏 tab 内是 Provider / 模型工具栏（模型下拉随提供商联动，并记住每家上次选中的模型）、State 输入、可增删 Choice 选项与 Score 档位的问题卡，以及按题型渲染的结果区（选项概率、档位分布、0–1 概率、置信度、用量与耗时）。decision_run 工具把同一条执行路径开放给 agent。提供商设置仍在插件设置页；密钥入凭据中心，不进配置。",
+    "detail": "docs/DETAIL.md"
+  }
+}

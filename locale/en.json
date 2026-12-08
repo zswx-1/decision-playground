@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Decision Playground",
+    "description": "Compose state plus noul, choice, and score questions and run them against Jev, Clef, or custom System One compatible providers. The right-sidebar tab carries a provider/model toolbar (the model menu follows the provider and remembers each provider's last choice), a state field, question cards whose choice options and score levels can be added or removed, and a result pane that renders option probabilities, score distributions, 0-1 probabilities, confidence, usage, and timing. The decision_run tool exposes the same operation to the agent. Provider settings stay on the plugin settings page; keys live in the credential center, never in configuration.",
+    "detail": "docs/DETAIL.md"
+  }
+}

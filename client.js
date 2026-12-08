@@ -1,0 +1,3185 @@
+/** Client half of the decision-playground bundle.
+ *
+ * M2: the provider settings page. It registers one configuration entry into the
+ * row configuration slot of the Plugins page (`plugins.row.config`), so it opens
+ * from the bundle's detail page under Components → 「决策台 ›」; it lists providers
+ * as folded rows and edits one provider at a time in a panel beside the row.
+ * Configuration reaches the Host through the settings domain's configuration form
+ * (`ctx.configForms`), and API keys go to the credential store through
+ * `ctx.remote.credentials`; no secret is ever written into configuration, logged,
+ * or read back for display.
+ *
+ * M4: the right-sidebar tab. The tab type is registered on `ctx.sidebarRightTabs`
+ * (so it appears on the right sidebar's add/guide page) and its body/title occupy
+ * the keyed `sidebar.right.pane.tab` seats. The panel reads the same configuration
+ * form, edits noul/choice/score question cards, and sends runs through the Host's
+ * `/api` exact Fetch route via `connection.rpc.call`; the agent's `decision_run`
+ * tool calls the same Host operation, so both callers share one request path.
+ */
+window.__ModuleLoader__.load({
+	id: '@local/decision-playground',
+	factory(require) {
+		const React = require('react');
+		const h = React.createElement;
+		const { useEffect, useRef, useState } = React;
+
+		/** Locale namespace owned by this bundle's settings page. */
+		const NS = 'settings.decisionPlayground';
+		/** Loader entry id: both the settings namespace and the provider id prefix. */
+		const ENTRY_ID = 'decision-playground';
+		/** Package name the profile installs this bundle under; the prefix of every row key. */
+		const BUNDLE_NAME = '@local/decision-playground';
+		/** Plugins-page row configuration key: `<package name>#<row id>`. */
+		const ROW_CONFIG_KEY = BUNDLE_NAME + '#' + ENTRY_ID;
+
+		/** Copy for both shipped locales. Keys mirror locale/*.json "ui". */
+		const DICT = {
+			en: {
+				tab: 'Decision Playground',
+				summary: 'Provider, credential, and model settings',
+				title: 'Providers',
+				description: 'Providers answer noul, choice, and score questions through the System One request format. API keys are stored in the credential center and never in this configuration.',
+				globalTitle: 'Defaults',
+				defaultProvider: 'Default provider',
+				timeoutMs: 'Timeout (ms)',
+				noDefaultProvider: 'None yet',
+				providersTitle: 'Model providers',
+				edit: 'Edit',
+				remove: 'Delete',
+				addProvider: '＋ Add model provider',
+				presetProviders: 'Preset model providers',
+				customApi: 'Custom model API',
+				presetHint: 'A preset only prefills the endpoint and model catalog; every field stays editable, and each provider row keeps its own API key.',
+				cancel: 'Cancel',
+				save: 'Save',
+				apiKey: 'API key',
+				apiKeyPlaceholder: 'Paste a key to replace the saved one',
+				apiKeySaved: 'Using the saved API key.',
+				accountId: 'Account ID',
+				accountIdPlaceholder: 'Cloudflare account id',
+				credential: 'Credential',
+				credUnset: 'Not set',
+				credEnv: 'Environment only — clearing here has no effect',
+				credStored: 'Saved, can be cleared',
+				credSource: 'Source',
+				clearCredential: 'Clear saved credential',
+				credentialCleared: 'Saved credential cleared.',
+				customSettings: 'Custom settings',
+				newProviderTitle: 'New model provider',
+				providerId: 'Provider ID',
+				providerIdPlaceholder: 'acme-gateway',
+				providerIdHelp: 'An identifier that starts with a lowercase letter, uniquely names this provider in requests, and derives its credential name.',
+				baseUrlPlaceholder: 'https://gateway.example/v1',
+				credentialRefName: 'Credential reference',
+				modelsHintEmpty: 'The model selector will show no models; IDs outside this catalog can still be sent.',
+				invalidId: 'Provider ID must start with a lowercase letter and use only lowercase letters, digits, dots, dashes, or underscores.',
+				duplicateId: 'Another provider already uses this ID.',
+				duplicateRowsTitle: 'Duplicate provider IDs',
+				duplicateRowsHint: 'The runtime only uses the first row of each ID. Choose one row to keep in every group; rows marked for deletion are removed together when you apply the repair, and only their own credentials are cleared.',
+				dedupeKeep: 'Keep this row',
+				dedupeDelete: 'Will be deleted',
+				dedupeUndecided: 'Choose one to keep',
+				dedupeApply: 'Apply repair',
+				dedupeUndo: 'Undo',
+				duplicateUnresolved: 'Choose one row to keep in every duplicate group before applying the repair.',
+				duplicateRepaired: 'Duplicate provider IDs repaired.',
+				displayName: 'Display name',
+				baseUrl: 'API address',
+				protocol: 'API protocol',
+				endpoint: 'Endpoint path',
+				retryPolicy: 'Retry policy',
+				retryDefault: 'Default',
+				retryNone: 'Never retry',
+				retryAggressive: 'Aggressive',
+				models: 'Model catalog',
+				modelName: 'Display name',
+				modelId: 'Model id',
+				addModel: '＋ Add model',
+				removeModel: 'Delete model',
+				noModels: 'No models yet. The model menu on the panel stays empty until one is added.',
+				noProviders: 'No providers yet. Add one below.',
+				builtin: 'Built-in',
+				custom: 'Custom',
+				deleteConfirm: 'Delete this provider? Its saved credentials are removed too.',
+				saving: 'Saving…',
+				loaded: 'Configuration is read-only in this deployment.',
+				unavailable: 'The Host is not serving this plugin configuration, so the page cannot be edited.',
+				loadFailed: 'Configuration could not be loaded.',
+				saveRefused: 'The Host refused the change. Reload the page and try again.',
+				secretFailed: 'The configuration was saved, but the credential write failed.',
+				credentialSaveFailed: 'The configuration was saved, but these credentials could not be written. The editor stays open with the staged values; retry below.',
+				credentialRefChanged: 'The credential reference for this row changed in the saved configuration. Re-enter the value; the old reference was not written.',
+				editorClosedByStructure: 'The provider structure changed, so the editor was closed and its staged input was discarded.',
+				retryCredentialSave: 'Retry credential write',
+				credentialCleanupFailed: 'The provider was removed, but these saved credentials could not be cleared. Deleting configuration and clearing credentials are not atomic; retry below, or clear them in the credential center.',
+				credentialRetainedBadge: 'Retained',
+				credentialToClearBadge: 'To clear',
+				credentialCleanupRetained: 'These references were kept because another provider row still uses them (or they are owned by the credential center).',
+				credentialCleanupDismiss: 'Dismiss',
+				retryCredentialCleanup: 'Retry clearing credentials',
+				credentialCleanupDone: 'Residual credentials cleared.',
+				invalidName: 'Display name is required.',
+				invalidBaseUrl: 'API address must start with http:// or https://.',
+				invalidEndpoint: 'Endpoint must start with /.',
+				invalidModelId: 'Every model needs an id.',
+				globalSaved: 'Saved.',
+				credChecksFailed: 'Credential status is unavailable right now.',
+				tabTitle: 'Decision Playground',
+				tabGuide: 'Compose state and questions, then run them against a provider.',
+				runTitle: 'Run a decision',
+				runHint: 'Pick a provider and model, then send the state and questions. Answers appear beside the form in a wide pane and below it in the sidebar.',
+				provider: 'Provider',
+				model: 'Model',
+				noProvidersHint: 'No provider is configured yet. Add one in the plugin settings page.',
+				noModels: 'No models in this catalog',
+				readonlyHint: 'Configuration is read-only here, so model choices will not be remembered.',
+				configUnavailable: 'The Host is not serving this plugin configuration.',
+				run: 'Run',
+				running: 'Running…',
+				stateLabel: 'State',
+				statePlaceholder: 'Describe the situation the provider should reason over.',
+				questionsTitle: 'Questions',
+				questionLabel: 'Question',
+				addQuestion: '＋ Add question',
+				removeQuestion: 'Remove question',
+				questionId: 'Question id',
+				questionIdPlaceholder: 'q1',
+				typeNoul: 'Noul',
+				typeChoice: 'Choice',
+				typeScore: 'Score',
+				instructions: 'Instructions',
+				instructionsPlaceholder: 'Ask one question the provider should answer.',
+				optionsTitle: 'Options',
+				addOption: '＋ Add option',
+				optionKey: 'Option',
+				optionDescription: 'Description',
+				removeOption: 'Remove option',
+				levelsTitle: 'Levels',
+				addLevel: '＋ Add level',
+				levelLabel: 'Level',
+				removeLevel: 'Remove level',
+				resultsTitle: 'Result',
+				resultsEmpty: 'Run to see the answers here.',
+				resultsPending: 'Waiting for the provider…',
+				selected: 'Selected',
+				probability: 'Probability',
+				scoreLabel: 'Score',
+				confidence: 'Confidence',
+				usage: 'Usage',
+				latency: 'Latency',
+				attempts: 'Attempts',
+				status: 'Status',
+				noAnswer: 'No answer was returned for this question.',
+				errBadRequest: 'The request was refused. Check the question fields and try again.',
+				errBadConfig: 'The provider configuration is incomplete. Check the endpoint and model in the plugin settings.',
+				errCredentialMissing: 'The API key for this provider is not set. Add it in the plugin settings.',
+				errInvalidCredential: 'The provider rejected the credential. Check the API key.',
+				errRateLimited: 'The provider is rate-limiting requests. Wait a moment and try again.',
+				errTimeout: 'The provider did not answer before the timeout.',
+				errCancelled: 'The run was cancelled.',
+				errNetwork: 'The request could not reach the provider.',
+				errBadResponse: 'The provider returned a response this plugin cannot read.',
+				errProviderError: 'The provider reported a failure.',
+				errUnknown: 'The request failed. See the technical code for details.',
+				errBridge: 'The panel cannot reach the Host. Reload the page and try again.',
+				invalidQuestionId: 'Every question id must match [A-Za-z0-9_.-] and every id must be unique.',
+				duplicateOption: 'Option keys must be unique within a question.',
+				missingInstructions: 'Every question needs instructions.',
+				missingOptions: 'A choice question needs at least one option.',
+				missingLevels: 'A score question needs at least one level.',
+				tooFewLevels: 'A score question needs at least two levels.'
+			},
+			zh: {
+				tab: '决策台',
+				summary: '提供商、凭据与模型目录设置',
+				title: '提供商',
+				description: '提供商通过 System One 请求格式回答 noul / choice / score 问题。API 密钥保存在凭据中心，绝不写入这份配置。',
+				globalTitle: '默认项',
+				defaultProvider: '默认 Provider',
+				timeoutMs: '超时（毫秒）',
+				noDefaultProvider: '暂无',
+				providersTitle: '模型提供商',
+				edit: '编辑',
+				remove: '删除',
+				addProvider: '＋ 添加模型提供商',
+				presetProviders: '预设模型提供商',
+				customApi: '自定义模型 API',
+				presetHint: '预设只预填端点与模型目录，所有字段仍可修改；同一类型的每家提供商各用自己的 API 密钥。',
+				cancel: '取消',
+				save: '保存',
+				apiKey: 'API 密钥',
+				apiKeyPlaceholder: '粘贴新密钥以替换已保存的',
+				apiKeySaved: '使用已保存的 API key。',
+				accountId: 'Account ID',
+				accountIdPlaceholder: 'Cloudflare 账户 ID',
+				credential: '凭据',
+				credUnset: '未设置',
+				credEnv: '仅环境变量 — 面板清除无效',
+				credStored: '已设置，可清除',
+				credSource: '来源',
+				clearCredential: '清除已保存凭据',
+				credentialCleared: '已清除保存的凭据。',
+				customSettings: '自定义设置',
+				newProviderTitle: '新建模型提供商',
+				providerId: 'Provider ID',
+				providerIdPlaceholder: 'acme-gateway',
+				providerIdHelp: '以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名。',
+				baseUrlPlaceholder: 'https://gateway.example/v1',
+				credentialRefName: '凭据名',
+				modelsHintEmpty: '模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。',
+				invalidId: 'Provider ID 需以小写字母开头，且只能包含小写字母、数字、点、短横线和下划线。',
+				duplicateId: '已有其他提供商使用这个 ID。',
+				duplicateRowsTitle: '提供商 ID 重复',
+				duplicateRowsHint: '运行时只使用每个 ID 的首行。请为每组选择一个要保留的行；标记为删除的行会在点击「应用修复」时一次性移除，且只清除这些行自有的凭据。',
+				dedupeKeep: '保留这一行',
+				dedupeDelete: '将被删除',
+				dedupeUndecided: '请选择一行保留',
+				dedupeApply: '应用修复',
+				dedupeUndo: '撤销',
+				duplicateUnresolved: '请先在每个重复分组里选择一行保留，再应用修复。',
+				duplicateRepaired: '重复的提供商 ID 已修复。',
+				displayName: '显示名称',
+				baseUrl: 'API 地址',
+				protocol: 'API 协议',
+				endpoint: '端点路径',
+				retryPolicy: '重试策略',
+				retryDefault: '默认',
+				retryNone: '不重试',
+				retryAggressive: '激进',
+				models: '模型目录',
+				modelName: '显示名',
+				modelId: '模型 id',
+				addModel: '＋ 添加模型',
+				removeModel: '删除模型',
+				noModels: '还没有模型。添加之前，主面板的模型菜单是空的。',
+				noProviders: '还没有提供商。在下方添加一个。',
+				builtin: '内置',
+				custom: '自定义',
+				deleteConfirm: '删除这个提供商？它保存的凭据也会一并清除。',
+				saving: '正在保存…',
+				loaded: '当前部署下这份配置只读。',
+				unavailable: 'Host 没有提供这个插件的配置，页面无法编辑。',
+				loadFailed: '配置读取失败。',
+				saveRefused: 'Host 拒绝了这次修改。刷新页面后重试。',
+				secretFailed: '配置已保存，但凭据写入失败。',
+				credentialSaveFailed: '配置已保存，但以下凭据无法写入。编辑面板已保留暂存的输入值；请在下方重试写入。',
+				credentialRefChanged: '这行在已保存配置中的凭据引用已经变化。请重新输入；旧引用未被写入。',
+				editorClosedByStructure: '提供商结构已变化，编辑已关闭，暂存的输入值已丢弃。',
+				retryCredentialSave: '重试凭据写入',
+				credentialCleanupFailed: '提供商配置已删除，但以下已保存凭据未能清除。配置删除与凭据清除非原子；可在下方重试清除，或到凭据中心手动清除。',
+				credentialRetainedBadge: '保留',
+				credentialToClearBadge: '待清除',
+				credentialCleanupRetained: '以下引用仍被其他提供商行使用（或属于凭据中心），已保留，不会删除。',
+				credentialCleanupDismiss: '知道了',
+				retryCredentialCleanup: '重试清除',
+				credentialCleanupDone: '残留凭据已清除。',
+				invalidName: '显示名称不能为空。',
+				invalidBaseUrl: 'API 地址必须以 http:// 或 https:// 开头。',
+				invalidEndpoint: '端点路径必须以 / 开头。',
+				invalidModelId: '每个模型都要有 id。',
+				globalSaved: '已保存。',
+				credChecksFailed: '暂时读不到凭据状态。',
+				tabTitle: '决策台',
+				tabGuide: '把状态与问题交给提供商，按题型取回结构化答案。',
+				runTitle: '发起一次决策',
+				runHint: '选择提供商与模型，填入状态和问题。宽面板里答案显示在表单右侧，右侧栏窄栏里显示在下方。',
+				provider: 'Provider',
+				model: '模型',
+				noProvidersHint: '还没有配置提供商。请到插件设置页添加。',
+				noModels: '这个模型目录是空的',
+				readonlyHint: '当前部署下这份配置只读，选中的模型不会被记住。',
+				configUnavailable: 'Host 没有提供这个插件的配置。',
+				run: '运行',
+				running: '运行中…',
+				stateLabel: 'State',
+				statePlaceholder: '描述提供商需要判断的情境。',
+				questionsTitle: '问题',
+				questionLabel: '问题',
+				addQuestion: '＋ 添加问题',
+				removeQuestion: '删除问题',
+				questionId: '问题 id',
+				questionIdPlaceholder: 'q1',
+				typeNoul: 'Noul',
+				typeChoice: 'Choice',
+				typeScore: 'Score',
+				instructions: '问题说明',
+				instructionsPlaceholder: '写下需要提供商回答的问题。',
+				optionsTitle: '选项',
+				addOption: '＋ 添加选项',
+				optionKey: '选项 key',
+				optionDescription: '说明',
+				removeOption: '删除选项',
+				levelsTitle: '档位',
+				addLevel: '＋ 添加档位',
+				levelLabel: '档位说明',
+				removeLevel: '删除档位',
+				resultsTitle: '结果',
+				resultsEmpty: '运行后在这里显示答案。',
+				resultsPending: '等待提供商返回…',
+				selected: '选中',
+				probability: '概率',
+				scoreLabel: '分值',
+				confidence: '置信度',
+				usage: '用量',
+				latency: '耗时',
+				attempts: '尝试次数',
+				status: '状态码',
+				noAnswer: '这道题没有返回答案。',
+				errBadRequest: '请求被拒绝。检查问题字段后重试。',
+				errBadConfig: '提供商配置不完整。到插件设置页检查端点和模型。',
+				errCredentialMissing: '这家提供商的 API 密钥还没有设置。到插件设置页添加。',
+				errInvalidCredential: '提供商拒绝了凭据。检查 API 密钥。',
+				errRateLimited: '提供商正在限流。稍等片刻再试。',
+				errTimeout: '提供商在超时前没有返回。',
+				errCancelled: '本次运行已取消。',
+				errNetwork: '请求没能到达提供商。',
+				errBadResponse: '提供商返回了本插件读不懂的响应。',
+				errProviderError: '提供商报告了失败。',
+				errUnknown: '请求失败。可查看技术错误码。',
+				errBridge: '面板连不上 Host。刷新页面后重试。',
+				invalidQuestionId: '每个问题 id 都需匹配 [A-Za-z0-9_.-]，且不能重复。',
+				duplicateOption: '同一道题里的选项 key 不能重复。',
+				missingInstructions: '每道题都要写问题说明。',
+				missingOptions: 'choice 题至少要有一个选项。',
+				missingLevels: 'score 题至少要有一个档位。',
+				tooFewLevels: 'score 题至少要有两个档位。'
+			}
+		};
+
+		const CSS = `
+.dp-page { display: flex; flex-direction: column; gap: 18px; color: var(--dsw-alias-label-primary); font-size: 13px; }
+.dp-head { display: flex; flex-direction: column; gap: 4px; }
+.dp-title { font-size: 15px; font-weight: 600; }
+.dp-hint { color: var(--dsw-alias-label-secondary); line-height: 1.55; }
+.dp-section { display: flex; flex-direction: column; gap: 2px; }
+.dp-section-label { color: var(--dsw-alias-label-secondary); font-size: 12px; padding: 0 2px 6px; }
+.dp-card { background: var(--dsw-alias-settings-card-fill); border: 1px solid var(--dsw-alias-settings-card-stroke); border-radius: 10px; overflow: hidden; }
+.dp-global { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; padding: 12px 14px; }
+.dp-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.dp-field > label { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dp-input, .dp-select { width: 100%; box-sizing: border-box; min-width: 0; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; }
+.dp-input:focus-visible, .dp-select:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dp-input[readonly] { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary); }
+.dp-row { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--dsw-alias-border-l2); min-width: 0; }
+.dp-row:first-child { border-top: 0; }
+.dp-row-main { display: flex; align-items: center; gap: 8px; flex: 1 1 auto; min-width: 0; flex-wrap: wrap; }
+.dp-name { font-weight: 500; overflow-wrap: anywhere; }
+.dp-badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--dsw-alias-bg-multi-select); color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.dp-badge-custom { background: var(--dsw-alias-button-primary-dimmed); color: var(--dsw-alias-brand-text); }
+.dp-state { display: inline-flex; align-items: center; gap: 5px; color: var(--dsw-alias-label-secondary); font-size: 12px; min-width: 0; }
+.dp-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--dsw-alias-state-idle-primary); }
+.dp-dot-on { background: var(--dsw-alias-state-success-primary); }
+.dp-dot-env { background: var(--dsw-alias-state-warn-primary); }
+.dp-actions { display: flex; gap: 6px; flex: none; }
+.dp-btn { font: inherit; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-button-tool-bar-fill); color: var(--dsw-alias-label-primary); cursor: pointer; white-space: nowrap; }
+.dp-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dp-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dp-btn[disabled] { opacity: .55; cursor: default; }
+.dp-btn-primary { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-on-color); border-color: transparent; }
+.dp-btn-primary:hover { background: var(--dsw-alias-button-primary-hover); }
+.dp-btn-danger:hover { background: var(--dsw-alias-interactive-bg-hover-danger); }
+.dp-panel { padding: 12px 14px 14px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1); display: flex; flex-direction: column; gap: 14px; }
+.dp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px 14px; }
+.dp-group { border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; }
+.dp-group > summary { cursor: pointer; padding: 8px 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; list-style: none; }
+.dp-group > summary::-webkit-details-marker { display: none; }
+.dp-group > summary::before { content: '▸'; display: inline-block; width: 14px; }
+.dp-group[open] > summary::before { content: '▾'; }
+.dp-group-body { padding: 2px 12px 12px; display: flex; flex-direction: column; gap: 12px; }
+.dp-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dp-models { display: flex; flex-direction: column; gap: 8px; }
+.dp-model-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto; gap: 8px; align-items: center; }
+.dp-model-row .dp-btn { justify-self: end; }
+.dp-help { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.45; }
+.dp-create { border-top: 1px solid var(--dsw-alias-border-l2); }
+.dp-create-title { font-weight: 600; }
+.dp-create .dp-model-row { grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto; }
+.dp-footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dp-error { color: var(--dsw-alias-state-error-primary); font-size: 12px; overflow-wrap: anywhere; }
+.dp-residual-refs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.dp-residual-refs code { font-size: 11px; }
+.dp-dup { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--dsw-alias-state-warning-primary); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
+.dp-dup-title { font-weight: 600; color: var(--dsw-alias-state-warning-primary); }
+.dp-dup-group { display: flex; flex-direction: column; gap: 4px; }
+.dp-dup-id { font-family: var(--dsw-alias-font-mono, monospace); font-size: 12px; overflow-wrap: anywhere; }
+.dp-dup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dp-dup-row-kept { background: var(--dsw-alias-bg-layer-1); border-radius: 8px; padding: 4px 6px; }
+.dp-dup-radio { flex: none; margin: 0; }
+.dp-dup-mark { color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
+.dp-dup-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+.dp-dup-summary { flex: 1 1 180px; min-width: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.dp-ok { color: var(--dsw-alias-state-success-primary); font-size: 12px; }
+.dp-empty { padding: 14px; color: var(--dsw-alias-label-secondary); }
+.dp-add { display: flex; flex-direction: column; gap: 10px; }
+.dp-chooser { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-settings-card-fill); }
+.dp-preset-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.dp-preset-row + .dp-preset-row { border-top: 1px solid var(--dsw-alias-border-l2); padding-top: 8px; }
+.dp-preset { text-align: left; }
+@media (max-width: 520px) {
+  .dp-model-row { grid-template-columns: 1fr; }
+  .dp-row { flex-wrap: wrap; }
+  .dp-actions { width: 100%; justify-content: flex-end; }
+}
+
+/* ---- M4: right-sidebar decision panel ---------------------------------- */
+.dp-play { container-type: inline-size; container-name: dp-play; box-sizing: border-box; display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; padding: 12px 14px 18px; color: var(--dsw-alias-label-primary); font-size: 13px; overflow: auto; }
+.dp-play-head { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.dp-play-title { font-size: 15px; font-weight: 600; }
+.dp-play-hint { color: var(--dsw-alias-label-secondary); line-height: 1.55; overflow-wrap: anywhere; }
+.dp-play-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; padding: 12px 14px; }
+.dp-play-toolbar .dp-field { flex: 1 1 150px; }
+.dp-play-toolbar .dp-btn-primary { flex: 0 0 auto; min-height: 32px; padding: 6px 16px; }
+.dp-play-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
+.dp-play-main, .dp-play-aside { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.dp-play-aside { min-width: 0; }
+/* R5 layout: the panel is the single scrollport, so every block inside it keeps
+   its natural height. The default flex-shrink:1 on the flex-column children used
+   to compress the toolbar's Provider/模型 row once enough question cards
+   overflowed the pane, and the .dp-card overflow:hidden then clipped the
+   selects. Columns never squeeze rows; the pane scrolls instead. */
+.dp-play > * { flex: 0 0 auto; }
+.dp-play-main > *, .dp-play-aside > *, .dp-section > * { flex: 0 0 auto; }
+.dp-play-toolbar, .dp-play-card { overflow: visible; }
+@container dp-play (min-width: 720px) {
+  .dp-play-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); }
+  .dp-play-aside { position: sticky; top: 8px; }
+}
+.dp-textarea { box-sizing: border-box; width: 100%; min-height: 78px; padding: 6px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; line-height: 1.5; resize: vertical; }
+.dp-textarea:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.dp-play-card { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.dp-play-card > .dp-section-label { padding: 0; }
+.dp-q-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dp-q-head .dp-input { flex: 1 1 auto; }
+.dp-q-index { color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
+.dp-seg { display: inline-flex; width: max-content; max-width: 100%; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; overflow: hidden; }
+.dp-seg-btn { font: inherit; font-size: 12px; padding: 4px 10px; border: 0; border-right: 1px solid var(--dsw-alias-border-l2); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; white-space: nowrap; }
+.dp-seg-btn:last-child { border-right: 0; }
+.dp-seg-btn[aria-pressed="true"] { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-on-color); }
+.dp-seg-btn:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: -2px; }
+.dp-opt-row { display: grid; grid-template-columns: minmax(80px, 0.8fr) minmax(110px, 1.2fr) auto; gap: 6px; align-items: center; min-width: 0; }
+.dp-opt-row .dp-input { min-width: 0; }
+.dp-opt-row .dp-btn { justify-self: end; }
+.dp-level-row { grid-template-columns: minmax(0, 1fr) auto; }
+.dp-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.dp-q-rows { display: flex; flex-direction: column; gap: 6px; }
+.dp-run-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.dp-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 7px; border-radius: 999px; background: var(--dsw-alias-bg-multi-select); color: var(--dsw-alias-label-secondary); font-size: 11px; overflow-wrap: anywhere; }
+.dp-chip-strong { background: var(--dsw-alias-button-primary-dimmed); color: var(--dsw-alias-brand-text); }
+.dp-answer { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); min-width: 0; }
+.dp-answer + .dp-answer { margin-top: 0; }
+.dp-answer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dp-answer-id { font-weight: 600; overflow-wrap: anywhere; }
+.dp-answer-instructions { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.dp-answer-value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.dp-bar { position: relative; height: 24px; border-radius: 6px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; min-width: 0; }
+.dp-bar-fill { position: absolute; inset: 0 auto 0 0; background: var(--dsw-alias-button-primary-dimmed); }
+.dp-bar-label { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 100%; padding: 0 8px; font-size: 12px; }
+.dp-bar-label > span { min-width: 0; overflow-wrap: anywhere; }
+.dp-bar-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dp-bar-note { color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.dp-results-empty { padding: 14px; color: var(--dsw-alias-label-secondary); }
+.dp-results-error { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+.dp-play .dp-error { line-height: 1.5; }
+@media (max-width: 520px) {
+  .dp-opt-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .dp-opt-row .dp-opt-desc { grid-column: 1 / -1; grid-row: 2; }
+  .dp-play-toolbar .dp-field { flex-basis: 100%; }
+  .dp-play-toolbar .dp-btn-primary { width: 100%; }
+}
+`;
+
+		/** Provider kinds that carry a second credential (Cloudflare account id). */
+		const EXTRA_CREDENTIAL_KINDS = new Set(['clef']);
+		/** Kinds this page treats as built in. */
+		const BUILTIN_KINDS = new Set(['jev', 'clef']);
+		/**
+		 * Built-in references already present in the credential center: these
+		 * providers reuse those values instead of creating a bundle-owned alias, which
+		 * would always read "not set". Must stay in sync with `index.js`.
+		 *
+		 * The reuse is bound to the one native row (`id`), not to the kind: a second
+		 * provider of the same kind is a different account with its own key, so it
+		 * owns references derived from its provider id.
+		 */
+		const BUILTIN_CREDENTIAL_REFS = {
+			clef: { id: 'clef', credentialRef: 'CLOUDFLARE_AUTH_TOKEN', extraCredentialRef: 'CLOUDFLARE_ACCOUNT_ID' }
+		};
+		/** References owned by the credential center rather than by one provider row. */
+		const SHARED_CREDENTIAL_REFS = new Set(['CLOUDFLARE_AUTH_TOKEN', 'CLOUDFLARE_ACCOUNT_ID']);
+		/** Provider id rule: a lowercase letter first, then lowercase letters, digits, dot, dash, underscore. */
+		const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/;
+		/** Retry policies offered by the editor. */
+		const RETRY_POLICIES = ['default', 'none', 'aggressive'];
+		/**
+		 * The credential-reference grammar the Host enforces: a POSIX
+		 * environment-variable identifier. `credentials.describe` rejects the whole
+		 * batch with `bad-request` when any name falls outside it, so a reference is
+		 * checked here before it is described, written, or cleared.
+		 */
+		const CREDENTIAL_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+		/**
+		 * Whether one stored string is a reference the Host would accept.
+		 * @param {unknown} ref - candidate reference.
+		 * @returns {boolean} true when it satisfies the grammar.
+		 */
+		function isCredentialRef(ref) {
+			return typeof ref === 'string' && CREDENTIAL_REF_PATTERN.test(ref);
+		}
+
+		/** SHA-256 round constants (FIPS 180-4); the browser half has no node:crypto. */
+		const SHA256_K = new Uint32Array([
+			0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+			0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+			0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+			0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+			0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+			0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+			0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+			0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+		]);
+
+		/**
+		 * SHA-256 of one string as lowercase hex.
+		 *
+		 * The reference tail normalizes `-`, `.` and `_` to `_`, so two distinct
+		 * provider ids can share a tail. The Host appends the first six hex digits
+		 * of `sha256(id)`; this is the byte-identical browser implementation (the
+		 * client loader exposes no synchronous package-relative module, so it is
+		 * duplicated and pinned by the R3 equivalence matrix).
+		 * @param {string} text - UTF-8 text to hash.
+		 * @returns {string} 64 lowercase hexadecimal digits.
+		 */
+		function sha256Hex(text) {
+			const input = new TextEncoder().encode(String(text));
+			const blocks = Math.ceil((input.length + 9) / 64);
+			const padded = new Uint8Array(blocks * 64);
+			padded.set(input);
+			padded[input.length] = 0x80;
+			const view = new DataView(padded.buffer);
+			const bitLength = input.length * 8;
+			view.setUint32(padded.length - 8, Math.floor(bitLength / 0x100000000), false);
+			view.setUint32(padded.length - 4, bitLength >>> 0, false);
+			const hash = new Uint32Array([
+				0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+			]);
+			const w = new Uint32Array(64);
+			const rotr = (value, bits) => (value >>> bits) | (value << (32 - bits));
+			for (let offset = 0; offset < padded.length; offset += 64) {
+				for (let index = 0; index < 16; index += 1) w[index] = view.getUint32(offset + index * 4, false);
+				for (let index = 16; index < 64; index += 1) {
+					const s0 = rotr(w[index - 15], 7) ^ rotr(w[index - 15], 18) ^ (w[index - 15] >>> 3);
+					const s1 = rotr(w[index - 2], 17) ^ rotr(w[index - 2], 19) ^ (w[index - 2] >>> 10);
+					w[index] = (w[index - 16] + s0 + w[index - 7] + s1) >>> 0;
+				}
+				let a = hash[0];
+				let b = hash[1];
+				let c = hash[2];
+				let d = hash[3];
+				let e = hash[4];
+				let f = hash[5];
+				let g = hash[6];
+				let hh = hash[7];
+				for (let index = 0; index < 64; index += 1) {
+					const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+					const ch = (e & f) ^ (~e & g);
+					const temp1 = (hh + S1 + ch + SHA256_K[index] + w[index]) >>> 0;
+					const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+					const maj = (a & b) ^ (a & c) ^ (b & c);
+					const temp2 = (S0 + maj) >>> 0;
+					hh = g;
+					g = f;
+					f = e;
+					e = (d + temp1) >>> 0;
+					d = c;
+					c = b;
+					b = a;
+					a = (temp1 + temp2) >>> 0;
+				}
+				hash[0] = (hash[0] + a) >>> 0;
+				hash[1] = (hash[1] + b) >>> 0;
+				hash[2] = (hash[2] + c) >>> 0;
+				hash[3] = (hash[3] + d) >>> 0;
+				hash[4] = (hash[4] + e) >>> 0;
+				hash[5] = (hash[5] + f) >>> 0;
+				hash[6] = (hash[6] + g) >>> 0;
+				hash[7] = (hash[7] + hh) >>> 0;
+			}
+			return Array.from(hash, (value) => value.toString(16).padStart(8, '0')).join('');
+		}
+
+		/**
+		 * Deterministic short hash suffix of one provider id.
+		 * @param {string|undefined} id - provider id as stored.
+		 * @returns {string} the first six hex digits of `sha256(id)`.
+		 */
+		function credentialHash6(id) {
+			return sha256Hex(id === undefined || id === null ? '' : id).slice(0, 6);
+		}
+
+		/**
+		 * Uppercase the id into the reference tail (same rule as the Host).
+		 * @param {string|undefined} id - provider id.
+		 * @returns {string} `[A-Z0-9_]` only.
+		 */
+		function refSegment(id) {
+			return String(id === undefined || id === null ? '' : id).toUpperCase().replace(/[^A-Z0-9]/g, '_') || 'PROVIDER';
+		}
+
+		/**
+		 * Build the reference one provider's API key is stored under.
+		 * @param {string} id - provider id.
+		 * @returns {string} `DECISION_PLAYGROUND_<ID>_<HASH6>_API_KEY`.
+		 */
+		function apiKeyRef(id) {
+			return 'DECISION_PLAYGROUND_' + refSegment(id) + '_' + credentialHash6(id) + '_API_KEY';
+		}
+
+		/**
+		 * Build the reference one provider's account id is stored under.
+		 * @param {string} id - provider id; Clef when omitted.
+		 * @returns {string} `DECISION_PLAYGROUND_<ID>_<HASH6>_ACCOUNT_ID`.
+		 */
+		function accountIdRef(id) {
+			const source = id === undefined ? 'clef' : id;
+			return 'DECISION_PLAYGROUND_' + refSegment(source) + '_' + credentialHash6(source) + '_ACCOUNT_ID';
+		}
+
+		/**
+		 * Whether a provider id satisfies the page's id rule.
+		 * @param {unknown} id - candidate provider id.
+		 * @returns {boolean} true for a lowercase, URL-safe slug.
+		 */
+		function isProviderId(id) {
+			return typeof id === 'string' && PROVIDER_ID_PATTERN.test(id);
+		}
+
+		/**
+		 * Whether a reference is owned by the credential center and shared with other
+		 * integrations, so deleting a provider row must not clear it.
+		 * @param {string} ref - credential reference.
+		 * @returns {boolean} true when the reference is shared.
+		 */
+		function isSharedRef(ref) {
+			return typeof ref === 'string' && SHARED_CREDENTIAL_REFS.has(ref);
+		}
+
+		/**
+		 * Whether one provider row is the native built-in row (Jev, Clef). Only those
+		 * rows reuse credential-center references; a second row of the same kind is a
+		 * separate account and owns its own.
+		 * @param {object} spec - stored provider or draft.
+		 * @returns {boolean} true for the native row of a built-in kind.
+		 */
+		function isBuiltinRow(spec) {
+			if (spec === undefined || spec === null || typeof spec.id !== 'string') return false;
+			const builtin = BUILTIN_CREDENTIAL_REFS[spec.kind];
+			if (builtin !== undefined) return spec.id === builtin.id;
+			return BUILTIN_KINDS.has(spec.kind) && spec.id === spec.kind;
+		}
+
+		/**
+		 * Slug a preset name into a provider id that satisfies the config schema and
+		 * is not in use yet.
+		 * @param {string} name - candidate base id.
+		 * @param {Iterable<string>} taken - ids already in use.
+		 * @returns {string} a unique provider id.
+		 */
+		function providerIdFromName(name, taken) {
+			const base = String(name === undefined || name === null ? '' : name)
+				.toLowerCase()
+				.replace(/[^a-z0-9]+/g, '-')
+				.replace(/^-+|-+$/g, '')
+				.slice(0, 40) || 'provider';
+			const used = new Set(taken === undefined ? [] : taken);
+			if (!used.has(base)) return base;
+			for (let index = 2; ; index += 1) {
+				const candidate = base + '-' + index;
+				if (!used.has(candidate)) return candidate;
+			}
+		}
+
+		/**
+		 * Label of the read-only protocol field: the wire format plus the preset the
+		 * row was prefilled from.
+		 * @param {string} kind - provider kind.
+		 * @returns {string} the protocol label.
+		 */
+		function protocolLabel(kind) {
+			if (kind === 'jev') return 'System One · Jev';
+			if (kind === 'clef') return 'System One · Cloudflare';
+			return 'System One';
+		}
+
+		/**
+		 * Provider presets offered under 「＋ 添加模型提供商」: endpoint template plus
+		 * model catalog, mirroring `DESIGN.md` §2. A preset only prefills the flat
+		 * form; every field stays editable and nothing is sent to a network.
+		 */
+		const PROVIDER_PRESETS = [
+			{
+				key: 'jev',
+				baseId: 'jev',
+				kind: 'jev',
+				displayName: 'Jev · TypeSafe',
+				baseUrl: 'https://api.typesafe.ai',
+				endpoint: '/v1/systemone',
+				models: [
+					{ label: 'jev-latest', id: 'jev-latest' },
+					{ label: 'jev-1.14.0', id: 'jev-1.14.0' }
+				]
+			},
+			{
+				key: 'clef',
+				baseId: 'clef',
+				kind: 'clef',
+				displayName: 'Clef · Cloudflare',
+				baseUrl: 'https://api.cloudflare.com/client/v4',
+				endpoint: '/accounts/{accountId}/ai/run/@cf/cloudflare/{model}',
+				models: [
+					{ label: 'clef', id: 'clef' },
+					{ label: 'clef-flash', id: 'clef-flash' },
+					{ label: 'clef-omni', id: 'clef-omni' }
+				]
+			}
+		];
+
+		/**
+		 * Resolve the references a provider reads and writes. This is the client
+		 * half of the one Host-owned rule (`providerCredentialRefsFor`):
+		 *
+		 *  1. The native built-in row reuses its existing credential-center names.
+		 *  2. Every other row — including a second provider of the same kind —
+		 *     keeps a conforming, non-shared persisted reference when one exists
+		 *     (pre-hash rows and hand-picked aliases keep working, no migration).
+		 *  3. Otherwise it derives references from its id, including the
+		 *     deterministic hash suffix that keeps sanitized collisions apart.
+		 *
+		 * The same rule is duplicated in `index.js`; the R3 probe asserts both
+		 * halves return byte-identical names for one matrix.
+		 * @param {object} spec - stored provider or draft.
+		 * @returns {{credentialRef: string|undefined, extraCredentialRef: string|undefined}} refs.
+		 */
+		function credentialRefsOf(spec) {
+			const builtin = BUILTIN_CREDENTIAL_REFS[spec.kind];
+			if (builtin !== undefined && spec.id === builtin.id) {
+				return { credentialRef: builtin.credentialRef, extraCredentialRef: builtin.extraCredentialRef };
+			}
+			const credentialRef = isCredentialRef(spec.credentialRef) && !isSharedRef(spec.credentialRef)
+				? spec.credentialRef
+				: (isProviderId(spec.id) ? apiKeyRef(spec.id) : undefined);
+			const extraCredentialRef = EXTRA_CREDENTIAL_KINDS.has(spec.kind)
+				? (isCredentialRef(spec.extraCredentialRef) && !isSharedRef(spec.extraCredentialRef)
+					? spec.extraCredentialRef
+					: (isProviderId(spec.id) ? accountIdRef(spec.id) : undefined))
+				: undefined;
+			return { credentialRef, extraCredentialRef };
+		}
+
+		/**
+		 * Collect every credential reference the given provider list still reads.
+		 * Used before a retry clears residual references: a reference that a row
+		 * (for example a newly added row reusing the same id) reads now belongs to
+		 * that row and must not be unset.
+		 * @param {object[]} providers - current provider rows.
+		 * @returns {Set<string>} valid references in use.
+		 */
+		function credentialRefsInUse(providers) {
+			const used = new Set();
+			for (const entry of Array.isArray(providers) ? providers : []) {
+				if (entry === null || typeof entry !== 'object') continue;
+				const refs = credentialRefsOf(entry);
+				if (isCredentialRef(refs.credentialRef)) used.add(refs.credentialRef);
+				if (isCredentialRef(refs.extraCredentialRef)) used.add(refs.extraCredentialRef);
+			}
+			return used;
+		}
+
+		/**
+		 * Clone one provider spec so the panel edits a draft, not the stored value.
+		 * @param {object} spec - stored provider.
+		 * @returns {object} a detached draft.
+		 */
+		function draftOf(spec) {
+			return {
+				id: spec.id,
+				kind: spec.kind,
+				displayName: spec.displayName,
+				baseUrl: spec.baseUrl,
+				endpoint: spec.endpoint,
+				retryPolicy: spec.retryPolicy === undefined ? 'default' : spec.retryPolicy,
+				credentialRef: spec.credentialRef,
+				extraCredentialRef: spec.extraCredentialRef,
+				models: Array.isArray(spec.models) ? spec.models.map((entry) => ({ label: entry.label, id: entry.id })) : [],
+				isNew: false
+			};
+		}
+
+		/**
+		 * Collect the provider ids that appear more than once in the stored list,
+		 * in first-appearance order. Mirrors `findDuplicateProviderIds` in
+		 * `index.js`; the settings page reads the raw stored list (the runtime
+		 * dedupes it), so this is how a hand-edited duplicate becomes visible
+		 * and repairable instead of only a Host WARN log (R4 #5).
+		 * @param {object[]} providers - stored provider rows.
+		 * @returns {string[]} duplicated ids.
+		 */
+		function duplicateProviderIds(providers) {
+			const seen = new Set();
+			const duplicates = [];
+			for (const spec of Array.isArray(providers) ? providers : []) {
+				if (spec === null || typeof spec !== 'object' || typeof spec.id !== 'string') continue;
+				if (!seen.has(spec.id)) {
+					seen.add(spec.id);
+					continue;
+				}
+				if (!duplicates.includes(spec.id)) duplicates.push(spec.id);
+			}
+			return duplicates;
+		}
+
+		/**
+		 * One-line content summary of a stored provider row for the repair view.
+		 * @param {object} spec - provider row.
+		 * @returns {string} display name, endpoint, model count and stored reference.
+		 */
+		function providerSummary(spec) {
+			const name = typeof spec.displayName === 'string' && spec.displayName.trim() !== '' ? spec.displayName : spec.id;
+			const endpoint = typeof spec.endpoint === 'string' ? spec.endpoint : '';
+			const modelCount = Array.isArray(spec.models) ? spec.models.length : 0;
+			const refs = credentialRefsOf(spec);
+			const ref = refs.credentialRef === undefined ? '' : ' · ' + refs.credentialRef;
+			return `${name} · ${endpoint} · ${modelCount} model(s)${ref}`;
+		}
+
+		/**
+		 * Replace one provider row by its stored index. Row identity is the
+		 * index, not the id: two stored rows may share an id (R4 #5).
+		 * @param {object[]} providers - current providers.
+		 * @param {number|null} index - stored index of the row being saved.
+		 * @param {object} spec - provider to store.
+		 * @returns {object[]} new list.
+		 */
+		function putProviderAt(providers, index, spec) {
+			const list = Array.isArray(providers) ? providers : [];
+			if (index === null || index === undefined || index < 0 || index >= list.length) return list.concat([spec]);
+			const next = list.slice();
+			next[index] = spec;
+			return next;
+		}
+
+		/**
+		 * Remove one provider row by its stored index.
+		 * @param {object[]} providers - current providers.
+		 * @param {number} index - stored index of the row being removed.
+		 * @returns {object[]} new list.
+		 */
+		function removeProviderAt(providers, index) {
+			const list = Array.isArray(providers) ? providers : [];
+			if (index < 0 || index >= list.length) return list.slice();
+			const next = list.slice();
+			next.splice(index, 1);
+			return next;
+		}
+
+		/**
+		 * Classify a credential for display without revealing its value.
+		 * @param {object|undefined} info - credential info from the Host.
+		 * @returns {{state: 'unset'|'env'|'stored', source: string|undefined}} the display state.
+		 */
+		function credentialState(info) {
+			if (info === undefined || info.configured !== true) return { state: 'unset', source: undefined };
+			const source = typeof info.source === 'string' ? info.source : undefined;
+			const envOnly = source !== undefined && /env/i.test(source);
+			return { state: envOnly ? 'env' : 'stored', source };
+		}
+
+		/**
+		 * Subscribe a component to one snapshot store (`getSnapshot`/`subscribe`).
+		 * @param {{getSnapshot: Function, subscribe: Function}} store - the store.
+		 * @returns {object} the current snapshot.
+		 */
+		function useSnapshot(store) {
+			const [snapshot, setSnapshot] = useState(() => store.getSnapshot());
+			useEffect(() => {
+				setSnapshot(store.getSnapshot());
+				return store.subscribe(() => setSnapshot(store.getSnapshot()));
+			}, [store]);
+			return snapshot;
+		}
+
+		/**
+		 * Build the page.
+		 * @param {object} props - registration face plus the Plugins page view: configForm, remote, t, view.
+		 * @returns {object} React element tree: the one-line summary, or the page.
+		 */
+		function SettingsPage(props) {
+			const { configForm, remote, t, view } = props;
+			// The Plugins page asks a row entry for a summary line as the row's
+			// missing-description fallback and for the page once the row is opened.
+			// Destinations never switch, so this early return is stable per instance.
+			if (view === 'summary') return h('span', null, t('summary'));
+			const snapshot = useSnapshot(configForm);
+			/**
+			 * Stored index of the open existing row, or null when no existing row
+			 * editor is open. Row identity is the index, not the provider id: a
+			 * hand-edited profile can store two rows with the same id, and the
+			 * editor/delete actions must target the clicked row only (R4 #5).
+			 */
+			const [openRow, setOpenRow] = useState(null);
+			const [draft, setDraft] = useState(null);
+			const [secret, setSecret] = useState('');
+			const [accountId, setAccountId] = useState('');
+			const [busy, setBusy] = useState(false);
+			const [error, setError] = useState(null);
+			const [notice, setNotice] = useState(null);
+			const [credentials, setCredentials] = useState({});
+			const [credentialError, setCredentialError] = useState(null);
+			const [credentialTick, setCredentialTick] = useState(0);
+			/** Whether the preset / custom chooser under 「＋ 添加模型提供商」 is open. */
+			const [addChooserOpen, setAddChooserOpen] = useState(false);
+			/**
+			 * References whose `credentials.unset` failed while deleting a provider.
+			 * Configuration deletion and credential clearing are not atomic, so the
+			 * page keeps the names (never the values) and offers a retry.
+			 */
+			const [residualRefs, setResidualRefs] = useState([]);
+			/**
+			 * Residual references that turned out to be in use again (or shared), so
+			 * the retry kept them instead of deleting a value another row reads.
+			 */
+			const [retainedRefs, setRetainedRefs] = useState([]);
+			/**
+			 * Per duplicate id, the stored index of the row the user chose to keep.
+			 * The repair view edits this local draft and commits once; no per-row
+			 * configuration write can be refused by the Host's duplicate-id gate.
+			 */
+			const [repairChoices, setRepairChoices] = useState({});
+			/**
+			 * Credential writes that failed after the configuration write succeeded.
+			 * Only reference names and which staged field they came from are kept;
+			 * the values stay in `secret` / `accountId` in memory and are never
+			 * written to the configuration or a log.
+			 */
+			const [credentialSaveFailures, setCredentialSaveFailures] = useState([]);
+			/**
+			 * Operation generation for the settings page's asynchronous writes:
+			 * `epoch` changes on cancel, row switch, structural change, and every
+			 * sensitive keystroke; `draftId` identifies the open panel. A write
+			 * captures both at start and may only update the UI while they still
+			 * match, so a slow credential call cannot pollute a newer panel (R7 #4).
+			 */
+			const [operationGeneration] = useState(() => ({ epoch: 0, draftId: 0, active: 0, editorOpen: false }));
+
+			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
+			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
+			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
+			const writable = snapshot === undefined ? false : snapshot.writable === true;
+			const timeoutMs = value !== undefined && typeof value.timeoutMs === 'number' ? value.timeoutMs : 30000;
+
+			// Every provider row shows its credential state, so the page reads all references
+			// at once plus the draft's own references while a panel is open. The state is
+			// resolved from the reference the row actually uses: a built-in kind reuses the
+			// credential-center name, a custom provider the name derived from its id, so a
+			// leftover `DECISION_PLAYGROUND_CLEF_*` entry in stored configuration cannot make
+			// the real Cloudflare value read as "not set". References outside the Host
+			// grammar are skipped: one bad name rejects the whole describe batch.
+			const allRefs = providers
+				.flatMap((provider) => [credentialRefsOf(provider).credentialRef, credentialRefsOf(provider).extraCredentialRef])
+				.concat(draft === null
+					? []
+					: [credentialRefsOf(draft).credentialRef, credentialRefsOf(draft).extraCredentialRef])
+				.filter((ref, index, list) => isCredentialRef(ref) && list.indexOf(ref) === index);
+			const allRefsKey = allRefs.join('|');
+
+			useEffect(() => {
+				if (allRefs.length === 0) {
+					setCredentials({});
+					return undefined;
+				}
+				let cancelled = false;
+				Promise.resolve()
+					// Wire form: `credentials.describe(refs: string[])` takes the name array as its
+					// only argument (`describeRequestSchema` wraps it into `{ refs }` on the Host,
+					// bounded at 64 names). It answers `{ [ref]: { configured, source?, writable, masked? } }`
+					// and never a value.
+					.then(() => remote.credentials.describe(allRefs.slice(0, 64)))
+					.then((response) => {
+						if (cancelled) return;
+						if (response.ok) {
+							setCredentials(response.value !== null && typeof response.value === 'object' ? response.value : {});
+							setCredentialError(null);
+						} else {
+							setCredentialError(response.error === undefined ? t('credChecksFailed') : response.error.message);
+						}
+					})
+					.catch(() => {
+						if (!cancelled) setCredentialError(t('credChecksFailed'));
+					});
+				return () => { cancelled = true; };
+				// allRefsKey keeps the effect stable while it tracks the current reference set.
+				// eslint-disable-next-line react-hooks/exhaustive-deps
+			}, [remote, allRefsKey, credentialTick]);
+
+			/**
+			 * Open one provider's editor panel, or close the open one.
+			 * @param {object} provider - the provider to edit.
+			 * @param {number} index - its stored index (the row identity).
+			 */
+			function openEditor(provider, index) {
+				operationGeneration.draftId += 1;
+				operationGeneration.epoch += 1;
+				setError(null);
+				setNotice(null);
+				resetEditorState();
+				operationGeneration.editorOpen = true;
+				setDraft(draftOf(provider));
+				setOpenRow(index);
+			}
+
+			/** Close the editor without writing anything. */
+			function closeEditor() {
+				operationGeneration.draftId += 1;
+				operationGeneration.epoch += 1;
+				resetEditorState();
+				setError(null);
+			}
+
+			/**
+			 * Begin one asynchronous write. The epoch bump invalidates every earlier
+			 * in-flight write, so only this operation may update the UI.
+			 * @returns {{epoch: number, draftId: number}} token to test and end.
+			 */
+			function beginOperation() {
+				operationGeneration.active += 1;
+				operationGeneration.epoch += 1;
+				setBusy(true);
+				return { epoch: operationGeneration.epoch, draftId: operationGeneration.draftId };
+			}
+
+			/**
+			 * End one write and drop the busy flag when none is left.
+			 * @param {{epoch: number, draftId: number}} token - the operation token.
+			 */
+			function endOperation(token) {
+				operationGeneration.active = Math.max(0, operationGeneration.active - 1);
+				if (operationGeneration.active === 0) setBusy(false);
+			}
+
+			/**
+			 * Whether a write still belongs to the current generation and panel.
+			 * @param {{epoch: number, draftId: number}} token - the operation token.
+			 * @returns {boolean} true while the UI may be updated.
+			 */
+			function isCurrentOperation(token) {
+				return token.epoch === operationGeneration.epoch && token.draftId === operationGeneration.draftId;
+			}
+
+			/** Reset the editor's local state without touching the generation. */
+			function resetEditorState() {
+				operationGeneration.editorOpen = false;
+				setOpenRow(null);
+				setDraft(null);
+				setSecret('');
+				setAccountId('');
+				setCredentialSaveFailures([]);
+				setAddChooserOpen(false);
+			}
+
+			/**
+			 * A structural write (row delete or duplicate repair) changed every
+			 * stored index, so a surviving editor would save its draft over a
+			 * different row. Close it, discard the staged credentials, bump the
+			 * generation so pending writes from that panel die, and say so.
+			 * @returns {boolean} whether an editor was open.
+			 */
+			function discardEditorForStructure() {
+				// Use the synchronously maintained mirror, not the render closure:
+				// an editor can be opened while a structural write is in flight.
+				const wasOpen = operationGeneration.editorOpen === true;
+				if (wasOpen === false) return false;
+				operationGeneration.draftId += 1;
+				operationGeneration.epoch += 1;
+				resetEditorState();
+				setNotice(t('editorClosedByStructure'));
+				return true;
+			}
+
+			/**
+			 * Wrap a sensitive input setter: typing invalidates an in-flight write
+			 * so an old completion cannot clear or overwrite the new value.
+			 * @param {(value: string) => void} setter - setSecret or setAccountId.
+			 * @returns {(event: object) => void} the change handler.
+			 */
+			function sensitiveInputHandler(setter) {
+				return (event) => {
+					operationGeneration.epoch += 1;
+					setter(event.target.value);
+				};
+			}
+
+			/** Show or hide the preset / custom chooser under the add button. */
+			function toggleAddChooser() {
+				setError(null);
+				setNotice(null);
+				setAddChooserOpen((open) => !open);
+			}
+
+			/**
+			 * Open the flat create form on one draft. The form renders inside the card,
+			 * so the chooser that produced it closes first.
+			 * @param {object} next - the new provider draft.
+			 */
+			function startDraft(next) {
+				operationGeneration.draftId += 1;
+				operationGeneration.epoch += 1;
+				setError(null);
+				setNotice(null);
+				resetEditorState();
+				operationGeneration.editorOpen = true;
+				setDraft(next);
+			}
+
+			/**
+			 * Start a draft prefilled from one preset: endpoint, display name, model
+			 * catalog, and a provider id that does not collide with an existing row.
+			 * @param {object} preset - entry of `PROVIDER_PRESETS`.
+			 */
+			function addPresetProvider(preset) {
+				startDraft({
+					id: providerIdFromName(preset.baseId, providers.map((entry) => entry.id)),
+					kind: preset.kind,
+					displayName: preset.displayName,
+					baseUrl: preset.baseUrl,
+					endpoint: preset.endpoint,
+					retryPolicy: 'default',
+					credentialRef: undefined,
+					extraCredentialRef: undefined,
+					models: preset.models.map((entry) => ({ label: entry.label, id: entry.id })),
+					preset: preset.key,
+					isNew: true
+				});
+			}
+
+			/** Start a blank custom System One draft; the flat form edits it in place. */
+			function addCustomProvider() {
+				startDraft({
+					id: '',
+					kind: 'system-one',
+					displayName: '',
+					baseUrl: '',
+					endpoint: '/v1/systemone',
+					retryPolicy: 'default',
+					credentialRef: undefined,
+					extraCredentialRef: undefined,
+					models: [],
+					preset: undefined,
+					isNew: true
+				});
+			}
+
+			/**
+			 * Validate the open draft before it reaches the Host.
+			 * @param {object} spec - the draft.
+			 * @returns {string|undefined} the first problem.
+			 */
+			function validateDraft(spec) {
+				// The id rule governs the create form; an already-stored provider keeps its
+				// id (older slugs may start with a digit) so opening its panel cannot block it.
+				if (spec.isNew && !isProviderId(spec.id)) return t('invalidId');
+				if (spec.isNew && providers.some((entry) => entry.id === spec.id)) return t('duplicateId');
+				if (spec.displayName.trim() === '') return t('invalidName');
+				if (!/^https?:\/\//.test(spec.baseUrl)) return t('invalidBaseUrl');
+				if (!spec.endpoint.startsWith('/')) return t('invalidEndpoint');
+				if (spec.models.some((entry) => entry.id.trim() === '')) return t('invalidModelId');
+				return undefined;
+			}
+
+			/**
+			 * Persist the open draft and any staged credential.
+			 * @returns {Promise<void>} settles after the write attempt.
+			 */
+			async function saveDraft() {
+				const problem = validateDraft(draft);
+				if (problem !== undefined) {
+					setError(problem);
+					return;
+				}
+				// Reference names are generated, never typed. The native built-in row reuses
+				// the credential-center name; every other row keeps a conforming stored name
+				// of its own, or derives one from the id typed in this form — never a shared
+				// credential-center name, so a second provider of the same kind cannot
+				// overwrite the first one's key.
+				const derivedRefs = credentialRefsOf(draft);
+				const credentialRef = derivedRefs.credentialRef !== undefined ? derivedRefs.credentialRef : apiKeyRef(draft.id);
+				const extraRef = EXTRA_CREDENTIAL_KINDS.has(draft.kind)
+					? (derivedRefs.extraCredentialRef !== undefined ? derivedRefs.extraCredentialRef : accountIdRef(draft.id))
+					: undefined;
+				const stored = {
+					id: draft.id,
+					kind: draft.kind,
+					displayName: draft.displayName.trim(),
+					baseUrl: draft.baseUrl.trim(),
+					endpoint: draft.endpoint.trim(),
+					credentialRef,
+					retryPolicy: draft.retryPolicy,
+					models: draft.models
+						.filter((entry) => entry.id.trim() !== '')
+						.map((entry) => ({
+							label: entry.label.trim() === '' ? entry.id.trim() : entry.label.trim(),
+							id: entry.id.trim()
+						}))
+				};
+				if (extraRef !== undefined) stored.extraCredentialRef = extraRef;
+
+				// Row identity is the stored index: an existing row is replaced at
+				// the index the user opened, never by a matching id, so editing or
+				// saving one of two duplicate-id rows cannot rewrite the other
+				// (R4 #5). A new row is appended.
+				const nextProviders = draft.isNew === true
+					? providers.concat([stored])
+					: putProviderAt(providers, openRow, stored);
+				// The Host's write gate refuses a repeated id; catch it here first so
+				// the repair view stays the place to resolve it.
+				if (duplicateProviderIds(nextProviders).length > 0) {
+					setError(t('duplicateId'));
+					return;
+				}
+				const nextDefaultModels = { ...defaultModels };
+				const selected = nextDefaultModels[stored.id];
+				const keptModel = stored.models.some((entry) => entry.id === selected)
+					? selected
+					: (stored.models.length === 0 ? '' : stored.models[0].id);
+				if (keptModel === '') delete nextDefaultModels[stored.id];
+				else nextDefaultModels[stored.id] = keptModel;
+
+				const defaultProvider = value !== undefined && typeof value.defaultProvider === 'string' && value.defaultProvider !== ''
+					? value.defaultProvider
+					: stored.id;
+
+				// One operation generation per save. Cancelling, switching rows, or
+				// typing a credential while the write is in flight bumps the epoch;
+				// the completion below then drops every UI update instead of
+				// reopening the old row, closing a newer panel, or clearing the new
+				// input (R7 #4).
+				const token = beginOperation();
+				setError(null);
+				setNotice(null);
+				setCredentialSaveFailures([]);
+				try {
+					const ok = await configForm.mutate([
+						{ op: 'set', path: ['providers'], value: nextProviders },
+						{ op: 'set', path: ['defaultModels'], value: nextDefaultModels },
+						{ op: 'set', path: ['defaultProvider'], value: defaultProvider }
+					]);
+					if (!isCurrentOperation(token)) return;
+					if (!ok) {
+						setError(t('saveRefused'));
+						return;
+					}
+					// A failed credential write must not discard what the user typed.
+					// The configuration is already persisted, so the panel stays open
+					// with only the staged values and their reference names (never the
+					// values in a config payload or a log) for an explicit retry. The
+					// failure also records the row identity so a retry can prove the
+					// row still resolves to the same reference (R7 #3).
+					const failures = [];
+					if (secret !== '' && isCurrentOperation(token)) {
+						try {
+							const response = await remote.credentials.set(stored.credentialRef, secret);
+							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.credentialRef, field: 'secret', rowId: stored.id, rowKind: stored.kind });
+						} catch (credentialError) {
+							failures.push({ ref: stored.credentialRef, field: 'secret', rowId: stored.id, rowKind: stored.kind });
+						}
+					}
+					if (!isCurrentOperation(token)) return;
+					if (EXTRA_CREDENTIAL_KINDS.has(stored.kind) && accountId !== '') {
+						try {
+							const response = await remote.credentials.set(stored.extraCredentialRef, accountId);
+							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.extraCredentialRef, field: 'accountId', rowId: stored.id, rowKind: stored.kind });
+						} catch (credentialError) {
+							failures.push({ ref: stored.extraCredentialRef, field: 'accountId', rowId: stored.id, rowKind: stored.kind });
+						}
+					}
+					if (!isCurrentOperation(token)) return;
+					if (failures.length > 0) {
+						setCredentialSaveFailures(failures);
+						// The row now exists in the saved configuration: present it as the
+						// stored row (not the create form) so a later save cannot append a
+						// second row with the same id.
+						setDraft(draftOf(stored));
+						setOpenRow(draft.isNew === true ? nextProviders.length - 1 : openRow);
+						setCredentialTick((tick) => tick + 1);
+						return;
+					}
+					setError(null);
+					setNotice(t('globalSaved'));
+					setSecret('');
+					setAccountId('');
+					setOpenRow(null);
+					setDraft(null);
+					setAddChooserOpen(false);
+					setCredentialTick((tick) => tick + 1);
+				} catch (writeError) {
+					if (isCurrentOperation(token)) setError(t('saveRefused'));
+				} finally {
+					endOperation(token);
+				}
+			}
+
+			/**
+			 * Resolve a failed write's row against the latest configuration.
+			 * A missing row, a changed row identity, or a changed effective
+			 * reference means the queued name is stale: the staged value must not
+			 * be written under it (R7 #3).
+			 * @param {object} item - one entry of `credentialSaveFailures`.
+			 * @returns {{ref: string}|undefined} the current reference to write.
+			 */
+			function resolveRetryTarget(item) {
+				if (openRow === null || openRow < 0 || openRow >= providers.length) return undefined;
+				const row = providers[openRow];
+				if (row === null || typeof row !== 'object') return undefined;
+				if (row.id !== item.rowId || row.kind !== item.rowKind) return undefined;
+				const refs = credentialRefsOf(row);
+				const current = item.field === 'accountId' ? refs.extraCredentialRef : refs.credentialRef;
+				return current !== undefined && current === item.ref ? { ref: current } : undefined;
+			}
+
+			/**
+			 * Retry only the credential writes that failed after the configuration
+			 * was saved, using the values still staged in memory. The editor closes
+			 * and the staged values are discarded only when every write succeeds.
+			 * Before each write the row is re-resolved from the latest snapshot; a
+			 * changed reference stops the replay and asks for re-entry (R7 #3).
+			 * @returns {Promise<void>} settles after the retry attempt.
+			 */
+			async function retryCredentialSave() {
+				if (credentialSaveFailures.length === 0) return;
+				const token = beginOperation();
+				setError(null);
+				setNotice(null);
+				try {
+					const remaining = [];
+					let referenceChanged = false;
+					for (const item of credentialSaveFailures) {
+						if (!isCurrentOperation(token)) return;
+						const target = resolveRetryTarget(item);
+						if (target === undefined) {
+							// The stored row moved, disappeared, or now resolves to another
+							// reference. Never replay the queued name; keep the failure
+							// visible and ask for re-entry instead.
+							referenceChanged = true;
+							remaining.push({ ...item, stale: true });
+							continue;
+						}
+						const staged = item.field === 'accountId' ? accountId : secret;
+						if (staged === '') {
+							remaining.push(item);
+							continue;
+						}
+						try {
+							const response = await remote.credentials.set(target.ref, staged);
+							if (response === null || response === undefined || response.ok !== true) remaining.push(item);
+						} catch (retryError) {
+							remaining.push(item);
+						}
+					}
+					if (!isCurrentOperation(token)) return;
+					setCredentialSaveFailures(remaining);
+					setCredentialTick((tick) => tick + 1);
+					if (referenceChanged) {
+						setError(t('credentialRefChanged'));
+						return;
+					}
+					if (remaining.length === 0) {
+						setSecret('');
+						setAccountId('');
+						setOpenRow(null);
+						setDraft(null);
+						setAddChooserOpen(false);
+						setNotice(t('globalSaved'));
+					}
+				} finally {
+					endOperation(token);
+				}
+			}
+
+			/**
+			 * Clear credential references one by one, collecting the names that did
+			 * not clear. Values never reach this page; only references are reported.
+			 * @param {string[]} refs - references owned by the removed row.
+			 * @returns {Promise<string[]>} references whose `unset` failed.
+			 */
+			async function clearCredentialRefs(refs) {
+				const failed = [];
+				for (const ref of refs) {
+					try {
+						const response = await remote.credentials.unset(ref);
+						if (response === null || response === undefined || response.ok !== true) failed.push(ref);
+					} catch (clearError) {
+						failed.push(ref);
+					}
+				}
+				return failed;
+			}
+
+			/**
+			 * Fold one batch of clear attempts into the merged residual queue.
+			 * Names that were already pending stay pending, failed names are
+			 * appended, and only successfully cleared names leave. The retained
+			 * view is recomputed from the current rows every time (R7 #2).
+			 * @param {string[]} attemptedRefs - names this batch tried to clear.
+			 * @param {string[]} failedRefs - names whose `unset` failed.
+			 * @param {object[]} currentProviders - rows that survive this operation.
+			 */
+			function mergeResidualOutcome(attemptedRefs, failedRefs, currentProviders) {
+				const pending = new Set(residualRefs);
+				const failed = new Set(failedRefs);
+				for (const ref of attemptedRefs) if (failed.has(ref) === false) pending.delete(ref);
+				for (const ref of failedRefs) pending.add(ref);
+				const inUse = credentialRefsInUse(currentProviders);
+				const retained = Array.from(pending).filter((ref) => isSharedRef(ref) || inUse.has(ref));
+				setResidualRefs(Array.from(pending));
+				setRetainedRefs(retained);
+			}
+
+			/**
+			 * Delete one provider row, its model selection, and its own saved
+			 * credentials.
+			 *
+			 * The row is identified by its stored index, never by its id: a
+			 * hand-edited profile can repeat an id, and filtering by id used to
+			 * remove every row that shared it (R4 #5). Credential cleanup keeps
+			 * the R3 ownership rule (own references only, shared references
+			 * skipped) and additionally skips a reference another surviving row
+			 * still reads, so deleting one duplicate cannot break the row that
+			 * stays.
+			 *
+			 * The configuration write and the credential clears are two operations,
+			 * so a failed `unset` must not be silent: the residual reference names
+			 * stay on screen with a retry action, and the copy says the two steps
+			 * are not atomic.
+			 * @param {object} provider - the provider row to delete.
+			 * @param {number} index - its stored index (the row identity).
+			 * @returns {Promise<void>} settles after the write attempt.
+			 */
+			async function deleteProvider(provider, index) {
+				if (!window.confirm(t('deleteConfirm'))) return;
+				const token = beginOperation();
+				setError(null);
+				setNotice(null);
+				try {
+					const remaining = removeProviderAt(providers, index);
+					// defaultModels is keyed by provider id, so it is only dropped when
+					// no surviving row still owns that id.
+					const idStillUsed = remaining.some((entry) => entry !== null && typeof entry === 'object' && entry.id === provider.id);
+					const nextDefaultModels = { ...defaultModels };
+					if (!idStillUsed) delete nextDefaultModels[provider.id];
+					const nextDefault = value !== undefined && value.defaultProvider === provider.id && !idStillUsed
+						? (remaining.length === 0 || remaining[0] === null || typeof remaining[0] !== 'object'
+							? ''
+							: (typeof remaining[0].id === 'string' ? remaining[0].id : ''))
+						: value.defaultProvider;
+					const ok = await configForm.mutate([
+						{ op: 'set', path: ['providers'], value: remaining },
+						{ op: 'set', path: ['defaultModels'], value: nextDefaultModels },
+						{ op: 'set', path: ['defaultProvider'], value: nextDefault }
+					]);
+					if (!ok) {
+						// Nothing was written, so a cleanup queue from an earlier delete
+						// is still valid: leave it untouched.
+						setError(t('saveRefused'));
+						return;
+					}
+					// The deletion shifts every stored index after the removed row. A
+					// surviving editor would save its draft over a different row, so
+					// close it, discard the staged credentials, and say so (R7 #1).
+					const editorClosed = discardEditorForStructure();
+					const rowRefs = credentialRefsOf(provider);
+					// A reused reference belongs to the credential center, so removing this row
+					// must not revoke a value other integrations still read. A reference another
+					// surviving row still derives is equally off limits (duplicate ids).
+					const stillUsed = new Set();
+					for (const entry of remaining) {
+						if (entry === null || typeof entry !== 'object') continue;
+						const refs = credentialRefsOf(entry);
+						if (refs.credentialRef !== undefined) stillUsed.add(refs.credentialRef);
+						if (refs.extraCredentialRef !== undefined) stillUsed.add(refs.extraCredentialRef);
+					}
+					const refs = [rowRefs.credentialRef, rowRefs.extraCredentialRef]
+						.filter((ref) => isCredentialRef(ref) && !isSharedRef(ref) && !stillUsed.has(ref));
+					const failed = await clearCredentialRefs(refs);
+					mergeResidualOutcome(refs, failed, remaining);
+					setCredentialTick((tick) => tick + 1);
+					if (failed.length === 0 && editorClosed === false) setNotice(t('credentialCleared'));
+				} catch (deleteError) {
+					setError(t('saveRefused'));
+				} finally {
+					endOperation(token);
+				}
+			}
+
+			/**
+			 * Retry the residual clears left by a failed provider deletion. The
+			 * configuration row is already gone, but the list may have gained a new
+			 * row since then that reads the same reference (for example re-adding
+			 * the id). Recompute every effective reference from the current
+			 * providers first: shared references and references a surviving row now
+			 * reads are retained and shown as such, and only the truly ownerless
+			 * ones are unset.
+			 * @returns {Promise<void>} settles after the retry attempt.
+			 */
+			async function retryCredentialCleanup() {
+				if (residualRefs.length === 0) return;
+				const token = beginOperation();
+				setError(null);
+				setNotice(null);
+				try {
+					// Split the whole merged queue against the current rows: shared
+					// references and references a surviving row now reads stay
+					// retained and are never unset.
+					const inUse = credentialRefsInUse(providers);
+					const toClear = residualRefs.filter((ref) => !isSharedRef(ref) && !inUse.has(ref));
+					const failed = await clearCredentialRefs(toClear);
+					mergeResidualOutcome(toClear, failed, providers);
+					setCredentialTick((tick) => tick + 1);
+					if (failed.length === 0) setNotice(t('credentialCleanupDone'));
+				} finally {
+					endOperation(token);
+				}
+			}
+
+			/**
+			 * Commit the duplicate repair in one write. Each duplicate group keeps
+			 * exactly the row the user marked; every other row of that group is
+			 * removed in the same `providers` value, so the Host's duplicate-id
+			 * write gate sees a converged list no matter how many groups exist.
+			 * Credentials owned only by the removed rows are cleared afterwards,
+			 * with the same shared / surviving-reference filters as a single delete.
+			 * @returns {Promise<void>} settles after the write attempt.
+			 */
+			async function applyDuplicateRepair() {
+				const remove = new Set();
+				for (const id of duplicateIds) {
+					const indexes = [];
+					providers.forEach((provider, index) => {
+						if (provider !== null && typeof provider === 'object' && provider.id === id) indexes.push(index);
+					});
+					const chosen = repairChoices[id];
+					if (!Number.isInteger(chosen) || !indexes.includes(chosen)) {
+						setError(t('duplicateUnresolved'));
+						return;
+					}
+					for (const index of indexes) if (index !== chosen) remove.add(index);
+				}
+				const nextProviders = providers.filter((_, index) => !remove.has(index));
+				// Defense in depth: never send a candidate the Host gate would refuse.
+				if (duplicateProviderIds(nextProviders).length > 0) {
+					setError(t('duplicateUnresolved'));
+					return;
+				}
+				const token = beginOperation();
+				setError(null);
+				setNotice(null);
+				try {
+					const ok = await configForm.mutate([{ op: 'set', path: ['providers'], value: nextProviders }]);
+					if (!ok) {
+						// Nothing was written, so an existing cleanup queue stays
+						// exactly as it was.
+						setError(t('saveRefused'));
+						return;
+					}
+					// Every stored index after the first removed row shifts; close a
+					// surviving editor so its draft cannot land on another row
+					// (R7 #1).
+					const editorClosed = discardEditorForStructure();
+					// defaultModels is keyed by provider id and every duplicate id keeps
+					// one row, so no key (and no defaultProvider id) becomes stale.
+					const inUse = credentialRefsInUse(nextProviders);
+					const refs = [];
+					for (const index of remove) {
+						const removedRefs = credentialRefsOf(providers[index]);
+						for (const ref of [removedRefs.credentialRef, removedRefs.extraCredentialRef]) {
+							if (isCredentialRef(ref) && !isSharedRef(ref) && !inUse.has(ref) && !refs.includes(ref)) refs.push(ref);
+						}
+					}
+					const failed = await clearCredentialRefs(refs);
+					mergeResidualOutcome(refs, failed, nextProviders);
+					setRepairChoices({});
+					setCredentialTick((tick) => tick + 1);
+					if (failed.length === 0 && editorClosed === false) setNotice(t('duplicateRepaired'));
+				} catch (repairError) {
+					setError(t('saveRefused'));
+				} finally {
+					endOperation(token);
+				}
+			}
+
+			/**
+			 * Clear one stored credential reference for the open draft.
+			 * @param {string} ref - credential reference.
+			 * @returns {Promise<void>} settles after the write attempt.
+			 */
+			async function clearCredential(ref) {
+				// A reference outside the Host grammar has no stored record and no clear path.
+				if (!isCredentialRef(ref)) return;
+				const token = beginOperation();
+				setError(null);
+				setNotice(null);
+				try {
+					const response = await remote.credentials.unset(ref);
+					if (!isCurrentOperation(token)) return;
+					if (!response.ok) setError(t('secretFailed'));
+					else setNotice(t('credentialCleared'));
+					setCredentialTick((tick) => tick + 1);
+				} catch (clearError) {
+					if (isCurrentOperation(token)) setError(t('secretFailed'));
+				} finally {
+					endOperation(token);
+				}
+			}
+
+			/**
+			 * Commit one global field through the same ordered form queue.
+			 * @param {string} field - configuration field name.
+			 * @param {unknown} fieldValue - the value to store.
+			 * @returns {Promise<void>} settles after the write attempt.
+			 */
+			async function commitGlobal(field, fieldValue) {
+				setError(null);
+				setNotice(null);
+				try {
+					const ok = await configForm.mutate([{ op: 'set', path: [field], value: fieldValue }]);
+					if (!ok) setError(t('saveRefused'));
+					else setNotice(t('globalSaved'));
+				} catch (globalError) {
+					setError(t('saveRefused'));
+				}
+			}
+
+			/** @param {object} spec - the draft. @param {number} index - model row. @param {string} key - field. @param {string} text - new value. */
+			function updateModel(spec, index, key, text) {
+				const models = spec.models.slice();
+				models[index] = { ...models[index], [key]: text };
+				setDraft({ ...spec, models });
+			}
+
+			if (snapshot === undefined || snapshot.status === 'loading') {
+				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-empty' }, t('loadFailed')));
+			}
+			if (snapshot.status === 'unavailable') {
+				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-hint' }, t('unavailable')));
+			}
+
+			const globalRow = h('div', { className: 'dp-card' },
+				h('div', { className: 'dp-section-label', style: { padding: '10px 14px 0' } }, t('globalTitle')),
+				h('div', { className: 'dp-global' },
+					h('div', { className: 'dp-field' },
+						h('label', { htmlFor: 'dp-default-provider' }, t('defaultProvider')),
+						h('select', {
+							id: 'dp-default-provider',
+							className: 'dp-select',
+							value: value !== undefined && typeof value.defaultProvider === 'string' ? value.defaultProvider : '',
+							disabled: !writable,
+							onChange: (event) => { void commitGlobal('defaultProvider', event.target.value); }
+						},
+							value !== undefined && typeof value.defaultProvider === 'string' && value.defaultProvider !== ''
+								? null
+								: h('option', { value: '' }, t('noDefaultProvider')),
+							providers.map((provider) => h('option', { key: provider.id, value: provider.id }, provider.displayName))
+						)
+					),
+					h('div', { className: 'dp-field' },
+						h('label', { htmlFor: 'dp-timeout' }, t('timeoutMs')),
+						h('input', {
+							id: 'dp-timeout',
+							className: 'dp-input',
+							type: 'number',
+							min: 1,
+							step: 1000,
+							defaultValue: timeoutMs,
+							disabled: !writable,
+							onBlur: (event) => {
+								const next = Number(event.target.value);
+								if (!Number.isFinite(next) || next < 1 || next === timeoutMs) return;
+								void commitGlobal('timeoutMs', Math.round(next));
+							}
+						})
+					)
+				)
+			);
+
+			/** Duplicate ids currently stored; drives the repair view below. */
+			const duplicateIds = duplicateProviderIds(providers);
+			/** Whether the flat create form (not an existing row editor) is open. */
+			const adding = draft !== null && draft.isNew === true;
+
+			const rows = providers.map((provider, index) => {
+				const info = credentials[credentialRefsOf(provider).credentialRef];
+				const state = credentialState(info);
+				// Row identity is the stored index: two rows may share an id, so
+				// comparing ids would open/close both editors at once (R4 #5).
+				const isOpen = draft !== null && adding === false && openRow === index;
+				const label = state.state === 'unset' ? t('credUnset') : state.state === 'env' ? t('credEnv') : t('credStored');
+				return h('div', { key: 'provider-' + index },
+					h('div', { className: 'dp-row' },
+						h('div', { className: 'dp-row-main' },
+							h('span', { className: 'dp-name' }, provider.displayName),
+							h('span', { className: 'dp-badge' + (isBuiltinRow(provider) ? '' : ' dp-badge-custom') },
+								isBuiltinRow(provider) ? t('builtin') : t('custom')),
+							h('span', { className: 'dp-state' },
+								h('span', {
+									className: 'dp-dot' + (state.state === 'stored' ? ' dp-dot-on' : state.state === 'env' ? ' dp-dot-env' : ''),
+									'aria-hidden': 'true'
+								}),
+								label
+							)
+						),
+						h('div', { className: 'dp-actions' },
+							h('button', {
+								type: 'button',
+								className: 'dp-btn',
+								'aria-expanded': isOpen,
+								onClick: () => { if (isOpen) closeEditor(); else openEditor(provider, index); }
+							}, t('edit')),
+							h('button', {
+								type: 'button',
+								className: 'dp-btn dp-btn-danger',
+								disabled: busy || !writable,
+								onClick: () => { void deleteProvider(provider, index); }
+							}, t('remove'))
+						)
+					),
+					isOpen ? editorPanel() : null
+				);
+			});
+
+			/**
+			 * Build the repair view for a stored list that repeats a provider id.
+			 * The runtime keeps the first row of an id and ignores the rest; this
+			 * block lists each duplicate row with a content summary so the user
+			 * can delete exactly the extra rows (R4 #5).
+			 * @returns {object} React element tree.
+			 */
+			function duplicateRepairView() {
+				const children = [
+					h('div', { key: 'title', className: 'dp-dup-title' }, t('duplicateRowsTitle')),
+					h('div', { key: 'hint', className: 'dp-hint' }, t('duplicateRowsHint'))
+				];
+				for (const id of duplicateIds) {
+					const groupChildren = [h('div', { key: 'id', className: 'dp-dup-id' }, id)];
+					const chosen = repairChoices[id];
+					providers.forEach((provider, index) => {
+						if (provider === null || typeof provider !== 'object' || provider.id !== id) return;
+						const chosenHere = Number.isInteger(chosen) && chosen === index;
+						const marker = !Number.isInteger(chosen)
+							? t('dedupeUndecided')
+							: chosenHere ? t('dedupeKeep') : t('dedupeDelete');
+						groupChildren.push(h('label', { key: 'row-' + index, className: 'dp-dup-row' + (chosenHere ? ' dp-dup-row-kept' : '') },
+							h('input', {
+								id: 'dp-dup-keep-' + index,
+								type: 'radio',
+								name: 'dp-dup-keep-' + id,
+								className: 'dp-dup-radio',
+								checked: chosenHere,
+								disabled: busy || !writable,
+								onChange: () => setRepairChoices({ ...repairChoices, [id]: index })
+							}),
+							h('span', { className: 'dp-dup-summary' }, providerSummary(provider)),
+							h('span', { className: 'dp-dup-mark' }, marker)
+						));
+					});
+					children.push(h('div', { key: 'group-' + id, className: 'dp-dup-group' }, groupChildren));
+				}
+				children.push(h('div', { key: 'actions', className: 'dp-dup-actions' },
+					h('button', {
+						id: 'dp-dup-apply',
+						type: 'button',
+						className: 'dp-btn dp-btn-primary',
+						disabled: busy || !writable,
+						onClick: () => { void applyDuplicateRepair(); }
+					}, t('dedupeApply')),
+					h('button', {
+						id: 'dp-dup-undo',
+						type: 'button',
+						className: 'dp-btn',
+						disabled: busy || !writable || Object.keys(repairChoices).length === 0,
+						onClick: () => { setRepairChoices({}); setError(null); }
+					}, t('dedupeUndo'))
+				));
+				return h('div', { id: 'dp-duplicate-providers', className: 'dp-dup' }, children);
+			}
+
+			const duplicateNotice = duplicateIds.length === 0 ? null : duplicateRepairView();
+
+			/**
+			 * Split the residual list against the *current* provider rows. A
+			 * reference that a surviving row now reads (or that belongs to the
+			 * credential center) is shown as retained, never as a pending delete,
+			 * so a retry cannot revoke a value a new row just started using.
+			 */
+			const refsInUseNow = credentialRefsInUse(providers);
+			const activeResidualRefs = residualRefs.filter((ref) => !isSharedRef(ref) && !refsInUseNow.has(ref));
+			const retainedResidualRefs = Array.from(new Set([
+				...retainedRefs,
+				...residualRefs.filter((ref) => isSharedRef(ref) || refsInUseNow.has(ref))
+			]));
+
+			/**
+			 * Build the one-line status row a credential field always carries below its
+			 * input: the three-state copy, the reference name, the Host-reported source,
+			 * and — only while a value is stored — the clear action.
+			 * @param {string|undefined} ref - credential reference.
+			 * @param {object|undefined} info - one `credentials.describe` entry.
+			 * @param {string} storedLabel - copy used when a value is stored.
+			 * @returns {object} React element tree.
+			 */
+			function credentialStatusLine(ref, info, storedLabel) {
+				const state = credentialState(info);
+				return h('div', { className: 'dp-status' },
+					h('span', null,
+						state.state === 'unset' ? t('credUnset')
+							: state.state === 'env' ? t('credEnv')
+								: storedLabel),
+					ref === undefined ? null : h('code', { style: { fontSize: '11px' } }, ref),
+					state.source === undefined ? null : h('span', null, t('credSource') + ' ' + state.source),
+					state.state !== 'stored' || ref === undefined
+						? null
+						: h('button', {
+							type: 'button',
+							className: 'dp-btn',
+							disabled: busy || !writable,
+							onClick: () => { void clearCredential(ref); }
+						}, t('clearCredential'))
+				);
+			}
+
+			/**
+			 * Build one credential field: label → input → status line. Every credential
+			 * this page edits uses that shape, so a clear action always sits under the
+			 * input it clears — one field, one clear action.
+			 * @param {object} field - id, label, type, placeholder, value, onChange, ref, info, storedLabel.
+			 * @returns {object} React element tree.
+			 */
+			function credentialField(field) {
+				return h('div', { className: 'dp-field' },
+					h('label', { htmlFor: field.id }, field.label),
+					h('input', {
+						id: field.id,
+						className: 'dp-input',
+						type: field.type === undefined ? 'text' : field.type,
+						autoComplete: 'off',
+						spellCheck: false,
+						placeholder: field.placeholder,
+						value: field.value,
+						disabled: !writable,
+						onChange: field.onChange
+					}),
+					credentialStatusLine(field.ref, field.info, field.storedLabel)
+				);
+			}
+
+			/**
+			 * Build the editable model rows shared by the create form and the edit panel.
+			 * @param {object} spec - the draft being edited.
+			 * @param {string} emptyText - hint shown when the catalog has no row.
+			 * @returns {object[]|object} the rows, or the empty hint.
+			 */
+			function modelRowList(spec, emptyText) {
+				return spec.models.length === 0
+					? h('div', { className: 'dp-hint' }, emptyText)
+					: spec.models.map((model, index) => h('div', { className: 'dp-model-row', key: index },
+						h('input', {
+							className: 'dp-input',
+							type: 'text',
+							'aria-label': t('modelName') + ' ' + (index + 1),
+							placeholder: t('modelName'),
+							value: model.label,
+							disabled: !writable,
+							onChange: (event) => updateModel(spec, index, 'label', event.target.value)
+						}),
+						h('input', {
+							className: 'dp-input',
+							type: 'text',
+							'aria-label': t('modelId') + ' ' + (index + 1),
+							placeholder: t('modelId'),
+							value: model.id,
+							disabled: !writable,
+							onChange: (event) => updateModel(spec, index, 'id', event.target.value)
+						}),
+						h('button', {
+							type: 'button',
+							className: 'dp-btn dp-btn-danger',
+							disabled: !writable,
+							title: t('removeModel'),
+							onClick: () => setDraft({ ...spec, models: spec.models.filter((_, position) => position !== index) })
+						}, '🗑')
+					));
+			}
+
+			/**
+			 * Build the block shown while a saved configuration still has staged
+			 * credential writes to retry. Only reference names are rendered; the
+			 * staged values stay in the password inputs and in component state.
+			 * @returns {object|null} React element tree, or null when nothing failed.
+			 */
+			function credentialSaveFailureBlock() {
+				if (credentialSaveFailures.length === 0) return null;
+				return h('div', { id: 'dp-credential-save-failed', className: 'dp-error' },
+					h('div', null, t('credentialSaveFailed')),
+					h('div', { className: 'dp-residual-refs' }, credentialSaveFailures.map((item) => h('code', { key: item.field + ':' + item.ref }, item.ref))),
+					h('button', {
+						id: 'dp-retry-credential-save',
+						type: 'button',
+						className: 'dp-btn',
+						disabled: busy || !writable,
+						onClick: () => { void retryCredentialSave(); }
+					}, t('retryCredentialSave'))
+				);
+			}
+
+			/**
+			 * Build the flat create form. Unlike the edit panel it hides nothing: every
+			 * field of the new provider is visible at once, in the order Provider ID →
+			 * display name → API address → API protocol → API key (→ Account ID for a kind
+			 * that needs one) → model catalog, matching the Host's own custom-API form. A
+			 * preset only prefills the draft this form edits. Saving hands the provider to
+			 * the folded row list, which keeps the compact row + panel for later edits.
+			 * @returns {object} React element tree.
+			 */
+			function newProviderForm() {
+				const draftRefs = credentialRefsOf(draft);
+				return h('div', { className: 'dp-panel dp-create' },
+					h('div', { className: 'dp-create-title' },
+						t('newProviderTitle'),
+						draft.preset === undefined ? null : ' · ' + draft.preset
+					),
+					h('div', { className: 'dp-grid' },
+						h('div', { className: 'dp-field' },
+							h('label', { htmlFor: 'dp-new-id' }, t('providerId')),
+							h('input', {
+								id: 'dp-new-id',
+								className: 'dp-input',
+								type: 'text',
+								autoComplete: 'off',
+								spellCheck: false,
+								placeholder: t('providerIdPlaceholder'),
+								value: draft.id,
+								disabled: !writable,
+								onChange: (event) => setDraft({ ...draft, id: event.target.value })
+							}),
+							h('span', { className: 'dp-help' }, t('providerIdHelp'))
+						),
+						h('div', { className: 'dp-field' },
+							h('label', { htmlFor: 'dp-new-name' }, t('displayName')),
+							h('input', {
+								id: 'dp-new-name',
+								className: 'dp-input',
+								type: 'text',
+								value: draft.displayName,
+								disabled: !writable,
+								onChange: (event) => setDraft({ ...draft, displayName: event.target.value })
+							})
+						),
+						h('div', { className: 'dp-field' },
+							h('label', { htmlFor: 'dp-new-base-url' }, t('baseUrl')),
+							h('input', {
+								id: 'dp-new-base-url',
+								className: 'dp-input',
+								type: 'text',
+								placeholder: t('baseUrlPlaceholder'),
+								value: draft.baseUrl,
+								disabled: !writable,
+								onChange: (event) => setDraft({ ...draft, baseUrl: event.target.value })
+							})
+						),
+						h('div', { className: 'dp-field' },
+							h('label', { htmlFor: 'dp-new-protocol' }, t('protocol')),
+							h('input', { id: 'dp-new-protocol', className: 'dp-input', type: 'text', value: protocolLabel(draft.kind), readOnly: true })
+						),
+						credentialField({
+							id: 'dp-new-secret',
+							label: t('apiKey'),
+							type: 'password',
+							placeholder: t('apiKeyPlaceholder'),
+							value: secret,
+							onChange: sensitiveInputHandler(setSecret),
+							ref: draftRefs.credentialRef,
+							info: credentials[draftRefs.credentialRef],
+							storedLabel: t('apiKeySaved')
+						}),
+						EXTRA_CREDENTIAL_KINDS.has(draft.kind) ? credentialField({
+							id: 'dp-new-account',
+							label: t('accountId'),
+							type: 'password',
+							placeholder: t('accountIdPlaceholder'),
+							value: accountId,
+							onChange: sensitiveInputHandler(setAccountId),
+							ref: draftRefs.extraCredentialRef,
+							info: credentials[draftRefs.extraCredentialRef],
+							storedLabel: t('credStored')
+						}) : null
+					),
+					h('div', { className: 'dp-models' },
+						h('div', { className: 'dp-section-label', style: { padding: 0 } }, t('models')),
+						modelRowList(draft, t('modelsHintEmpty')),
+						h('div', { className: 'dp-footer' },
+							h('button', {
+								type: 'button',
+								className: 'dp-btn',
+								disabled: !writable,
+								onClick: () => setDraft({ ...draft, models: draft.models.concat([{ label: '', id: '' }]) })
+							}, t('addModel'))
+						)
+					),
+					credentialSaveFailureBlock(),
+					error !== null ? h('div', { className: 'dp-error' }, error) : null,
+					h('div', { className: 'dp-footer' },
+						h('button', {
+							type: 'button',
+							className: 'dp-btn dp-btn-primary',
+							disabled: busy || !writable,
+							onClick: () => { void saveDraft(); }
+						}, busy ? t('saving') : t('save')),
+						h('button', { type: 'button', className: 'dp-btn', onClick: closeEditor }, t('cancel'))
+					)
+				);
+			}
+
+			/**
+			 * Build the open draft's panel.
+			 * @returns {object} React element tree.
+			 */
+			function editorPanel() {
+				const draftRefs = credentialRefsOf(draft);
+				// One field per credential: the input first, then that field's own status
+				// row. The clear action always sits under the input it clears, so the API
+				// key and the Account ID each have exactly one clear button.
+				const credentialFields = h('div', { className: 'dp-grid' },
+					credentialField({
+						id: 'dp-secret',
+						label: t('apiKey'),
+						type: 'password',
+						placeholder: t('apiKeyPlaceholder'),
+						value: secret,
+						onChange: sensitiveInputHandler(setSecret),
+						ref: draftRefs.credentialRef,
+						info: credentials[draftRefs.credentialRef],
+						storedLabel: t('apiKeySaved')
+					}),
+					draftRefs.extraCredentialRef === undefined ? null : credentialField({
+						id: 'dp-account',
+						label: t('accountId'),
+						type: 'password',
+						placeholder: t('accountIdPlaceholder'),
+						value: accountId,
+						onChange: sensitiveInputHandler(setAccountId),
+						ref: draftRefs.extraCredentialRef,
+						info: credentials[draftRefs.extraCredentialRef],
+						storedLabel: t('credStored')
+					})
+				);
+
+				const customGroup = h('details', { className: 'dp-group' },
+					h('summary', null, t('customSettings')),
+					h('div', { className: 'dp-group-body' },
+						h('div', { className: 'dp-grid' },
+							h('div', { className: 'dp-field' },
+								h('label', { htmlFor: 'dp-name' }, t('displayName')),
+								h('input', {
+									id: 'dp-name',
+									className: 'dp-input',
+									type: 'text',
+									value: draft.displayName,
+									disabled: !writable,
+									onChange: (event) => setDraft({ ...draft, displayName: event.target.value })
+								})
+							),
+							h('div', { className: 'dp-field' },
+								h('label', { htmlFor: 'dp-protocol' }, t('protocol')),
+								h('input', { id: 'dp-protocol', className: 'dp-input', type: 'text', value: 'System One', readOnly: true })
+							),
+							h('div', { className: 'dp-field' },
+								h('label', { htmlFor: 'dp-base-url' }, t('baseUrl')),
+								h('input', {
+									id: 'dp-base-url',
+									className: 'dp-input',
+									type: 'text',
+									value: draft.baseUrl,
+									disabled: !writable,
+									onChange: (event) => setDraft({ ...draft, baseUrl: event.target.value })
+								})
+							),
+							h('div', { className: 'dp-field' },
+								h('label', { htmlFor: 'dp-endpoint' }, t('endpoint')),
+								h('input', {
+									id: 'dp-endpoint',
+									className: 'dp-input',
+									type: 'text',
+									value: draft.endpoint,
+									disabled: !writable,
+									onChange: (event) => setDraft({ ...draft, endpoint: event.target.value })
+								})
+							),
+							h('div', { className: 'dp-field' },
+								h('label', { htmlFor: 'dp-retry' }, t('retryPolicy')),
+								h('select', {
+									id: 'dp-retry',
+									className: 'dp-select',
+									value: draft.retryPolicy,
+									disabled: !writable,
+									onChange: (event) => setDraft({ ...draft, retryPolicy: event.target.value })
+								}, RETRY_POLICIES.map((policy) => h('option', { key: policy, value: policy }, t(policy === 'none' ? 'retryNone' : policy === 'aggressive' ? 'retryAggressive' : 'retryDefault'))))
+							)
+						)
+					)
+				);
+
+				const modelRows = modelRowList(draft, t('noModels'));
+
+				return h('div', { className: 'dp-panel' },
+					credentialFields,
+					customGroup,
+					h('div', { className: 'dp-models' },
+						h('div', { className: 'dp-section-label', style: { padding: 0 } }, t('models')),
+						modelRows,
+						h('div', { className: 'dp-footer' },
+							h('button', {
+								type: 'button',
+								className: 'dp-btn',
+								disabled: !writable,
+								onClick: () => setDraft({ ...draft, models: draft.models.concat([{ label: '', id: '' }]) })
+							}, t('addModel'))
+						)
+					),
+					credentialSaveFailureBlock(),
+					error !== null ? h('div', { className: 'dp-error' }, error) : null,
+					h('div', { className: 'dp-footer' },
+						h('button', {
+							type: 'button',
+							className: 'dp-btn dp-btn-primary',
+							disabled: busy || !writable,
+							onClick: () => { void saveDraft(); }
+						}, busy ? t('saving') : t('save')),
+						h('button', { type: 'button', className: 'dp-btn', onClick: closeEditor }, t('cancel'))
+					)
+				);
+			}
+
+			/**
+			 * Build the chooser that opens below 「＋ 添加模型提供商」: the presets that
+			 * prefill the flat form, and the blank custom one. It renders under the
+			 * button and never covers the provider list.
+			 * @returns {object} React element tree.
+			 */
+			function addChooser() {
+				return h('div', { className: 'dp-chooser' },
+					h('div', { className: 'dp-section-label', style: { padding: 0 } }, t('presetProviders')),
+					h('div', { className: 'dp-preset-row' },
+						PROVIDER_PRESETS.map((preset) => h('button', {
+							key: preset.key,
+							type: 'button',
+							className: 'dp-btn dp-preset',
+							disabled: !writable,
+							title: preset.baseUrl + preset.endpoint,
+							onClick: () => addPresetProvider(preset)
+						}, preset.displayName))
+					),
+					h('div', { className: 'dp-preset-row' },
+						h('button', {
+							type: 'button',
+							className: 'dp-btn dp-preset',
+							disabled: !writable,
+							onClick: addCustomProvider
+						}, t('customApi'))
+					),
+					h('div', { className: 'dp-hint' }, t('presetHint'))
+				);
+			}
+
+			return h('div', { className: 'dp-page' },
+				h('div', { className: 'dp-head' },
+					h('div', { className: 'dp-title' }, t('title')),
+					h('div', { className: 'dp-hint' }, t('description'))
+				),
+				globalRow,
+				h('div', { className: 'dp-section' },
+					h('div', { className: 'dp-section-label' }, t('providersTitle')),
+					duplicateNotice,
+					h('div', { className: 'dp-card' },
+						rows.length === 0 && adding === false ? h('div', { className: 'dp-empty' }, t('noProviders')) : rows,
+						adding ? newProviderForm() : null
+					)
+				),
+				credentialError !== null ? h('div', { className: 'dp-error' }, credentialError) : null,
+				activeResidualRefs.length === 0 && retainedResidualRefs.length === 0 ? null : h('div', {
+					id: 'dp-residual-credentials',
+					className: activeResidualRefs.length > 0 ? 'dp-error' : 'dp-ok'
+				},
+					activeResidualRefs.length === 0 ? null : h('div', null, t('credentialCleanupFailed')),
+					activeResidualRefs.length === 0 ? null : h('div', { className: 'dp-residual-refs' }, activeResidualRefs.map((ref) => h('span', { key: 'active-' + ref },
+						h('code', null, ref),
+						' ',
+						h('span', { className: 'dp-dup-mark' }, t('credentialToClearBadge'))
+					))),
+					retainedResidualRefs.length === 0 ? null : h('div', null,
+						h('div', null, t('credentialCleanupRetained')),
+						h('div', { id: 'dp-retained-credentials', className: 'dp-residual-refs' }, retainedResidualRefs.map((ref) => h('span', { key: 'retained-' + ref },
+							h('code', null, ref),
+							' ',
+							h('span', { className: 'dp-dup-mark' }, t('credentialRetainedBadge'))
+						))),
+						h('button', {
+							id: 'dp-retained-dismiss',
+							type: 'button',
+							className: 'dp-btn',
+							disabled: busy || !writable,
+							onClick: () => {
+								setRetainedRefs([]);
+								setResidualRefs(residualRefs.filter((ref) => !retainedResidualRefs.includes(ref)));
+							}
+						}, t('credentialCleanupDismiss'))
+					),
+					activeResidualRefs.length === 0 ? null : h('button', {
+						id: 'dp-retry-cleanup',
+						type: 'button',
+						className: 'dp-btn',
+						disabled: busy || !writable,
+						onClick: () => { void retryCredentialCleanup(); }
+					}, t('retryCredentialCleanup'))
+				),
+				notice !== null && adding === false && openRow === null ? h('div', { className: 'dp-ok' }, notice) : null,
+				error !== null && adding === false && openRow === null ? h('div', { className: 'dp-error' }, error) : null,
+				h('div', { className: 'dp-add' },
+					h('div', { className: 'dp-footer' },
+						h('button', {
+							type: 'button',
+							className: 'dp-btn',
+							'aria-expanded': addChooserOpen,
+							disabled: !writable || busy,
+							onClick: toggleAddChooser
+						}, t('addProvider'))
+					),
+					addChooserOpen ? addChooser() : null
+				)
+			);
+		}
+
+		/* ================================================================== *
+		 * M4: right-sidebar tab + decision panel
+		 * ================================================================== */
+
+		/** Registry id, also the key of both tab slots (body and title). */
+		const PANEL_TAB_ID = '@local/decision-playground';
+		/** Tab type discriminator; `sidebarRight.openTab(kind)` names this. */
+		const PANEL_TAB_KIND = 'decision-playground';
+		/**
+		 * Shared channel the Host registers the bridge on. The Host publishes one
+		 * exact Fetch route at `/api/decision-playground/run`; `connection.rpc.call`
+		 * posts `<channel>/<endpoint>`, so the pair below resolves to that path.
+		 */
+		const RUN_CHANNEL = '/api';
+		/** The one endpoint the Host bridge accepts (decides the exact route path). */
+		const RUN_ENDPOINT = 'decision-playground/run';
+		/** Question id grammar shared with the Host (`QUESTION_ID_PATTERN`). */
+		const QUESTION_ID_PATTERN = /^[A-Za-z0-9_.-]{1,100}$/;
+		/** The three question types the panel can edit. */
+		const QUESTION_TYPES = ['noul', 'choice', 'score'];
+		/** Error code -> locale key. The panel renders copy, never provider text. */
+		const ERROR_COPY = {
+			'bad-request': 'errBadRequest',
+			'bad-config': 'errBadConfig',
+			'credential-missing': 'errCredentialMissing',
+			'invalid-credential': 'errInvalidCredential',
+			'rate-limited': 'errRateLimited',
+			'timeout': 'errTimeout',
+			'cancelled': 'errCancelled',
+			'network': 'errNetwork',
+			'bad-response': 'errBadResponse',			'provider-error': 'errProviderError',
+			'bridge-unavailable': 'errBridge',
+			'bridge-transport': 'errBridge',
+			'bridge-failure': 'errUnknown',
+			'internal': 'errUnknown',
+			'gateway/bad-request': 'errBadRequest',
+			'not-found': 'errUnknown'
+		};
+		/** `createWebConnectionRpc.call` prefixes a rejected response with this text. */
+		const BRIDGE_TRANSPORT_PATTERN = /^transport failure\b/i;
+		/** HTTP status inside `transport failure for <channel>/<endpoint>: HTTP <status>`. */
+		const BRIDGE_HTTP_STATUS_PATTERN = /HTTP\s+(\d{3})\b/;
+		/** Bound the diagnostic retained for one failed bridge call. */
+		const BRIDGE_DIAGNOSTIC_LIMIT = 300;
+
+		/**
+		 * Turn a thrown `connection.rpc.call` rejection into a failure the result
+		 * pane can render without losing the transport reason. The transport layer
+		 * throws `transport failure for <channel>/<endpoint>: HTTP <status>` for a
+		 * non-2xx response and arbitrary errors for envelope/protocol problems;
+		 * both used to collapse into `bridge-unavailable`, which hid a 404 route
+		 * mismatch. The panel still shows localized copy, while `message` and
+		 * `details` keep the technical reason (and `details.status` the HTTP code)
+		 * for diagnosis. Credential-looking fragments are redacted and nothing
+		 * from the Host's provider error text is rendered.
+		 * @param {unknown} error - the rejection from `bridge.run`.
+		 * @returns {object} `{ code, message, details }` in the bridge failure shape.
+		 */
+		function bridgeCallFailure(error) {
+			const record = error !== null && typeof error === 'object' ? error : undefined;
+			const name = record !== undefined && typeof record.name === 'string' ? record.name : 'Error';
+			const raw = record !== undefined && typeof record.message === 'string'
+				? record.message
+				: String(error === null || error === undefined ? 'bridge failed' : error);
+			const message = raw
+				.replace(/((?:token|api[_-]?key|secret|authorization)\s*[=:]\s*)\S+/gi, '$1<redacted>')
+				.slice(0, BRIDGE_DIAGNOSTIC_LIMIT);
+			const status = Number((BRIDGE_HTTP_STATUS_PATTERN.exec(raw) ?? [])[1]);
+			const details = { name, reason: message };
+			if (Number.isFinite(status)) details.status = status;
+			return {
+				code: BRIDGE_TRANSPORT_PATTERN.test(raw) ? 'bridge-transport' : 'bridge-failure',
+				message,
+				details
+			};
+		}
+
+		/**
+		 * Build one empty question card. Type-specific rows are kept even for
+		 * Noul, so switching type back and forth does not lose typed values.
+		 * @param {string} id - suggested question id.
+		 * @param {string} [type] - initial type.
+		 * @returns {object} one card.
+		 */
+		function blankQuestion(id, type = 'noul') {
+			return {
+				id,
+				type,
+				instructions: '',
+				criteria: [{ key: '', description: '' }],
+				levels: ['']
+			};
+		}
+
+		/**
+		 * Pick an unused `qN` id for a new card.
+		 * @param {object[]} cards - current cards.
+		 * @returns {string} an unused id.
+		 */
+		function nextQuestionId(cards) {
+			const used = new Set(cards.map((card) => card.id));
+			for (let index = 1; ; index += 1) {
+				const candidate = 'q' + index;
+				if (!used.has(candidate)) return candidate;
+			}
+		}
+
+		/**
+		 * Switch one card's type, seeding the type-specific rows on first use.
+		 * @param {object} card - the card.
+		 * @param {string} type - new type.
+		 * @returns {object} a new card.
+		 */
+		function withQuestionType(card, type) {
+			return {
+				...card,
+				type,
+				criteria: card.criteria.length === 0 ? [{ key: '', description: '' }] : card.criteria,
+				levels: card.levels.length === 0 ? [''] : card.levels
+			};
+		}
+
+		/**
+		 * Copy cards before they become a run snapshot, so edits after the
+		 * request do not rewrite the result view.
+		 * @param {object[]} cards - current cards.
+		 * @returns {object[]} detached cards.
+		 */
+		function snapshotCards(cards) {
+			return cards.map((card) => ({
+				...card,
+				criteria: card.criteria.map((row) => ({ ...row })),
+				levels: card.levels.slice()
+			}));
+		}
+
+		/**
+		 * Read a provider's model catalog as usable entries.
+		 * @param {object|undefined} provider - one provider row.
+		 * @returns {object[]} entries with a non-empty id.
+		 */
+		function modelEntriesOf(provider) {
+			if (provider === undefined || provider === null || !Array.isArray(provider.models)) return [];
+			return provider.models.filter((entry) => entry !== null && entry !== undefined
+				&& typeof entry.id === 'string' && entry.id !== '');
+		}
+
+		/**
+		 * Choose the model a provider should select when the caller has no live
+		 * selection: its remembered model, else the first catalog entry.
+		 * @param {object|undefined} provider - provider row.
+		 * @param {object} defaultModels - saved provider id -> model id.
+		 * @param {string} current - current selection.
+		 * @returns {string} a model id, or the empty string.
+		 */
+		function modelIdFor(provider, defaultModels, current) {
+			const entries = modelEntriesOf(provider);
+			if (entries.some((entry) => entry.id === current)) return current;
+			const remembered = provider === undefined ? undefined : defaultModels[provider.id];
+			if (entries.some((entry) => entry.id === remembered)) return remembered;
+			return entries.length === 0 ? '' : entries[0].id;
+		}
+
+		/**
+		 * Convert the panel's cards into the object map the shared operation
+		 * takes. Validation happens here so one bad question never becomes a
+		 * provider request.
+		 * @param {object[]} cards - question cards.
+		 * @returns {{ok: true, value: object}|{ok: false, error: string}} the map or a locale key.
+		 */
+		function questionsToRecord(cards) {
+			// Own-key storage: a null-prototype map keeps a legal question id such
+			// as `__proto__` or `constructor` as a serialized key instead of
+			// silently touching the prototype (R1 #9).
+			const record = Object.create(null);
+			const seen = new Set();
+			for (const card of cards) {
+				const id = String(card.id === undefined || card.id === null ? '' : card.id).trim();
+				if (!QUESTION_ID_PATTERN.test(id) || seen.has(id)) {
+					return { ok: false, error: 'invalidQuestionId' };
+				}
+				seen.add(id);
+				const instructions = String(card.instructions === undefined || card.instructions === null ? '' : card.instructions).trim();
+				if (instructions === '') return { ok: false, error: 'missingInstructions' };
+				const question = { type: card.type, instructions };
+				if (card.type === 'choice') {
+					// Same own-key rule for option keys such as `__proto__` (R1 #9).
+					const criteria = Object.create(null);
+					const keys = new Set();
+					for (const row of card.criteria) {
+						const key = String(row.key === undefined || row.key === null ? '' : row.key).trim();
+						const description = String(row.description === undefined || row.description === null ? '' : row.description).trim();
+						if (key === '') {
+							if (description === '') continue;
+							return { ok: false, error: 'missingOptions' };
+						}
+						if (keys.has(key)) return { ok: false, error: 'duplicateOption' };
+						keys.add(key);
+						criteria[key] = description;
+					}
+					if (keys.size === 0) return { ok: false, error: 'missingOptions' };
+					question.criteria = criteria;
+				}
+				if (card.type === 'score') {
+					const levels = card.levels
+						.map((level) => String(level === undefined || level === null ? '' : level).trim())
+						.filter((level) => level !== '');
+					if (levels.length === 0) return { ok: false, error: 'missingLevels' };
+					if (levels.length < 2) return { ok: false, error: 'tooFewLevels' };
+					question.levels = levels;
+				}
+				record[id] = question;
+			}
+			return { ok: true, value: record };
+		}
+
+		/**
+		 * Build the shared-operation payload for one panel run.
+		 * @param {string} state - state text.
+		 * @param {object[]} cards - question cards.
+		 * @param {string} providerId - selected provider id.
+		 * @param {string} modelId - selected model id.
+		 * @returns {{ok: true, value: object}|{ok: false, error: string}} payload or a locale key.
+		 */
+		function buildRunPayload(state, cards, providerId, modelId) {
+			const questions = questionsToRecord(cards);
+			if (!questions.ok) return questions;
+			const request = { state: typeof state === 'string' ? state : '', questions: questions.value };
+			if (providerId !== '') request.provider = providerId;
+			if (modelId !== '') request.model = modelId;
+			return { ok: true, value: request };
+		}
+
+		/**
+		 * Map one answer onto the values a renderer needs, without trusting the
+		 * answer beyond finite numbers and string labels.
+		 * @param {object} card - the question card used for the run.
+		 * @param {object|undefined} answer - normalized answer for this id.
+		 * @returns {object} a view model.
+		 */
+		function resultForQuestion(card, answer) {
+			if (answer === undefined || answer === null || typeof answer !== 'object') {
+				return { kind: card.type, missing: true };
+			}
+			const confidence = typeof answer.confidence === 'number' && Number.isFinite(answer.confidence)
+				? answer.confidence
+				: undefined;
+			if (card.type === 'choice') {
+				// Keyed by the option name, which may legally be `__proto__` (R1 #9).
+				const criteria = Object.create(null);
+				for (const row of card.criteria) {
+					const key = String(row.key === undefined ? '' : row.key).trim();
+					if (key !== '') criteria[key] = row.description === undefined ? '' : row.description;
+				}
+				const probabilities = answer.probabilities !== null && typeof answer.probabilities === 'object' ? answer.probabilities : {};
+				const keys = [];
+				for (const key of Object.keys(criteria)) keys.push(key);
+				for (const key of Object.keys(probabilities)) if (!keys.includes(key)) keys.push(key);
+				const selected = typeof answer.choice === 'string' ? answer.choice : undefined;
+				if (selected !== undefined && !keys.includes(selected)) keys.push(selected);
+				const options = keys.map((key) => ({
+					key,
+					label: criteria[key] === undefined ? '' : criteria[key],
+					probability: typeof probabilities[key] === 'number' && Number.isFinite(probabilities[key]) ? probabilities[key] : undefined,
+					selected: key === selected
+				}));
+				options.sort((left, right) => (right.probability === undefined ? -1 : right.probability)
+					- (left.probability === undefined ? -1 : left.probability));
+				return { kind: 'choice', selected, options, confidence };
+			}
+			if (card.type === 'score') {
+				const probabilities = answer.probabilities !== null && typeof answer.probabilities === 'object' ? answer.probabilities : {};
+				const legend = answer.legend !== null && typeof answer.legend === 'object' ? answer.legend : {};
+				const keys = [];
+				for (const key of Object.keys(probabilities)) keys.push(key);
+				for (const key of Object.keys(legend)) if (!keys.includes(key)) keys.push(key);
+				keys.sort((left, right) => {
+					const leftNumber = Number(left);
+					const rightNumber = Number(right);
+					if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) return leftNumber - rightNumber;
+					return String(left).localeCompare(String(right));
+				});
+				return {
+					kind: 'score',
+					score: typeof answer.score === 'number' && Number.isFinite(answer.score) ? answer.score : undefined,
+					levels: keys.map((key) => ({
+						key,
+						label: typeof legend[key] === 'string' ? legend[key] : (card.levels[Number(key)] === undefined ? String(key) : card.levels[Number(key)]),
+						probability: typeof probabilities[key] === 'number' && Number.isFinite(probabilities[key]) ? probabilities[key] : undefined
+					})),
+					confidence
+				};
+			}
+			return {
+				kind: 'noul',
+				probability: typeof answer.noul === 'number' && Number.isFinite(answer.noul) ? answer.noul : undefined,
+				confidence
+			};
+		}
+
+		/**
+		 * Human copy for one failure code.
+		 * @param {object} error - `{ code, message, details }` from the bridge.
+		 * @param {Function} t - locale binder.
+		 * @returns {string} localized text.
+		 */
+		function decisionErrorText(error, t) {
+			const key = error !== null && typeof error === 'object' ? ERROR_COPY[error.code] : undefined;
+			return t(key === undefined ? 'errUnknown' : key);
+		}
+
+		/** @param {unknown} usage - provider usage object. @returns {object[]} flat display entries. */
+		function usageEntries(usage) {
+			if (usage === null || typeof usage !== 'object') return [];
+			const entries = [];
+			for (const [key, value] of Object.entries(usage)) {
+				if (typeof value === 'number' || typeof value === 'string') entries.push({ key, value });
+				else if (value !== null && typeof value === 'object') {
+					for (const [innerKey, innerValue] of Object.entries(value)) {
+						if (typeof innerValue === 'number' || typeof innerValue === 'string') entries.push({ key: innerKey, value: innerValue });
+					}
+				}
+			}
+			return entries.slice(0, 12);
+		}
+
+		/** @param {number|undefined} value - probability. @returns {string} three-decimal copy. */
+		function probabilityText(value) {
+			return value === undefined ? '—' : value.toFixed(3);
+		}
+
+		/**
+		 * One probability bar.
+		 * @param {string} key - React key.
+		 * @param {string} label - left label.
+		 * @param {string} valueText - right value copy.
+		 * @param {number|undefined} probability - bar width input, 0..1.
+		 * @param {object|null} badge - optional selected badge.
+		 * @returns {object} React element.
+		 */
+		function probabilityBar(key, label, valueText, probability, badge) {
+			const width = probability === undefined ? 0 : Math.max(0, Math.min(100, probability * 100));
+			return h('div', { className: 'dp-bar', key },
+				h('div', { className: 'dp-bar-fill', style: { width: width + '%' } }),
+				h('div', { className: 'dp-bar-label' },
+					h('span', null, label, badge === null || badge === undefined ? null : badge),
+					h('span', { className: 'dp-bar-value' }, valueText)
+				)
+			);
+		}
+
+		/**
+		 * Body of one answer: per-type rendering plus confidence.
+		 * @param {object} props - card, answer, t.
+		 * @returns {object} React element.
+		 */
+		function AnswerBlock({ card, answer, t }) {
+			const model = resultForQuestion(card, answer);
+			const body = [];
+			if (model.missing === true) {
+				body.push(h('div', { className: 'dp-answer-instructions', key: 'missing' }, t('noAnswer')));
+			}
+			if (model.kind === 'noul') {
+				body.push(probabilityBar('noul', t('probability'), probabilityText(model.probability), model.probability, null));
+			}
+			if (model.kind === 'choice') {
+				for (const option of model.options) {
+					body.push(probabilityBar('choice-' + option.key,
+						option.label === '' ? option.key : option.key + ' · ' + option.label,
+						probabilityText(option.probability),
+						option.probability,
+						option.selected ? h('span', { className: 'dp-chip dp-chip-strong' }, t('selected')) : null));
+				}
+				if (model.options.length === 0) body.push(h('div', { className: 'dp-answer-instructions', key: 'no-options' }, t('noAnswer')));
+			}
+			if (model.kind === 'score') {
+				body.push(h('div', { className: 'dp-answer-value', key: 'score' },
+					h('span', { className: 'dp-answer-instructions' }, t('scoreLabel') + ' '),
+					model.score === undefined ? '—' : model.score.toFixed(3)));
+				for (const level of model.levels) {
+					body.push(probabilityBar('level-' + level.key, level.label, probabilityText(level.probability), level.probability, null));
+				}
+			}
+			if (model.confidence !== undefined) {
+				body.push(h('div', { className: 'dp-run-meta', key: 'confidence' },
+					h('span', { className: 'dp-chip' }, t('confidence') + ' ' + model.confidence.toFixed(3))));
+			}
+			return h('section', { className: 'dp-answer' },
+				h('div', { className: 'dp-answer-head' },
+					h('span', { className: 'dp-answer-id' }, card.id),
+					h('span', { className: 'dp-chip' }, card.type)),
+				h('div', { className: 'dp-answer-instructions' }, card.instructions),
+				body
+			);
+		}
+
+		/**
+		 * Result pane: error copy, run facts, one block per requested question,
+		 * then usage.
+		 * @param {object} props - run snapshot and locale binder.
+		 * @returns {object} React element.
+		 */
+		function ResultPane({ run, t }) {
+			if (run === null) return h('div', { className: 'dp-results-empty' }, t('resultsEmpty'));
+			if (run.error !== undefined) {
+				const status = run.error.details !== null && typeof run.error.details === 'object' && typeof run.error.details.status === 'number'
+					? run.error.details.status
+					: undefined;
+				return h('div', { className: 'dp-results-error', role: 'alert' },
+					h('div', { className: 'dp-error' }, decisionErrorText(run.error, t)),
+					h('div', { className: 'dp-run-meta' },
+						h('span', { className: 'dp-chip' }, String(run.error.code === undefined ? 'error' : run.error.code)),
+						status === undefined ? null : h('span', { className: 'dp-chip' }, t('status') + ' ' + status)
+					)
+				);
+			}
+			const value = run.value !== null && typeof run.value === 'object' ? run.value : {};
+			const answers = Array.isArray(value.answers) ? value.answers : [];
+			const byId = new Map(answers.filter((answer) => answer !== null && typeof answer === 'object').map((answer) => [answer.id, answer]));
+			const meta = [];
+			if (typeof value.provider === 'string') meta.push(h('span', { className: 'dp-chip dp-chip-strong', key: 'provider' }, value.provider));
+			if (typeof value.model === 'string') meta.push(h('span', { className: 'dp-chip', key: 'model' }, value.model));
+			if (typeof value.latencyMs === 'number' && Number.isFinite(value.latencyMs)) meta.push(h('span', { className: 'dp-chip', key: 'latency' }, t('latency') + ' ' + value.latencyMs + ' ms'));
+			if (typeof value.attempts === 'number' && Number.isFinite(value.attempts)) meta.push(h('span', { className: 'dp-chip', key: 'attempts' }, t('attempts') + ' ' + value.attempts));
+			if (typeof value.status === 'number' && Number.isFinite(value.status)) meta.push(h('span', { className: 'dp-chip', key: 'status' }, t('status') + ' ' + value.status));
+			const usage = usageEntries(value.usage).map((entry) => h('span', { className: 'dp-chip', key: 'usage-' + entry.key }, entry.key + ' ' + String(entry.value)));
+			const blocks = Array.isArray(run.questions)
+				? run.questions.map((card, index) => h(AnswerBlock, { key: index, card, answer: byId.get(card.id), t }))
+				: [];
+			return h('div', null,
+				meta.length === 0 ? null : h('div', { className: 'dp-run-meta' }, meta),
+				blocks,
+				usage.length === 0 ? null : h('div', null,
+					h('div', { className: 'dp-section-label', style: { padding: '10px 0 4px' } }, t('usage')),
+					h('div', { className: 'dp-run-meta' }, usage))
+			);
+		}
+
+		/**
+		 * Tab chip title.
+		 * @param {object} props - locale binder.
+		 * @returns {object} React element.
+		 */
+		function DecisionPanelTitle({ t }) {
+			return h('span', { className: 'dp-tab-title' }, t('tabTitle'));
+		}
+
+		/**
+		 * The right-sidebar panel: provider/model toolbar, state, question cards,
+		 * and the result pane. It reads configuration through the same form the
+		 * settings page uses and sends runs through the Host RPC bridge.
+		 * @param {object} props - configForm, bridge, sessionId, t.
+		 * @returns {object} React element.
+		 */
+		function DecisionPanel(props) {
+			const { configForm, bridge, t } = props;
+			const snapshot = useSnapshot(configForm);
+			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
+			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
+			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
+			const writable = snapshot !== undefined && snapshot.writable === true;
+
+			const [providerId, setProviderId] = useState('');
+			const [modelId, setModelId] = useState('');
+			const [cards, setCards] = useState(() => [blankQuestion('q1')]);
+			const [stateText, setStateText] = useState('');
+			const [running, setRunning] = useState(false);
+			const [errorKey, setErrorKey] = useState(null);
+			const [lastRun, setLastRun] = useState(null);
+			/** Controller of the run in flight; the submit button aborts it while running. */
+			const runAbort = useRef(null);
+
+			useEffect(() => () => {
+				const active = runAbort.current;
+				if (active !== null) active.abort();
+			}, []);
+
+			const activeProvider = providers.find((provider) => provider.id === providerId)
+				?? providers.find((provider) => value !== undefined && provider.id === value.defaultProvider)
+				?? providers[0];
+			const activeProviderId = activeProvider === undefined ? '' : activeProvider.id;
+			const models = modelEntriesOf(activeProvider);
+			const activeModelId = modelIdFor(activeProvider, defaultModels, modelId);
+			const canRun = running !== true && activeProvider !== undefined && activeModelId !== '';
+
+			/** @param {object} card @param {object} patch @returns {void} */
+			function updateCard(card, patch) {
+				setCards((current) => current.map((entry) => (entry === card ? { ...entry, ...patch } : entry)));
+			}
+
+			/** @param {number} index @returns {void} */
+			function removeCard(index) {
+				setCards((current) => (current.length <= 1 ? current : current.filter((_, position) => position !== index)));
+			}
+
+			/** @param {number} index @param {object} row @param {object} patch @returns {void} */
+			function updateOption(index, row, patch) {
+				setCards((current) => current.map((card, position) => position === index
+					? { ...card, criteria: card.criteria.map((entry) => (entry === row ? { ...entry, ...patch } : entry)) }
+					: card));
+			}
+
+			/** @param {number} index @param {object} row @returns {void} */
+			function removeOption(index, row) {
+				setCards((current) => current.map((card, position) => position === index
+					? { ...card, criteria: card.criteria.filter((entry) => entry !== row) }
+					: card));
+			}
+
+			/** @param {number} index @param {number} rowIndex @param {string} text @returns {void} */
+			function updateLevel(index, rowIndex, text) {
+				setCards((current) => current.map((card, position) => position === index
+					? { ...card, levels: card.levels.map((entry, at) => (at === rowIndex ? text : entry)) }
+					: card));
+			}
+
+			/** @param {number} index @param {number} rowIndex @returns {void} */
+			function removeLevel(index, rowIndex) {
+				setCards((current) => current.map((card, position) => position === index
+					? { ...card, levels: card.levels.filter((_, at) => at !== rowIndex) }
+					: card));
+			}
+
+			/** @param {object} event @returns {void} */
+			function changeProvider(event) {
+				const nextId = event.target.value;
+				const next = providers.find((provider) => provider.id === nextId);
+				setProviderId(nextId);
+				setModelId(modelIdFor(next, defaultModels, ''));
+			}
+
+			/** @returns {void} */
+			function addCard() {
+				setCards((current) => current.concat([blankQuestion(nextQuestionId(current))]));
+			}
+
+			/**
+			 * Validate, call the shared Host operation through the bridge, then
+			 * remember the model choice on success. While running, the submit button
+			 * aborts this controller instead of starting a second request.
+			 * @returns {Promise<void>} settles after the run.
+			 */
+			async function runDecision() {
+				if (running === true) return;
+				const payload = buildRunPayload(stateText, cards, activeProviderId, activeModelId);
+				if (!payload.ok) {
+					setErrorKey(payload.error);
+					setLastRun(null);
+					return;
+				}
+				const requestQuestions = snapshotCards(cards);
+				const controller = new AbortController();
+				runAbort.current = controller;
+				setErrorKey(null);
+				setRunning(true);
+				setLastRun(null);
+				try {
+					const response = await bridge.run(payload.value, controller.signal);
+					if (response !== null && typeof response === 'object' && response.ok === true) {
+						setLastRun({ questions: requestQuestions, value: response.value });
+						if (writable && activeProvider !== undefined && activeModelId !== '') {
+							const nextModels = { ...defaultModels, [activeProvider.id]: activeModelId };
+							try {
+								await configForm.mutate([{ op: 'set', path: ['defaultModels'], value: nextModels }]);
+							} catch (writeError) {
+								/* Remembering the selection is best effort; the run already succeeded. */
+							}
+						}
+					} else {
+						const failure = response !== null && typeof response === 'object' && response.error !== undefined
+							? response.error
+							: { code: 'internal', message: 'empty response', details: {} };
+						setLastRun({ questions: requestQuestions, error: failure });
+					}
+				} catch (runError) {
+					if (controller.signal.aborted === true) {
+						// Cancel surfaces as a transport/AbortError; the useful fact is the
+						// cancellation, so do not downgrade it to a bridge diagnostic.
+						setLastRun({
+							questions: requestQuestions,
+							error: { code: 'cancelled', message: 'Decision request was cancelled', details: {} }
+						});
+					} else {
+						const failure = bridgeCallFailure(runError);
+						// Keep the reason visible outside the rendered copy (devtools), but
+						// never log the payload or any credential-looking text.
+						console.warn('[decision-playground] panel bridge call failed:', failure.code, failure.message);
+						setLastRun({ questions: requestQuestions, error: failure });
+					}
+				} finally {
+					if (runAbort.current === controller) runAbort.current = null;
+					setRunning(false);
+				}
+			}
+
+			/** Abort the run in flight; the submit button becomes this while running. */
+			function cancelDecision() {
+				const active = runAbort.current;
+				if (active !== null) active.abort();
+			}
+
+			/**
+			 * Type-specific option rows for one card.
+			 * @param {number} index - card index.
+			 * @param {object} card - the card.
+			 * @returns {object} React element.
+			 */
+			function optionRows(index, card) {
+				return h('div', { className: 'dp-q-rows' },
+					h('div', { className: 'dp-section-label' }, t('optionsTitle')),
+					card.criteria.map((row, rowIndex) => h('div', { className: 'dp-opt-row', key: rowIndex },
+						h('input', {
+							id: 'dp-q-' + index + '-opt-' + rowIndex + '-key',
+							className: 'dp-input',
+							type: 'text',
+							placeholder: t('optionKey'),
+							'aria-label': t('optionKey') + ' ' + (index + 1) + '.' + (rowIndex + 1),
+							value: row.key,
+							onChange: (event) => updateOption(index, row, { key: event.target.value })
+						}),
+						h('input', {
+							id: 'dp-q-' + index + '-opt-' + rowIndex + '-desc',
+							className: 'dp-input dp-opt-desc',
+							type: 'text',
+							placeholder: t('optionDescription'),
+							'aria-label': t('optionDescription') + ' ' + (index + 1) + '.' + (rowIndex + 1),
+							value: row.description,
+							onChange: (event) => updateOption(index, row, { description: event.target.value })
+						}),
+						h('button', {
+							id: 'dp-q-' + index + '-opt-' + rowIndex + '-remove',
+							type: 'button',
+							className: 'dp-btn dp-btn-danger',
+							title: t('removeOption'),
+							'aria-label': t('removeOption') + ' ' + (rowIndex + 1),
+							onClick: () => removeOption(index, row)
+						}, '×')
+					)),
+					h('div', { className: 'dp-row-actions' },
+						h('button', {
+							id: 'dp-q-' + index + '-add-option',
+							type: 'button',
+							className: 'dp-btn',
+							onClick: () => setCards((current) => current.map((entry, position) => position === index
+								? { ...entry, criteria: entry.criteria.concat([{ key: '', description: '' }]) }
+								: entry))
+						}, t('addOption')))
+				);
+			}
+
+			/**
+			 * Level rows for one score card.
+			 * @param {number} index - card index.
+			 * @param {object} card - the card.
+			 * @returns {object} React element.
+			 */
+			function levelRows(index, card) {
+				return h('div', { className: 'dp-q-rows' },
+					h('div', { className: 'dp-section-label' }, t('levelsTitle')),
+					card.levels.map((level, rowIndex) => h('div', { className: 'dp-opt-row dp-level-row', key: rowIndex },
+						h('input', {
+							id: 'dp-q-' + index + '-level-' + rowIndex,
+							className: 'dp-input',
+							type: 'text',
+							placeholder: t('levelLabel'),
+							'aria-label': t('levelLabel') + ' ' + (index + 1) + '.' + (rowIndex + 1),
+							value: level,
+							onChange: (event) => updateLevel(index, rowIndex, event.target.value)
+						}),
+						h('button', {
+							id: 'dp-q-' + index + '-level-' + rowIndex + '-remove',
+							type: 'button',
+							className: 'dp-btn dp-btn-danger',
+							title: t('removeLevel'),
+							'aria-label': t('removeLevel') + ' ' + (rowIndex + 1),
+							onClick: () => removeLevel(index, rowIndex)
+						}, '×')
+					)),
+					h('div', { className: 'dp-row-actions' },
+						h('button', {
+							id: 'dp-q-' + index + '-add-level',
+							type: 'button',
+							className: 'dp-btn',
+							onClick: () => setCards((current) => current.map((entry, position) => position === index
+								? { ...entry, levels: entry.levels.concat(['']) }
+								: entry))
+						}, t('addLevel')))
+				);
+			}
+
+			/**
+			 * One question card.
+			 * @param {object} card - card data.
+			 * @param {number} index - card index.
+			 * @returns {object} React element.
+			 */
+			function questionCard(card, index) {
+				return h('div', { className: 'dp-card dp-play-card', key: index },
+					h('div', { className: 'dp-q-head' },
+						h('span', { className: 'dp-q-index' }, t('questionLabel') + ' ' + (index + 1)),
+						h('input', {
+							id: 'dp-q-' + index + '-id',
+							className: 'dp-input',
+							type: 'text',
+							placeholder: t('questionIdPlaceholder'),
+							'aria-label': t('questionId') + ' ' + (index + 1),
+							value: card.id,
+							onChange: (event) => updateCard(card, { id: event.target.value })
+						}),
+						h('button', {
+							id: 'dp-q-' + index + '-remove',
+							type: 'button',
+							className: 'dp-btn dp-btn-danger',
+							title: t('removeQuestion'),
+							'aria-label': t('removeQuestion') + ' ' + (index + 1),
+							disabled: cards.length <= 1,
+							onClick: () => removeCard(index)
+						}, '×')
+					),
+					h('div', { className: 'dp-seg', role: 'group', 'aria-label': t('questionLabel') + ' ' + (index + 1) },
+						QUESTION_TYPES.map((type) => h('button', {
+							id: 'dp-q-' + index + '-type-' + type,
+							key: type,
+							type: 'button',
+							className: 'dp-seg-btn',
+							'data-dp-type': type,
+							'aria-pressed': card.type === type,
+							onClick: () => updateCard(card, withQuestionType(card, type))
+						}, type === 'noul' ? t('typeNoul') : type === 'choice' ? t('typeChoice') : t('typeScore')))),
+					h('div', { className: 'dp-field' },
+						h('label', { htmlFor: 'dp-q-' + index + '-instructions' }, t('instructions')),
+						h('textarea', {
+							id: 'dp-q-' + index + '-instructions',
+							className: 'dp-textarea',
+							placeholder: t('instructionsPlaceholder'),
+							value: card.instructions,
+							onChange: (event) => updateCard(card, { instructions: event.target.value })
+						})
+					),
+					card.type === 'choice' ? optionRows(index, card) : null,
+					card.type === 'score' ? levelRows(index, card) : null
+				);
+			}
+
+			const panelHint = snapshot !== undefined && snapshot.status === 'unavailable'
+				? t('configUnavailable')
+				: snapshot !== undefined && snapshot.status === 'loading'
+					? t('loadFailed')
+					: providers.length === 0
+						? t('noProvidersHint')
+						: !writable
+							? t('readonlyHint')
+							: t('runHint');
+
+			return h('div', { className: 'dp-play' },
+				h('div', { className: 'dp-play-head' },
+					h('div', { className: 'dp-play-title' }, t('runTitle')),
+					h('div', { className: 'dp-play-hint' }, panelHint)
+				),
+				h('div', { className: 'dp-card dp-play-toolbar' },
+					h('div', { className: 'dp-field' },
+						h('label', { htmlFor: 'dp-run-provider' }, t('provider')),
+						h('select', {
+							id: 'dp-run-provider',
+							className: 'dp-select',
+							value: activeProviderId,
+							disabled: running === true || providers.length === 0,
+							onChange: changeProvider
+						},
+							providers.length === 0
+								? h('option', { value: '' }, '—')
+								: providers.map((provider) => h('option', { key: provider.id, value: provider.id }, provider.displayName === undefined ? provider.id : provider.displayName))
+						)
+					),
+					h('div', { className: 'dp-field' },
+						h('label', { htmlFor: 'dp-run-model' }, t('model')),
+						h('select', {
+							id: 'dp-run-model',
+							className: 'dp-select',
+							value: activeModelId,
+							disabled: running === true || models.length === 0,
+							onChange: (event) => setModelId(event.target.value)
+						},
+							models.length === 0
+								? h('option', { value: '' }, t('noModels'))
+								: models.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.label === undefined || entry.label === '' ? entry.id : entry.label))
+						)
+					),
+					h('button', {
+						id: 'dp-run-submit',
+						type: 'button',
+						className: 'dp-btn dp-btn-primary',
+						'aria-busy': running,
+						disabled: running === true ? false : !canRun,
+						onClick: () => { if (running === true) cancelDecision(); else void runDecision(); }
+					}, running ? t('cancel') : t('run'))
+				),
+				errorKey === null ? null : h('div', { className: 'dp-error' }, t(errorKey)),
+				h('div', { className: 'dp-play-grid' },
+					h('div', { className: 'dp-play-main' },
+						h('div', { className: 'dp-card dp-play-card' },
+							h('div', { className: 'dp-section-label' }, t('stateLabel')),
+							h('textarea', {
+								id: 'dp-run-state',
+								className: 'dp-textarea',
+								placeholder: t('statePlaceholder'),
+								value: stateText,
+								onChange: (event) => setStateText(event.target.value)
+							})
+						),
+						h('div', { className: 'dp-section' },
+							h('div', { className: 'dp-section-label' }, t('questionsTitle')),
+							cards.map(questionCard),
+							h('div', { className: 'dp-footer' },
+								h('button', {
+									id: 'dp-add-question',
+									type: 'button',
+									className: 'dp-btn',
+									onClick: addCard
+								}, t('addQuestion')))
+						)
+					),
+					h('aside', { className: 'dp-play-aside' },
+						h('div', { className: 'dp-section-label', style: { padding: 0 } }, t('resultsTitle')),
+						h('div', { className: 'dp-card' },
+							h(ResultPane, { run: lastRun, t })
+						)
+					)
+				)
+			);
+		}
+
+		return {
+			inject: ['slots', 'locale', 'configForms', 'remote', 'remote.credentials', 'connection', 'sidebarRightTabs', 'sidebarRight'],
+			apply(ctx) {
+				const t = ctx.locale.bind(NS);
+				ctx.effect(() => ctx.locale.register(NS, DICT), 'decision-playground: settings copy');
+				ctx.effect(() => {
+					const style = document.createElement('style');
+					style.setAttribute('data-decision-playground', 'settings');
+					style.textContent = CSS;
+					document.head.appendChild(style);
+					return () => { style.remove(); };
+				}, 'decision-playground: settings styles');
+				// One configuration form for the whole registration: the Plugins page asks for a
+				// row's configuration by `<package name>#<row id>` (`rowConfigKey` in
+				// @deepseek-ai/dsh-client-ui-plugin-manager). A bundle's own page uses
+				// `plugins.bundle.config`, and `plugins.item` belongs to the official settings
+				// pages, so this bundle declares its page in the row slot: it opens from the
+				// detail page under Components as 「决策台 ›」.
+				const configForm = ctx.configForms.get(ENTRY_ID);
+				const remoteCredentials = { credentials: ctx.remote.credentials };
+				// M4: the panel calls one Host operation through the Connection carrier.
+				// Host registers the exact Fetch route `/api/decision-playground/run`
+				// (`connection.fetch.register`); the browser posts the document-relative
+				// route `api/decision-playground/run` through the official
+				// `connection.rpc.call`. A generated Typert Remote is not available to a
+				// third-party bundle, and a session command would need an Agent context
+				// this global panel does not have. The adapter's failure result is passed
+				// through unchanged, so the panel can map stable codes to locale copy.
+				const connection = ctx.connection;
+				const bridge = {
+					run: (request, signal) => {
+						const rpc = connection === null || connection === undefined ? undefined : connection.rpc;
+						if (rpc === undefined || rpc === null || typeof rpc.call !== 'function') {
+							return Promise.resolve({
+								ok: false,
+								error: { code: 'bridge-unavailable', message: 'Host RPC bridge is unavailable', details: {} }
+							});
+						}
+						return rpc.call(RUN_CHANNEL, RUN_ENDPOINT, request, signal);
+					}
+				};
+				// The panel is a page type, not a resource viewer: it registers the type
+				// (so it appears on the right sidebar's guide/add page) and the two keyed
+				// slots that draw its body and chip. Guarded so a context without the
+				// right sidebar (a mount probe, a non-web composition) still loads the
+				// settings page.
+				if (ctx.sidebarRightTabs !== undefined && ctx.sidebarRight !== undefined) {
+					ctx.effect(() => ctx.sidebarRightTabs.register({
+						id: PANEL_TAB_ID,
+						kind: PANEL_TAB_KIND,
+						title: () => t('tabTitle'),
+						guide: [{
+							id: 'open',
+							order: 40,
+							title: () => t('tabTitle'),
+							description: () => t('tabGuide')
+						}]
+					}), 'decision-playground: right-sidebar tab type');
+					ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+						name: 'sidebar.right.pane.tab',
+						key: PANEL_TAB_ID,
+						locale: NS,
+						inject: (sessionId) => ({ sessionId, configForm, bridge, t })
+					}, DecisionPanel));
+					ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+						name: 'sidebar.right.pane.tab.title',
+						key: PANEL_TAB_ID,
+						locale: NS
+					}, DecisionPanelTitle));
+				}
+				ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+					name: 'plugins.row.config',
+					key: ROW_CONFIG_KEY,
+					locale: NS,
+					inject: () => ({ configForm, remote: remoteCredentials, t })
+				}, SettingsPage));
+			},
+			// R3 test seam: the settings page and the Host runtime must resolve one
+			// provider row to the same references. The client loader has no
+			// synchronous package-relative module, so the rule is implemented twice
+			// and pinned by the byte-identical matrix in `_m4_probe/test-m4-credentials.mjs`.
+			resolveCredentialRefs: credentialRefsOf,
+			credentialHash6
+		};
+	}
+});
