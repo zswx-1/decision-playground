@@ -74,6 +74,9 @@ window.__ModuleLoader__.load({
 				modelsHintEmpty: 'The model selector will show no models; IDs outside this catalog can still be sent.',
 				invalidId: 'Provider ID must start with a lowercase letter and use only lowercase letters, digits, dots, dashes, or underscores.',
 				duplicateId: 'Another provider already uses this ID.',
+				duplicateRowsTitle: 'Duplicate provider IDs',
+				duplicateRowsHint: 'The runtime only uses the first row of each ID. Delete the extra rows here; each button removes exactly that row and its own credentials.',
+				dedupeRemove: 'Remove this row',
 				displayName: 'Display name',
 				baseUrl: 'API address',
 				protocol: 'API protocol',
@@ -169,7 +172,8 @@ window.__ModuleLoader__.load({
 				duplicateOption: 'Option keys must be unique within a question.',
 				missingInstructions: 'Every question needs instructions.',
 				missingOptions: 'A choice question needs at least one option.',
-				missingLevels: 'A score question needs at least one level.'
+				missingLevels: 'A score question needs at least one level.',
+				tooFewLevels: 'A score question needs at least two levels.'
 			},
 			zh: {
 				tab: '决策台',
@@ -211,6 +215,9 @@ window.__ModuleLoader__.load({
 				modelsHintEmpty: '模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。',
 				invalidId: 'Provider ID 需以小写字母开头，且只能包含小写字母、数字、点、短横线和下划线。',
 				duplicateId: '已有其他提供商使用这个 ID。',
+				duplicateRowsTitle: '提供商 ID 重复',
+				duplicateRowsHint: '运行时只使用每个 ID 的首行。请在这里逐行删除多余的行；每个按钮只删对应那一行及其自有凭据。',
+				dedupeRemove: '删除这一行',
 				displayName: '显示名称',
 				baseUrl: 'API 地址',
 				protocol: 'API 协议',
@@ -306,7 +313,8 @@ window.__ModuleLoader__.load({
 				duplicateOption: '同一道题里的选项 key 不能重复。',
 				missingInstructions: '每道题都要写问题说明。',
 				missingOptions: 'choice 题至少要有一个选项。',
-				missingLevels: 'score 题至少要有一个档位。'
+				missingLevels: 'score 题至少要有一个档位。',
+				tooFewLevels: 'score 题至少要有两个档位。'
 			}
 		};
 
@@ -362,6 +370,12 @@ window.__ModuleLoader__.load({
 .dp-error { color: var(--dsw-alias-state-error-primary); font-size: 12px; overflow-wrap: anywhere; }
 .dp-residual-refs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .dp-residual-refs code { font-size: 11px; }
+.dp-dup { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--dsw-alias-state-warning-primary); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
+.dp-dup-title { font-weight: 600; color: var(--dsw-alias-state-warning-primary); }
+.dp-dup-group { display: flex; flex-direction: column; gap: 4px; }
+.dp-dup-id { font-family: var(--dsw-alias-font-mono, monospace); font-size: 12px; overflow-wrap: anywhere; }
+.dp-dup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dp-dup-summary { flex: 1 1 180px; min-width: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .dp-ok { color: var(--dsw-alias-state-success-primary); font-size: 12px; }
 .dp-empty { padding: 14px; color: var(--dsw-alias-label-secondary); }
 .dp-add { display: flex; flex-direction: column; gap: 10px; }
@@ -742,13 +756,70 @@ window.__ModuleLoader__.load({
 			};
 		}
 
-		/** @param {object[]} providers - current providers. @param {object} spec - provider to store. @returns {object[]} new list. */
-		function upsertProvider(providers, spec) {
+		/**
+		 * Collect the provider ids that appear more than once in the stored list,
+		 * in first-appearance order. Mirrors `findDuplicateProviderIds` in
+		 * `index.js`; the settings page reads the raw stored list (the runtime
+		 * dedupes it), so this is how a hand-edited duplicate becomes visible
+		 * and repairable instead of only a Host WARN log (R4 #5).
+		 * @param {object[]} providers - stored provider rows.
+		 * @returns {string[]} duplicated ids.
+		 */
+		function duplicateProviderIds(providers) {
+			const seen = new Set();
+			const duplicates = [];
+			for (const spec of Array.isArray(providers) ? providers : []) {
+				if (spec === null || typeof spec !== 'object' || typeof spec.id !== 'string') continue;
+				if (!seen.has(spec.id)) {
+					seen.add(spec.id);
+					continue;
+				}
+				if (!duplicates.includes(spec.id)) duplicates.push(spec.id);
+			}
+			return duplicates;
+		}
+
+		/**
+		 * One-line content summary of a stored provider row for the repair view.
+		 * @param {object} spec - provider row.
+		 * @returns {string} display name, endpoint, model count and stored reference.
+		 */
+		function providerSummary(spec) {
+			const name = typeof spec.displayName === 'string' && spec.displayName.trim() !== '' ? spec.displayName : spec.id;
+			const endpoint = typeof spec.endpoint === 'string' ? spec.endpoint : '';
+			const modelCount = Array.isArray(spec.models) ? spec.models.length : 0;
+			const refs = credentialRefsOf(spec);
+			const ref = refs.credentialRef === undefined ? '' : ' · ' + refs.credentialRef;
+			return `${name} · ${endpoint} · ${modelCount} model(s)${ref}`;
+		}
+
+		/**
+		 * Replace one provider row by its stored index. Row identity is the
+		 * index, not the id: two stored rows may share an id (R4 #5).
+		 * @param {object[]} providers - current providers.
+		 * @param {number|null} index - stored index of the row being saved.
+		 * @param {object} spec - provider to store.
+		 * @returns {object[]} new list.
+		 */
+		function putProviderAt(providers, index, spec) {
 			const list = Array.isArray(providers) ? providers : [];
-			const index = list.findIndex((entry) => entry.id === spec.id);
-			if (index === -1) return list.concat([spec]);
+			if (index === null || index === undefined || index < 0 || index >= list.length) return list.concat([spec]);
 			const next = list.slice();
 			next[index] = spec;
+			return next;
+		}
+
+		/**
+		 * Remove one provider row by its stored index.
+		 * @param {object[]} providers - current providers.
+		 * @param {number} index - stored index of the row being removed.
+		 * @returns {object[]} new list.
+		 */
+		function removeProviderAt(providers, index) {
+			const list = Array.isArray(providers) ? providers : [];
+			if (index < 0 || index >= list.length) return list.slice();
+			const next = list.slice();
+			next.splice(index, 1);
 			return next;
 		}
 
@@ -790,7 +861,13 @@ window.__ModuleLoader__.load({
 			// Destinations never switch, so this early return is stable per instance.
 			if (view === 'summary') return h('span', null, t('summary'));
 			const snapshot = useSnapshot(configForm);
-			const [openId, setOpenId] = useState(null);
+			/**
+			 * Stored index of the open existing row, or null when no existing row
+			 * editor is open. Row identity is the index, not the provider id: a
+			 * hand-edited profile can store two rows with the same id, and the
+			 * editor/delete actions must target the clicked row only (R4 #5).
+			 */
+			const [openRow, setOpenRow] = useState(null);
 			const [draft, setDraft] = useState(null);
 			const [secret, setSecret] = useState('');
 			const [accountId, setAccountId] = useState('');
@@ -862,20 +939,21 @@ window.__ModuleLoader__.load({
 			/**
 			 * Open one provider's editor panel, or close the open one.
 			 * @param {object} provider - the provider to edit.
+			 * @param {number} index - its stored index (the row identity).
 			 */
-			function openEditor(provider) {
+			function openEditor(provider, index) {
 				setError(null);
 				setNotice(null);
 				setSecret('');
 				setAccountId('');
 				setAddChooserOpen(false);
 				setDraft(draftOf(provider));
-				setOpenId(provider.id);
+				setOpenRow(index);
 			}
 
 			/** Close the editor without writing anything. */
 			function closeEditor() {
-				setOpenId(null);
+				setOpenRow(null);
 				setDraft(null);
 				setSecret('');
 				setAccountId('');
@@ -902,7 +980,7 @@ window.__ModuleLoader__.load({
 				setAccountId('');
 				setDraft(next);
 				setAddChooserOpen(false);
-				setOpenId('__new__');
+				setOpenRow(null);
 			}
 
 			/**
@@ -997,7 +1075,19 @@ window.__ModuleLoader__.load({
 				};
 				if (extraRef !== undefined) stored.extraCredentialRef = extraRef;
 
-				const nextProviders = upsertProvider(providers, stored);
+				// Row identity is the stored index: an existing row is replaced at
+				// the index the user opened, never by a matching id, so editing or
+				// saving one of two duplicate-id rows cannot rewrite the other
+				// (R4 #5). A new row is appended.
+				const nextProviders = draft.isNew === true
+					? providers.concat([stored])
+					: putProviderAt(providers, openRow, stored);
+				// The Host's write gate refuses a repeated id; catch it here first so
+				// the repair view stays the place to resolve it.
+				if (duplicateProviderIds(nextProviders).length > 0) {
+					setError(t('duplicateId'));
+					return;
+				}
 				const nextDefaultModels = { ...defaultModels };
 				const selected = nextDefaultModels[stored.id];
 				const keptModel = stored.models.some((entry) => entry.id === selected)
@@ -1036,7 +1126,7 @@ window.__ModuleLoader__.load({
 					else setNotice(t('globalSaved'));
 					setSecret('');
 					setAccountId('');
-					setOpenId(null);
+					setOpenRow(null);
 					setDraft(null);
 					setAddChooserOpen(false);
 					setCredentialTick((tick) => tick + 1);
@@ -1067,27 +1157,42 @@ window.__ModuleLoader__.load({
 			}
 
 			/**
-			 * Delete one provider, its model selection, and its saved credentials.
+			 * Delete one provider row, its model selection, and its own saved
+			 * credentials.
+			 *
+			 * The row is identified by its stored index, never by its id: a
+			 * hand-edited profile can repeat an id, and filtering by id used to
+			 * remove every row that shared it (R4 #5). Credential cleanup keeps
+			 * the R3 ownership rule (own references only, shared references
+			 * skipped) and additionally skips a reference another surviving row
+			 * still reads, so deleting one duplicate cannot break the row that
+			 * stays.
 			 *
 			 * The configuration write and the credential clears are two operations,
 			 * so a failed `unset` must not be silent: the residual reference names
 			 * stay on screen with a retry action, and the copy says the two steps
 			 * are not atomic.
-			 * @param {object} provider - the provider to delete.
+			 * @param {object} provider - the provider row to delete.
+			 * @param {number} index - its stored index (the row identity).
 			 * @returns {Promise<void>} settles after the write attempt.
 			 */
-			async function deleteProvider(provider) {
+			async function deleteProvider(provider, index) {
 				if (!window.confirm(t('deleteConfirm'))) return;
 				setBusy(true);
 				setError(null);
 				setNotice(null);
 				setResidualRefs([]);
 				try {
-					const remaining = providers.filter((entry) => entry.id !== provider.id);
+					const remaining = removeProviderAt(providers, index);
+					// defaultModels is keyed by provider id, so it is only dropped when
+					// no surviving row still owns that id.
+					const idStillUsed = remaining.some((entry) => entry !== null && typeof entry === 'object' && entry.id === provider.id);
 					const nextDefaultModels = { ...defaultModels };
-					delete nextDefaultModels[provider.id];
-					const nextDefault = value !== undefined && value.defaultProvider === provider.id
-						? (remaining.length === 0 ? '' : remaining[0].id)
+					if (!idStillUsed) delete nextDefaultModels[provider.id];
+					const nextDefault = value !== undefined && value.defaultProvider === provider.id && !idStillUsed
+						? (remaining.length === 0 || remaining[0] === null || typeof remaining[0] !== 'object'
+							? ''
+							: (typeof remaining[0].id === 'string' ? remaining[0].id : ''))
 						: value.defaultProvider;
 					const ok = await configForm.mutate([
 						{ op: 'set', path: ['providers'], value: remaining },
@@ -1098,12 +1203,23 @@ window.__ModuleLoader__.load({
 						setError(t('saveRefused'));
 						return;
 					}
-					if (openId === provider.id) closeEditor();
+					// Keep the open editor attached to its row when an earlier row is
+					// removed, and close it when the edited row itself is removed.
+					if (openRow === index) closeEditor();
+					else if (openRow !== null && openRow > index) setOpenRow(openRow - 1);
 					const rowRefs = credentialRefsOf(provider);
 					// A reused reference belongs to the credential center, so removing this row
-					// must not revoke a value other integrations still read.
+					// must not revoke a value other integrations still read. A reference another
+					// surviving row still derives is equally off limits (duplicate ids).
+					const stillUsed = new Set();
+					for (const entry of remaining) {
+						if (entry === null || typeof entry !== 'object') continue;
+						const refs = credentialRefsOf(entry);
+						if (refs.credentialRef !== undefined) stillUsed.add(refs.credentialRef);
+						if (refs.extraCredentialRef !== undefined) stillUsed.add(refs.extraCredentialRef);
+					}
 					const refs = [rowRefs.credentialRef, rowRefs.extraCredentialRef]
-						.filter((ref) => isCredentialRef(ref) && !isSharedRef(ref));
+						.filter((ref) => isCredentialRef(ref) && !isSharedRef(ref) && !stillUsed.has(ref));
 					const failed = await clearCredentialRefs(refs);
 					setResidualRefs(failed);
 					setCredentialTick((tick) => tick + 1);
@@ -1229,12 +1345,19 @@ window.__ModuleLoader__.load({
 				)
 			);
 
-			const rows = providers.map((provider) => {
+			/** Duplicate ids currently stored; drives the repair view below. */
+			const duplicateIds = duplicateProviderIds(providers);
+			/** Whether the flat create form (not an existing row editor) is open. */
+			const adding = draft !== null && draft.isNew === true;
+
+			const rows = providers.map((provider, index) => {
 				const info = credentials[credentialRefsOf(provider).credentialRef];
 				const state = credentialState(info);
-				const isOpen = draft !== null && openId !== '__new__' && draft.id === provider.id;
+				// Row identity is the stored index: two rows may share an id, so
+				// comparing ids would open/close both editors at once (R4 #5).
+				const isOpen = draft !== null && adding === false && openRow === index;
 				const label = state.state === 'unset' ? t('credUnset') : state.state === 'env' ? t('credEnv') : t('credStored');
-				return h('div', { key: provider.id },
+				return h('div', { key: 'provider-' + index },
 					h('div', { className: 'dp-row' },
 						h('div', { className: 'dp-row-main' },
 							h('span', { className: 'dp-name' }, provider.displayName),
@@ -1253,24 +1376,53 @@ window.__ModuleLoader__.load({
 								type: 'button',
 								className: 'dp-btn',
 								'aria-expanded': isOpen,
-								onClick: () => { if (isOpen) closeEditor(); else openEditor(provider); }
+								onClick: () => { if (isOpen) closeEditor(); else openEditor(provider, index); }
 							}, t('edit')),
 							h('button', {
 								type: 'button',
 								className: 'dp-btn dp-btn-danger',
 								disabled: busy || !writable,
-								onClick: () => { void deleteProvider(provider); }
+								onClick: () => { void deleteProvider(provider, index); }
 							}, t('remove'))
 						)
 					),
-					isOpen && isEditingThisProvider() ? editorPanel() : null
+					isOpen ? editorPanel() : null
 				);
 			});
 
-			/** @returns {boolean} whether the draft belongs to the row being rendered. */
-			function isEditingThisProvider() {
-				return draft !== null && draft.id === openId;
+			/**
+			 * Build the repair view for a stored list that repeats a provider id.
+			 * The runtime keeps the first row of an id and ignores the rest; this
+			 * block lists each duplicate row with a content summary so the user
+			 * can delete exactly the extra rows (R4 #5).
+			 * @returns {object} React element tree.
+			 */
+			function duplicateRepairView() {
+				const children = [
+					h('div', { key: 'title', className: 'dp-dup-title' }, t('duplicateRowsTitle')),
+					h('div', { key: 'hint', className: 'dp-hint' }, t('duplicateRowsHint'))
+				];
+				for (const id of duplicateIds) {
+					const groupChildren = [h('div', { key: 'id', className: 'dp-dup-id' }, id)];
+					providers.forEach((provider, index) => {
+						if (provider === null || typeof provider !== 'object' || provider.id !== id) return;
+						groupChildren.push(h('div', { key: 'row-' + index, className: 'dp-dup-row' },
+							h('span', { className: 'dp-dup-summary' }, providerSummary(provider)),
+							h('button', {
+								id: 'dp-dup-remove-' + index,
+								type: 'button',
+								className: 'dp-btn dp-btn-danger',
+								disabled: busy || !writable,
+								onClick: () => { void deleteProvider(provider, index); }
+							}, t('dedupeRemove'))
+						));
+					});
+					children.push(h('div', { key: 'group-' + id, className: 'dp-dup-group' }, groupChildren));
+				}
+				return h('div', { id: 'dp-duplicate-providers', className: 'dp-dup' }, children);
 			}
+
+			const duplicateNotice = duplicateIds.length === 0 ? null : duplicateRepairView();
 
 			/**
 			 * Build the one-line status row a credential field always carries below its
@@ -1629,9 +1781,10 @@ window.__ModuleLoader__.load({
 				globalRow,
 				h('div', { className: 'dp-section' },
 					h('div', { className: 'dp-section-label' }, t('providersTitle')),
+					duplicateNotice,
 					h('div', { className: 'dp-card' },
-						rows.length === 0 && openId !== '__new__' ? h('div', { className: 'dp-empty' }, t('noProviders')) : rows,
-						openId === '__new__' && draft !== null ? newProviderForm() : null
+						rows.length === 0 && adding === false ? h('div', { className: 'dp-empty' }, t('noProviders')) : rows,
+						adding ? newProviderForm() : null
 					)
 				),
 				credentialError !== null ? h('div', { className: 'dp-error' }, credentialError) : null,
@@ -1645,8 +1798,8 @@ window.__ModuleLoader__.load({
 						onClick: () => { void retryCredentialCleanup(); }
 					}, t('retryCredentialCleanup'))
 				),
-				notice !== null && openId === null ? h('div', { className: 'dp-ok' }, notice) : null,
-				error !== null && openId === null ? h('div', { className: 'dp-error' }, error) : null,
+				notice !== null && adding === false && openRow === null ? h('div', { className: 'dp-ok' }, notice) : null,
+				error !== null && adding === false && openRow === null ? h('div', { className: 'dp-error' }, error) : null,
 				h('div', { className: 'dp-add' },
 					h('div', { className: 'dp-footer' },
 						h('button', {
@@ -1870,6 +2023,7 @@ window.__ModuleLoader__.load({
 						.map((level) => String(level === undefined || level === null ? '' : level).trim())
 						.filter((level) => level !== '');
 					if (levels.length === 0) return { ok: false, error: 'missingLevels' };
+					if (levels.length < 2) return { ok: false, error: 'tooFewLevels' };
 					question.levels = levels;
 				}
 				record[id] = question;

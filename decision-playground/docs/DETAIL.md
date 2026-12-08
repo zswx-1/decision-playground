@@ -17,7 +17,7 @@
 | M1 | bundle 骨架安装 | 已完成 |
 | M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成 |
 | M3 | 适配层：真实调通 Jev / Clef / System One | 已完成（本版本 1.3.0；Clef 真实调用通过，Jev 适配代码由单测覆盖，未做真实调用——用户裁定） |
-| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（当前 1.4.2；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17；修复批次 R1 的测试基建与合法 `__proto__` ID 修复见 DESIGN §8.18） |
+| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（当前 1.4.2；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17；修复批次 R1 的测试基建与合法 `__proto__` ID 修复、R2 的运行链路可靠性、R3 的凭据隔离与所有权、R4 的行身份与双入口必填校验见 DESIGN §8.18） |
 
 M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**。M4 起面板与 `decision_run` 工具共用同一个 Host 操作，所以两条入口的请求体、归一化结果与错误码完全一致。
 
@@ -34,8 +34,9 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 页面分三层：
 
 1. **默认项**（列表上方一行）：默认 Provider 下拉、超时（毫秒）。改完即写入，右侧出现「已保存。」；写入被 Host 拒绝时显示「Host 拒绝了这次修改。」
-2. **提供商折叠行**：每行 `显示名称（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`。默认折叠，一次只展开一个。
-3. **底部**：`＋ 添加模型提供商`。点按钮后**在按钮下方**展开选择区（不遮挡上方列表）：`预设模型提供商`（Jev · TypeSafe、Clef · Cloudflare）与 `自定义模型 API`（见下节）。
+2. **提供商折叠行**：每行 `显示名称（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`。默认折叠，一次只展开一个。行操作按存储下标定位：手改配置留下的同 ID 行可以分别编辑/删除，删一行只删那一行（R4）。
+3. **重复 ID 修复视图**（仅当存量配置里同一 Provider ID 出现多次时显示）：提供商列表上方出现「提供商 ID 重复」提示，按 id 分组列出每一行的摘要（显示名 · 端点 · 模型数 · 凭据名）和一个「删除这一行」按钮。点哪一行只删哪一行并只清该行自有凭据；逐行删到只剩一行后提示消失，列表通过 Host 的写入门禁，可正常「保存」。
+4. **底部**：`＋ 添加模型提供商`。点按钮后**在按钮下方**展开选择区（不遮挡上方列表）：`预设模型提供商`（Jev · TypeSafe、Clef · Cloudflare）与 `自定义模型 API`（见下节）。
 
 展开后的编辑面板：
 
@@ -230,7 +231,7 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 - 客户端挂载 `_m4_probe/test-m4-client.mjs`（71 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案（含 `cancelled`）、无效输入拦截、响应式容器查询静态断言；桥调用使用 `/api` + `decision-playground/run`；运行中按钮变「取消」并真传 `AbortSignal`、取消后按钮恢复且结果区显示 `errCancelled`；transport failure 保留为 `bridge-transport` 且带 HTTP 状态、日志含真实原因并脱敏；设置页 `plugins.row.config` 注册与 summary 未破坏；`__proto__` 问题 ID 与同名选项键经面板 UI→RPC payload 的往返回归。
 - **Clef 真实调用经 `decision_run` 工具路径通过**（`node _m4_probe/real-clef-tool.mjs`）：`clef-flash`、HTTP 200、1 次尝试、`usage.input_tokens=154`、`noul≈0.94`，输出只含状态/延迟/usage/答案形状，自检确认 key/account 未泄漏。Jev 仍按用户裁定不做真实调用。
 - **桥调用链路探针** `_m4_probe/test-m4-bridge-wire.mjs`（15 项）：用 asar 里真实的 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-client-connection` 构建 Host（`HostConnectionService` + `createSharedFetchHandler`）与浏览器（`installConnection` → `connection.rpc.call`），按官方 webserver 规则起最小 HTTP server。断言：精确路由声明、Client 发出文档相对路由 `api/decision-playground/run` 并解析为 `/api/decision-playground/run`、返回真实 provider answers、GET/未注册路径 404；负向用例复现旧 `rpc.handle` 的 `cannot get property "webServer" without inject` 且不留路由。
-- 安装：bundle 1.4.2 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale / docs 的 md5 一致；`node --check` 通过；`dump-config` 无明文；M2 三套、`_m3_probe/test-adapter.mjs` 与 M4 三套在安装副本上全绿且退出码均为 0（`_probe_shared/verify-probe-exits.mjs` 的哨兵自检 9/9）。
+- 安装：bundle 1.4.2 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale / docs 的 md5 一致；`node --check` 通过；`dump-config` 无明文；M2 三套、`_m3_probe/test-adapter.mjs`、M4 四套（host / client / bridge / credentials）与 R4 新增的行身份+双入口校验套件在安装副本上全绿且退出码均为 0（`_probe_shared/verify-probe-exits.mjs` 的哨兵自检 11/11）。
 
 ### 测试基建（R1，bundle v1.4.2）
 
@@ -238,10 +239,26 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 - **统一出口** `_probe_shared/probe-report.mjs`：`finish(results)` 打印结果与 `FAILURES=n`，`n>0` 时 `process.exitCode = 1`；`installExitGuards()` 让未捕获异常/未处理 rejection 同样退出 1。7 套探针（`_m2_probe` 三套、`_m3_probe/test-adapter.mjs`、`_m4_probe` 三套）全部改用；M3/M4 原先尾部直接 `process.exit(...)` 的写法已收敛。
 - **加载目标可见**：每套探针启动打印 `PROBE` / `TARGET` / `TARGET_KIND`（installed-copy | repo-source | override）/ `BUNDLE_VERSION`，结尾再打印 `REPORT_TARGET=...`。默认目标 = test profile 安装副本（依赖只在它的 `node_modules` 里），argv[2] 可传 file URL 或路径覆盖；`_m4_probe/test-m4-bridge-wire.mjs` 原先默认仓库源码会 `ERR_MODULE_NOT_FOUND`，已改为安装副本；`DP_PROBE_PROFILE` 可切换 profile。
-- **哨兵自检** `_probe_shared/verify-probe-exits.mjs`：以 `DP_PROBE_SENTINEL_FAIL=1` 给每套注入一条故意失败的断言，7/7 断言退出码为 1；同一套无哨兵时退出 0；未捕获异常经 guard 退出 1。9/9 通过后脚本自身退出 0。
+- **哨兵自检** `_probe_shared/verify-probe-exits.mjs`：以 `DP_PROBE_SENTINEL_FAIL=1` 给每套注入一条故意失败的断言，7/7 断言退出码为 1（R4 起为 9/9）；同一套无哨兵时退出 0；未捕获异常经 guard 退出 1。R1 时 9/9 通过后脚本自身退出 0，R4 起为 11/11。
 - **`__proto__` / `constructor` 往返回归**：product 侧 questions map、choice 选项 map、`probabilities` / `legend` 与 `client.js` 的请求/渲染 map 改 null-prototype 容器，查值改 `Object.hasOwn`。回归分三层（adapter 全往返、host tool 输入、client 面板 payload）。反向对照：把同样构造临时还原成 `{}` 的安装副本上，adapter 4 FAIL、host 2 FAIL、client 4 FAIL，三者退出码均为 1，证明断言确实能抓住原缺陷；还原副本用完即删。
 - **R2（运行链路可靠性）**：超时覆盖 fetch + 读体整段并加 1 MiB 响应体上限；`cancelled` 错误码与 AbortSignal 从面板/tool/Fetch 路由贯穿到每次 fetch 与 backoff 等待（面板运行中按钮变「取消」）。新增用例先红后绿：复现基线 14 FAIL / 退出 1（body 挂起 1009ms 仍 pending、abort 后仍有 2 次 fetch），修复后 17/17 PASS（body 超时 30ms、abort 31/46ms）；client 取消 5/5 PASS。详见 DESIGN §8.18「R2 补记」。
-- 本批只动测试基建与第 9 项；审查 #1/#2 由 R2 完成（见上条），其余 6 项（#3–#8）由 R3–R4 修复，完成后在 DESIGN §8 补记。
+- **R3（凭据隔离与所有权）**：派生引用追加 `sha256(id)` 前 6 位后缀（`a-b` 与 `a_b` 不再共用凭据）；有效引用统一为「合法持久化非共享引用 > 按 ID 派生」；删除逐项检查 `credentials.unset` 结果并把失败引用名留给「重试清除」。第 8 套探针 `_m4_probe/test-m4-credentials.mjs`（36 项）覆盖，修复前 17 FAIL / 退出 1，修复后 0 FAIL。详见 DESIGN §8.18「R3 补记」。
+- **R4（行身份与双入口必填校验）**：提供商编辑/删除改按存储下标定位，删除只删被点击那一行、只清该行自有且未被幸存行使用的引用；新增重复 ID 修复视图，逐行删除到唯一后可正常保存。Choice/Score 的必填规则收敛到 `buildQuestions` 与 `normalizeQuestionRecord` 共用的 helper，面板同规则提前拦截。第 9 套探针 `_m4_probe/test-m4-rows-validation.mjs`（44 项）覆盖，修复前 24 FAIL / 退出 1，修复后 44/44 PASS / 退出 0。详见 DESIGN §8.18「R4 补记」。
+- 审查 #1/#2 由 R2 完成，R3 完成 #3/#4/#6，R4 完成 #5/#7；各项最终记录见 DESIGN §8.18。
+
+#### 双入口校验规则（R4 #7）
+
+| 题型 | 必填字段 | 规则 | 拒绝码 | 面板提前拦截 |
+|---|---|---|---|---|
+| `noul` | 无 | 只需 `instructions`（不变） | — | — |
+| `choice` | `criteria` | 非空对象；每个 key 去空白后非空，value 必须是字符串 | `bad-request` | `missingOptions` |
+| `score` | `levels` | 数组且 ≥2 项；每项去空白后非空（线上映射为 `criteria: string[]`） | `bad-request` | `missingLevels` / `tooFewLevels` |
+
+`decision_run`（tool）与右侧栏面板桥走同一个 `createDecisionOperation` → `normalizeDecisionInput` → `normalizeQuestionRecord`，因此同一非法输入在两条入口得到逐字段一致的 `{code, message, details}`，且拒绝发生在 runner/凭据解析之前。`buildQuestions` 作为线上映射的最后一道门调用同一份 helper；旧调用方把档位数组写在 `criteria` 的路径仍被接受。
+
+#### 重复 ID 修复视图（R4 #5）
+
+存量配置手改出重复 Provider ID 时，运行时仍只使用首行（`dedupeProviders` + WARN 日志），但设置页显示原始列表并在提供商列表上方渲染 `dp-duplicate-providers`：按 id 分组，每行摘要为 `显示名 · 端点 · 模型数 · 凭据名`，按钮「删除这一行」只删除该下标行；删到唯一后提示消失，列表通过 Host 写入校验即可保存。若某引用仍被幸存行使用（同 ID 派生同一引用），删除不会清除该凭据。
 
 ## 尚未实现（v2）
 

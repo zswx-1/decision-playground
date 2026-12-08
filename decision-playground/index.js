@@ -746,18 +746,84 @@ export function buildRequestHeaders(spec, key) {
 }
 
 /**
+ * Validate and copy one Choice question's option map.
+ *
+ * Required by the wire contract: a Choice question without options has no
+ * meaning for the provider, and the settings panel already refuses it. This
+ * helper is the one rule both local normalizers ({@link buildQuestions} and
+ * {@link normalizeQuestionRecord}) call, so the tool and the panel bridge can
+ * never disagree about which Choice inputs are legal (R4 #7).
+ * @param {string} id - question id.
+ * @param {unknown} criteria - candidate option map.
+ * @returns {Record<string, string>} own-key option map.
+ * @throws {DecisionError} `bad-request` for a missing, empty or malformed map.
+ */
+function normalizeChoiceCriteria(id, criteria) {
+	if (!isObject(criteria)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" choice criteria must be an option map`);
+	}
+	// Same own-key rule for the choice option map: an option key such as
+	// `__proto__` must survive JSON serialization (R1 #9).
+	const map = Object.create(null);
+	let count = 0;
+	for (const [option, description] of Object.entries(criteria)) {
+		if (option.trim() === "") {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" has an empty option key`);
+		}
+		if (typeof description !== "string") {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" option "${option}" needs a text description`);
+		}
+		map[option] = description;
+		count += 1;
+	}
+	if (count === 0) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" choice criteria must list at least one option`);
+	}
+	return map;
+}
+
+/**
+ * Validate and copy one Score question's ordered level labels.
+ *
+ * Required by the wire contract: the local `levels` list becomes the wire
+ * `criteria: string[]`, so a Score question without at least two labels cannot
+ * be mapped. A caller may still pass the legacy `criteria: string[]` spelling;
+ * it is accepted as the same list. One rule for both local normalizers (R4 #7).
+ * @param {string} id - question id.
+ * @param {object} question - question carrying `levels` (or legacy `criteria`).
+ * @returns {string[]} ordered level labels.
+ * @throws {DecisionError} `bad-request` for a missing, short or blank list.
+ */
+function normalizeScoreLevels(id, question) {
+	const levels = question.levels === undefined && Array.isArray(question.criteria) ? question.criteria : question.levels;
+	if (!Array.isArray(levels)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" score levels must be a list of level labels`);
+	}
+	if (levels.length < 2) {
+		throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" score levels must have at least two entries`);
+	}
+	return levels.map((level) => {
+		if (typeof level !== "string" || level.trim() === "") {
+			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs a text label for every level`);
+		}
+		return level;
+	});
+}
+
+/**
  * Convert the local question model into the System One `questions` map.
  *
  * Wire mapping, established against the real Clef endpoint (M3):
  * - `noul`   → `{ type, instructions }`.
  * - `choice` → `{ type, instructions, criteria: Record<optionKey, description> }`;
- *   criteria is passed through as the option map the form already edits.
+ *   criteria is required, non-empty, and passed through as the option map the
+ *   form already edits.
  * - `score`  → `{ type, instructions, criteria: string[] }`. The local model keeps
- *   the ordered level labels in `levels`; the wire calls that same ordered list
- *   `criteria` (a score question sending `levels` is rejected with
- *   `questions.<id>.score.levels: Extra inputs are not permitted`, while
- *   `questions.<id>.score.criteria: Field required`). Index i of the list is the
- *   meaning of `score` probabilities key `"i"` and of `legend["i"]` in the answer.
+ *   the ordered level labels in `levels` (required, at least two labels); the wire
+ *   calls that same ordered list `criteria` (a score question sending `levels` is
+ *   rejected with `questions.<id>.score.levels: Extra inputs are not permitted`,
+ *   while `questions.<id>.score.criteria: Field required`). Index i of the list is
+ *   the meaning of `score` probabilities key `"i"` and of `legend["i"]` in the answer.
  * @param {object[]} questions - local questions.
  * @returns {Record<string, object>} the wire question map.
  * @throws {DecisionError} `bad-request` for a missing/duplicate/malformed question.
@@ -791,35 +857,8 @@ export function buildQuestions(questions) {
 			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs instructions`);
 		}
 		const entry = { type: question.type, instructions: question.instructions };
-		if (question.type === "choice" && question.criteria !== undefined) {
-			if (!isObject(question.criteria)) {
-				throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" criteria must be an option map`);
-			}
-			// Same own-key rule for the choice option map: an option key such as
-			// `__proto__` must survive JSON serialization (R1 #9).
-			const criteria = Object.create(null);
-			for (const [option, description] of Object.entries(question.criteria)) {
-				if (typeof description !== "string") {
-					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" option "${option}" needs a text description`);
-				}
-				criteria[option] = description;
-			}
-			entry.criteria = criteria;
-		}
-		if (question.type === "score") {
-			const levels = question.levels === undefined && Array.isArray(question.criteria) ? question.criteria : question.levels;
-			if (levels !== undefined) {
-				if (!Array.isArray(levels) || levels.length === 0) {
-					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" levels must be a non-empty list`);
-				}
-				entry.criteria = levels.map((level) => {
-					if (typeof level !== "string" || level.trim() === "") {
-						throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs a text label for every level`);
-					}
-					return level;
-				});
-			}
-		}
+		if (question.type === "choice") entry.criteria = normalizeChoiceCriteria(id, question.criteria);
+		if (question.type === "score") entry.criteria = normalizeScoreLevels(id, question);
 		wire[id] = entry;
 	}
 	return wire;
@@ -1580,41 +1619,8 @@ export function normalizeQuestionRecord(questions) {
 			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs instructions`);
 		}
 		const entry = { id, type: question.type, instructions: question.instructions };
-		if (question.type === "choice" && question.criteria !== undefined) {
-			if (!isObject(question.criteria)) {
-				throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" criteria must be an option map`);
-			}
-			// Same own-key rule as buildQuestions: option keys such as
-			// `__proto__` stay serialized (R1 #9).
-			const criteria = Object.create(null);
-			for (const [option, description] of Object.entries(question.criteria)) {
-				if (option.trim() === "") {
-					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" has an empty option key`);
-				}
-				if (typeof description !== "string") {
-					throw new DecisionError(
-						DECISION_ERROR_CODES.badRequest,
-						`Question "${id}" option "${option}" needs a text description`
-					);
-				}
-				criteria[option] = description;
-			}
-			entry.criteria = criteria;
-		}
-		if (question.type === "score") {
-			const levels = question.levels === undefined && Array.isArray(question.criteria) ? question.criteria : question.levels;
-			if (levels !== undefined) {
-				if (!Array.isArray(levels) || levels.length === 0) {
-					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" levels must be a non-empty list`);
-				}
-				entry.levels = levels.map((level) => {
-					if (!isNonEmptyString(level)) {
-						throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" needs a text label for every level`);
-					}
-					return level;
-				});
-			}
-		}
+		if (question.type === "choice") entry.criteria = normalizeChoiceCriteria(id, question.criteria);
+		if (question.type === "score") entry.levels = normalizeScoreLevels(id, question);
 		list.push(entry);
 	}
 	return list;
@@ -1746,8 +1752,8 @@ const DECISION_TOOL_OUTPUT_SCHEMA = {
 const DECISION_TOOL_DESCRIPTION = [
 	"Run one System One decision request against a configured provider (Jev, Clef, or a custom endpoint).",
 	"`questions` maps a question id to { type, instructions, criteria?, levels? }:",
-	"noul answers with a 0..1 probability; choice answers with the selected option key plus option probabilities (criteria maps option key to its description);",
-	"score answers with a 0..1 score plus level probabilities and legend (levels is the ordered list of level labels, index i matching probability key \"i\").",
+	"noul answers with a 0..1 probability; choice requires a non-empty `criteria` map of option key -> description;",
+	"score requires at least two ordered `levels` and answers with a 0..1 score plus level probabilities and legend (index i matches probability key \"i\").",
 	"The provider and model default to the plugin configuration. Results return answers, provider, model, attempts, status, latencyMs, and usage when the provider reports it.",
 	"Credential, configuration, rate-limit, timeout, cancellation, network, and provider failures are returned as tool errors with a stable code."
 ].join(" ");
@@ -1775,8 +1781,8 @@ export function createDecisionTool(operation) {
 						properties: {
 							type: { type: "string", enum: ["noul", "choice", "score"] },
 							instructions: { type: "string" },
-							criteria: { type: "object", description: "choice: option key -> description." },
-							levels: { type: "array", items: { type: "string" }, description: "score: ordered level labels." }
+							criteria: { type: "object", description: "choice: required non-empty option key -> description map." },
+							levels: { type: "array", items: { type: "string" }, description: "score: required ordered level labels, at least two." }
 						},
 						required: ["type", "instructions"],
 						additionalProperties: false

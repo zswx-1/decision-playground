@@ -111,8 +111,8 @@ interface Question {
   id: string;                    // [A-Za-z0-9_.-]{1,100}
   type: QuestionType;
   instructions: string;
-  criteria?: Record<string, string>;  // choice：选项 key → 说明（表单行可增删）
-  levels?: string[];                  // score：档位 0..n-1（表单行可增删）
+  criteria?: Record<string, string>;  // choice：必填非空；选项 key → 说明（表单行可增删）
+  levels?: string[];                  // score：必填且 ≥2 档；档位 0..n-1（表单行可增删）
 }
 interface DecisionRequest { state: string; questions: Question[]; provider?: string; model?: string; }
 interface DecisionAnswer {
@@ -155,7 +155,8 @@ interface DecisionAnswer {
 ### 5.3 设置页（`plugins.row.config`，键 `@local/decision-playground#decision-playground`；对齐 DSH 自带"模型"设置页形态）
 
 - 入口：插件 → 已安装插件 → 「决策台」详情页 → 「包含的组件」→ 点组件名「决策台 ›」。挂的是行配置槽位 `plugins.row.config`（组件设置页），不是包层 `plugins.bundle.config`，也不是「设置 → 内置插件」里的 tab。
-- **折叠行列表**：每个提供商一行 —— `displayName（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`；行默认折叠，不平铺字段。
+- **折叠行列表**：每个提供商一行 —— `displayName（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`；行默认折叠，不平铺字段。行操作按**存储下标**定位：手改配置留下的同 ID 行各自可编辑/删除，删一行只删那一行（R4 #5）。
+- **重复 ID 修复视图**：存量配置里同一 id 出现多次时，提供商列表上方出现「提供商 ID 重复」提示，按 id 分组列出每一行的内容摘要（显示名 · 端点 · 模型数 · 凭据名）与「删除这一行」按钮；逐行删到只剩一行后提示消失，列表随即通过 Host 的写入门禁并可正常保存（R4 #5）。
 - 点"编辑"展开**编辑面板**（一次只展开一个）：
   - **凭据字段统一形态（R4）**：每一项凭据都是「标签 → 输入框 → 下方一行」，下方那行 = 状态文案 + 凭据名 + Host 报告的来源串 + **仅该项已设置时出现**的「清除已保存凭据」。清除按钮始终紧贴它所清除的输入框；不再有面板顶部与字段下方两处重复的状态/按钮。Jev 只有一项（API 密钥），Clef 有两项（API 密钥、Account ID），两项的清除按钮各自只清自己的引用。
   - API 密钥（密码框，不回显已保存值）；Clef 多一项 Account ID（仅内置原生 `clef` 行复用 `CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID`）；
@@ -260,5 +261,10 @@ interface DecisionAnswer {
       - **等价机制结论（双实现 + 强制矩阵）**：核实 `@deepseek-ai/dsh-client-modules` 的浏览器模块表后确认共享模块做不到——factory 的同步 `require(spec)` 只解析 platform seed 与已注册包 factory，**不支持包内相对文件**；`require.async('./client.<name>.js')` 只接受构建期产出的 `client.*.js` chunk，且异步返回，无法在渲染/保存路径同步求值。故采用双实现：Host 用 `node:crypto` sha256，Client 内置等价纯 JS SHA-256；探针用 15 行输入逐字符比对两端 `resolveCredentialRefs` 结果，并比对 9 个 id（含非 ASCII）的 hash6，任何漂移立即变红。
       - **#6 删除静默残留**：`deleteProvider` 逐项 `await credentials.unset` 并检查 `ok`，失败引用**只列名字不列值**，页面出现「重试清除」入口；文案明确"配置删除与凭据清除非原子"；重试只重试残留引用，全部成功才清空。删除配置的 `providers.filter(entry => entry.id !== provider.id)` 行身份语义本批未改（重复 id 的 filter 全灭属 R4 #5）。
       - **验证**：修复后 8 套探针全部退出 0（M2 host / client / write、M3 adapter、M4 host / client / bridge / credentials），`verify-probe-exits.mjs` 10/10；`real-clef-tool.mjs` 仍 200 / 1 次尝试 / 2618ms / 154 input tokens（原生 clef 共享引用未被破坏）；`dsh --profile test --dump-config` 不含任何凭据明文；仓库与 test profile 安装副本 `index.js`/`client.js` md5 两两一致，`node --check` 全过。
+    - **R4 补记（审查 #5/#7，bundle 保持 1.4.2）**：本批处理提供商行身份与双入口必填校验，新增第 9 套探针 `_m4_probe/test-m4-rows-validation.mjs`（44 条断言）。修复前在安装副本 1.4.2 上 **24 FAIL / exit 1**，修复后 **44/44 PASS / exit 0**；既有 9 套（含 `verify-probe-exits.mjs` 哨兵自检）与新套共 10 套全部退出 0，哨兵自检自身 11/11。
+      - **#5 重复 ID 的删除/编辑语义（行身份）**：`deleteProvider` / `openEditor` 改按**存储下标**定位行，删除时用 `removeProviderAt` 只 splice 被点击的那一行，保存用 `putProviderAt` 只替换打开的那一行；`openId`（按 id 比较，同 ID 会同时展开/关闭两行）改为 `openRow`（下标）。重复 ID 行删除后 `defaultModels[id]` 只在该 id 不再被任何幸存行使用时删除，`defaultProvider` 同理。凭据清理保持 R3 所有权规则（只清该行自有引用、跳过 `CLOUDFLARE_*` 共享引用），并新增"仍被幸存行使用则不清"的保护：同 ID 派生同一引用时删多余行不会清掉仍在用的密钥；行携带各自持久化引用时只清被删行的那个。`residualRefs` 重试逻辑不变。
+      - **#5 去重修复视图**：设置页读取的是原始 stored 列表（运行时才 `dedupeProviders`），因此手改配置的重复 id 可见。新增 `dp-duplicate-providers` 提示块：按 id 分组列出每行摘要（显示名 · 端点 · 模型数 · 凭据名）与「删除这一行」按钮，逐行删到唯一后提示消失；Host 写入门禁 `validateProviderList` 随即放行。保存路径也会先查重复 id，避免直接把 Host 拒绝抛给用户。
+      - **#7 必填规则收敛到共享 normalization**：新增两个内部 helper `normalizeChoiceCriteria(id, criteria)` 与 `normalizeScoreLevels(id, question)`，`buildQuestions`（线上映射）和 `normalizeQuestionRecord`（tool 与 panel bridge 共用的 operation 输入）调用同一份规则：Choice 的 `criteria` 必须是非空对象（每项 key 非空、说明为字符串），Score 的 `levels` 必须是 ≥2 项的非空字符串数组（线上映射成 `criteria: string[]`；旧调用方把数组写在 `criteria` 的兼容路径保留），Noul 不变。拒绝码统一 `bad-request`，文案固定为 `Question "<id>" choice criteria must be an option map` / `... must list at least one option` / `... score levels must be a list of level labels` / `... must have at least two entries` / `needs a text label for every level`。面板保留提前拦截并同步 ≥2 档规则（新增 `tooFewLevels` 文案）；`decision_run` 的描述与字段说明同步声明必填。tool 与 bridge 对同一非法输入的 failure payload（code/message/details）逐字段一致，且拒绝发生在 runner 之前。
+      - **验证**：`real-clef-tool.mjs` 仍 200 / 1 次尝试 / 5007ms / 154 input tokens（noul 路径不受影响）；`dsh --profile test --dump-config` 不含凭据明文（对 2 个真实凭据值做包含检查，leaked=false）；`_m3_probe/scan-secrets.mjs` 0 命中；安装 remove→add 后仓库与 test profile 的 `index.js`/`client.js` md5 一致；bundle 两文件、9 套探针与共享模块 `node --check` 全过。
 
 
