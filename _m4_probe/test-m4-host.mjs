@@ -102,6 +102,16 @@ const operation = m.createDecisionOperation(async (request) => {
 	check('tool parameters require state and questions', JSON.stringify(tool.parameters.required) === JSON.stringify(['state', 'questions']));
 	check('tool question type enum', JSON.stringify(tool.parameters.properties.questions.additionalProperties.properties.type.enum) === JSON.stringify(['noul', 'choice', 'score']));
 	check('tool question fields name instructions/criteria/levels', ['instructions', 'criteria', 'levels'].every((field) => field in tool.parameters.properties.questions.additionalProperties.properties));
+	/* The code accepts a legacy score spelling (`criteria: string[]`). The
+	 * model-facing schema must not contradict that: a bare `type: "object"`
+	 * would make the accepted legacy call unreachable for schema-checking
+	 * providers, so the field declares both shapes. */
+	const criteriaSchema = tool.parameters.properties.questions.additionalProperties.properties.criteria;
+	check('tool criteria schema admits the choice map and the legacy score list',
+		Array.isArray(criteriaSchema.oneOf)
+		&& criteriaSchema.oneOf.some((branch) => branch.type === 'object')
+		&& criteriaSchema.oneOf.some((branch) => branch.type === 'array' && branch.items?.type === 'string'),
+		JSON.stringify(criteriaSchema));
 	check('tool provider/model are optional', !tool.parameters.required.includes('provider') && !tool.parameters.required.includes('model'));
 	check('tool output declares answers and run facts', ['answers', 'provider', 'model', 'attempts', 'status', 'latencyMs'].every((field) => tool.output.schema.required.includes(field)));
 	const rendered = tool.output.render({}, { answers: [], provider: 'clef', model: 'clef-flash', attempts: 1, status: 200, latencyMs: 1 });

@@ -1753,7 +1753,7 @@ const DECISION_TOOL_DESCRIPTION = [
 	"Run one System One decision request against a configured provider (Jev, Clef, or a custom endpoint).",
 	"`questions` maps a question id to { type, instructions, criteria?, levels? }:",
 	"noul answers with a 0..1 probability; choice requires a non-empty `criteria` map of option key -> description;",
-	"score requires at least two ordered `levels` and answers with a 0..1 score plus level probabilities and legend (index i matches probability key \"i\").",
+	"score requires at least two ordered `levels` and answers with a 0..1 score plus level probabilities and legend (index i matches probability key \"i\"); `levels` is the preferred field, and a legacy `criteria: string[]` is accepted as the same list.",
 	"The provider and model default to the plugin configuration. Results return answers, provider, model, attempts, status, latencyMs, and usage when the provider reports it.",
 	"Credential, configuration, rate-limit, timeout, cancellation, network, and provider failures are returned as tool errors with a stable code."
 ].join(" ");
@@ -1781,7 +1781,13 @@ export function createDecisionTool(operation) {
 						properties: {
 							type: { type: "string", enum: ["noul", "choice", "score"] },
 							instructions: { type: "string" },
-							criteria: { type: "object", description: "choice: required non-empty option key -> description map." },
+							criteria: {
+								description: "choice: required non-empty option key -> description map. score: the legacy spelling may pass the ordered level labels here as a string array instead of `levels`.",
+								oneOf: [
+									{ type: "object", description: "choice option map: option key -> description." },
+									{ type: "array", items: { type: "string" }, description: "score legacy levels: ordered level labels (at least two)." }
+								]
+							},
 							levels: { type: "array", items: { type: "string" }, description: "score: required ordered level labels, at least two." }
 						},
 						required: ["type", "instructions"],

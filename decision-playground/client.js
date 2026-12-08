@@ -75,8 +75,14 @@ window.__ModuleLoader__.load({
 				invalidId: 'Provider ID must start with a lowercase letter and use only lowercase letters, digits, dots, dashes, or underscores.',
 				duplicateId: 'Another provider already uses this ID.',
 				duplicateRowsTitle: 'Duplicate provider IDs',
-				duplicateRowsHint: 'The runtime only uses the first row of each ID. Delete the extra rows here; each button removes exactly that row and its own credentials.',
-				dedupeRemove: 'Remove this row',
+				duplicateRowsHint: 'The runtime only uses the first row of each ID. Choose one row to keep in every group; rows marked for deletion are removed together when you apply the repair, and only their own credentials are cleared.',
+				dedupeKeep: 'Keep this row',
+				dedupeDelete: 'Will be deleted',
+				dedupeUndecided: 'Choose one to keep',
+				dedupeApply: 'Apply repair',
+				dedupeUndo: 'Undo',
+				duplicateUnresolved: 'Choose one row to keep in every duplicate group before applying the repair.',
+				duplicateRepaired: 'Duplicate provider IDs repaired.',
 				displayName: 'Display name',
 				baseUrl: 'API address',
 				protocol: 'API protocol',
@@ -101,7 +107,13 @@ window.__ModuleLoader__.load({
 				loadFailed: 'Configuration could not be loaded.',
 				saveRefused: 'The Host refused the change. Reload the page and try again.',
 				secretFailed: 'The configuration was saved, but the credential write failed.',
+				credentialSaveFailed: 'The configuration was saved, but these credentials could not be written. The editor stays open with the staged values; retry below.',
+				retryCredentialSave: 'Retry credential write',
 				credentialCleanupFailed: 'The provider was removed, but these saved credentials could not be cleared. Deleting configuration and clearing credentials are not atomic; retry below, or clear them in the credential center.',
+				credentialRetainedBadge: 'Retained',
+				credentialToClearBadge: 'To clear',
+				credentialCleanupRetained: 'These references were kept because another provider row still uses them (or they are owned by the credential center).',
+				credentialCleanupDismiss: 'Dismiss',
 				retryCredentialCleanup: 'Retry clearing credentials',
 				credentialCleanupDone: 'Residual credentials cleared.',
 				invalidName: 'Display name is required.',
@@ -216,8 +228,14 @@ window.__ModuleLoader__.load({
 				invalidId: 'Provider ID 需以小写字母开头，且只能包含小写字母、数字、点、短横线和下划线。',
 				duplicateId: '已有其他提供商使用这个 ID。',
 				duplicateRowsTitle: '提供商 ID 重复',
-				duplicateRowsHint: '运行时只使用每个 ID 的首行。请在这里逐行删除多余的行；每个按钮只删对应那一行及其自有凭据。',
-				dedupeRemove: '删除这一行',
+				duplicateRowsHint: '运行时只使用每个 ID 的首行。请为每组选择一个要保留的行；标记为删除的行会在点击「应用修复」时一次性移除，且只清除这些行自有的凭据。',
+				dedupeKeep: '保留这一行',
+				dedupeDelete: '将被删除',
+				dedupeUndecided: '请选择一行保留',
+				dedupeApply: '应用修复',
+				dedupeUndo: '撤销',
+				duplicateUnresolved: '请先在每个重复分组里选择一行保留，再应用修复。',
+				duplicateRepaired: '重复的提供商 ID 已修复。',
 				displayName: '显示名称',
 				baseUrl: 'API 地址',
 				protocol: 'API 协议',
@@ -242,7 +260,13 @@ window.__ModuleLoader__.load({
 				loadFailed: '配置读取失败。',
 				saveRefused: 'Host 拒绝了这次修改。刷新页面后重试。',
 				secretFailed: '配置已保存，但凭据写入失败。',
+				credentialSaveFailed: '配置已保存，但以下凭据无法写入。编辑面板已保留暂存的输入值；请在下方重试写入。',
+				retryCredentialSave: '重试凭据写入',
 				credentialCleanupFailed: '提供商配置已删除，但以下已保存凭据未能清除。配置删除与凭据清除非原子；可在下方重试清除，或到凭据中心手动清除。',
+				credentialRetainedBadge: '保留',
+				credentialToClearBadge: '待清除',
+				credentialCleanupRetained: '以下引用仍被其他提供商行使用（或属于凭据中心），已保留，不会删除。',
+				credentialCleanupDismiss: '知道了',
 				retryCredentialCleanup: '重试清除',
 				credentialCleanupDone: '残留凭据已清除。',
 				invalidName: '显示名称不能为空。',
@@ -375,6 +399,10 @@ window.__ModuleLoader__.load({
 .dp-dup-group { display: flex; flex-direction: column; gap: 4px; }
 .dp-dup-id { font-family: var(--dsw-alias-font-mono, monospace); font-size: 12px; overflow-wrap: anywhere; }
 .dp-dup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dp-dup-row-kept { background: var(--dsw-alias-bg-layer-1); border-radius: 8px; padding: 4px 6px; }
+.dp-dup-radio { flex: none; margin: 0; }
+.dp-dup-mark { color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
+.dp-dup-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
 .dp-dup-summary { flex: 1 1 180px; min-width: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
 .dp-ok { color: var(--dsw-alias-state-success-primary); font-size: 12px; }
 .dp-empty { padding: 14px; color: var(--dsw-alias-label-secondary); }
@@ -745,6 +773,25 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
+		 * Collect every credential reference the given provider list still reads.
+		 * Used before a retry clears residual references: a reference that a row
+		 * (for example a newly added row reusing the same id) reads now belongs to
+		 * that row and must not be unset.
+		 * @param {object[]} providers - current provider rows.
+		 * @returns {Set<string>} valid references in use.
+		 */
+		function credentialRefsInUse(providers) {
+			const used = new Set();
+			for (const entry of Array.isArray(providers) ? providers : []) {
+				if (entry === null || typeof entry !== 'object') continue;
+				const refs = credentialRefsOf(entry);
+				if (isCredentialRef(refs.credentialRef)) used.add(refs.credentialRef);
+				if (isCredentialRef(refs.extraCredentialRef)) used.add(refs.extraCredentialRef);
+			}
+			return used;
+		}
+
+		/**
 		 * Clone one provider spec so the panel edits a draft, not the stored value.
 		 * @param {object} spec - stored provider.
 		 * @returns {object} a detached draft.
@@ -893,6 +940,24 @@ window.__ModuleLoader__.load({
 			 * page keeps the names (never the values) and offers a retry.
 			 */
 			const [residualRefs, setResidualRefs] = useState([]);
+			/**
+			 * Residual references that turned out to be in use again (or shared), so
+			 * the retry kept them instead of deleting a value another row reads.
+			 */
+			const [retainedRefs, setRetainedRefs] = useState([]);
+			/**
+			 * Per duplicate id, the stored index of the row the user chose to keep.
+			 * The repair view edits this local draft and commits once; no per-row
+			 * configuration write can be refused by the Host's duplicate-id gate.
+			 */
+			const [repairChoices, setRepairChoices] = useState({});
+			/**
+			 * Credential writes that failed after the configuration write succeeded.
+			 * Only reference names and which staged field they came from are kept;
+			 * the values stay in `secret` / `accountId` in memory and are never
+			 * written to the configuration or a log.
+			 */
+			const [credentialSaveFailures, setCredentialSaveFailures] = useState([]);
 
 			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
 			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
@@ -954,6 +1019,7 @@ window.__ModuleLoader__.load({
 				setNotice(null);
 				setSecret('');
 				setAccountId('');
+				setCredentialSaveFailures([]);
 				setAddChooserOpen(false);
 				setDraft(draftOf(provider));
 				setOpenRow(index);
@@ -965,6 +1031,7 @@ window.__ModuleLoader__.load({
 				setDraft(null);
 				setSecret('');
 				setAccountId('');
+				setCredentialSaveFailures([]);
 				setError(null);
 				setAddChooserOpen(false);
 			}
@@ -986,6 +1053,7 @@ window.__ModuleLoader__.load({
 				setNotice(null);
 				setSecret('');
 				setAccountId('');
+				setCredentialSaveFailures([]);
 				setDraft(next);
 				setAddChooserOpen(false);
 				setOpenRow(null);
@@ -1111,6 +1179,7 @@ window.__ModuleLoader__.load({
 				setBusy(true);
 				setError(null);
 				setNotice(null);
+				setCredentialSaveFailures([]);
 				try {
 					const ok = await configForm.mutate([
 						{ op: 'set', path: ['providers'], value: nextProviders },
@@ -1121,17 +1190,39 @@ window.__ModuleLoader__.load({
 						setError(t('saveRefused'));
 						return;
 					}
-					let credentialFailure = false;
+					// A failed credential write must not discard what the user typed.
+					// The configuration is already persisted, so the panel stays open
+					// with only the staged values and their reference names (never the
+					// values in a config payload or a log) for an explicit retry.
+					const failures = [];
 					if (secret !== '') {
-						const response = await remote.credentials.set(stored.credentialRef, secret);
-						if (!response.ok) credentialFailure = true;
+						try {
+							const response = await remote.credentials.set(stored.credentialRef, secret);
+							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.credentialRef, field: 'secret' });
+						} catch (credentialError) {
+							failures.push({ ref: stored.credentialRef, field: 'secret' });
+						}
 					}
 					if (EXTRA_CREDENTIAL_KINDS.has(stored.kind) && accountId !== '') {
-						const response = await remote.credentials.set(stored.extraCredentialRef, accountId);
-						if (!response.ok) credentialFailure = true;
+						try {
+							const response = await remote.credentials.set(stored.extraCredentialRef, accountId);
+							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.extraCredentialRef, field: 'accountId' });
+						} catch (credentialError) {
+							failures.push({ ref: stored.extraCredentialRef, field: 'accountId' });
+						}
 					}
-					if (credentialFailure) setError(t('secretFailed'));
-					else setNotice(t('globalSaved'));
+					if (failures.length > 0) {
+						setCredentialSaveFailures(failures);
+						// The row now exists in the saved configuration: present it as the
+						// stored row (not the create form) so a later save cannot append a
+						// second row with the same id.
+						setDraft(draftOf(stored));
+						setOpenRow(draft.isNew === true ? nextProviders.length - 1 : openRow);
+						setCredentialTick((tick) => tick + 1);
+						return;
+					}
+					setError(null);
+					setNotice(t('globalSaved'));
 					setSecret('');
 					setAccountId('');
 					setOpenRow(null);
@@ -1140,6 +1231,47 @@ window.__ModuleLoader__.load({
 					setCredentialTick((tick) => tick + 1);
 				} catch (writeError) {
 					setError(t('saveRefused'));
+				} finally {
+					setBusy(false);
+				}
+			}
+
+			/**
+			 * Retry only the credential writes that failed after the configuration
+			 * was saved, using the values still staged in memory. The editor closes
+			 * and the staged values are discarded only when every write succeeds.
+			 * @returns {Promise<void>} settles after the retry attempt.
+			 */
+			async function retryCredentialSave() {
+				if (credentialSaveFailures.length === 0) return;
+				setBusy(true);
+				setError(null);
+				setNotice(null);
+				try {
+					const remaining = [];
+					for (const item of credentialSaveFailures) {
+						const staged = item.field === 'accountId' ? accountId : secret;
+						if (staged === '') {
+							remaining.push(item);
+							continue;
+						}
+						try {
+							const response = await remote.credentials.set(item.ref, staged);
+							if (response === null || response === undefined || response.ok !== true) remaining.push(item);
+						} catch (retryError) {
+							remaining.push(item);
+						}
+					}
+					setCredentialSaveFailures(remaining);
+					setCredentialTick((tick) => tick + 1);
+					if (remaining.length === 0) {
+						setSecret('');
+						setAccountId('');
+						setOpenRow(null);
+						setDraft(null);
+						setAddChooserOpen(false);
+						setNotice(t('globalSaved'));
+					}
 				} finally {
 					setBusy(false);
 				}
@@ -1190,6 +1322,7 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				setResidualRefs([]);
+				setRetainedRefs([]);
 				try {
 					const remaining = removeProviderAt(providers, index);
 					// defaultModels is keyed by provider id, so it is only dropped when
@@ -1241,8 +1374,12 @@ window.__ModuleLoader__.load({
 
 			/**
 			 * Retry the residual clears left by a failed provider deletion. The
-			 * configuration row is already gone; only its own reference names are
-			 * retried, and a full success clears the notice block.
+			 * configuration row is already gone, but the list may have gained a new
+			 * row since then that reads the same reference (for example re-adding
+			 * the id). Recompute every effective reference from the current
+			 * providers first: shared references and references a surviving row now
+			 * reads are retained and shown as such, and only the truly ownerless
+			 * ones are unset.
 			 * @returns {Promise<void>} settles after the retry attempt.
 			 */
 			async function retryCredentialCleanup() {
@@ -1251,10 +1388,80 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				try {
-					const failed = await clearCredentialRefs(residualRefs);
+					const inUse = credentialRefsInUse(providers);
+					const retained = new Set(retainedRefs);
+					const toClear = [];
+					for (const ref of residualRefs) {
+						if (isSharedRef(ref) || inUse.has(ref)) retained.add(ref);
+						else toClear.push(ref);
+					}
+					const failed = await clearCredentialRefs(toClear);
+					setRetainedRefs(Array.from(retained));
 					setResidualRefs(failed);
 					setCredentialTick((tick) => tick + 1);
 					if (failed.length === 0) setNotice(t('credentialCleanupDone'));
+				} finally {
+					setBusy(false);
+				}
+			}
+
+			/**
+			 * Commit the duplicate repair in one write. Each duplicate group keeps
+			 * exactly the row the user marked; every other row of that group is
+			 * removed in the same `providers` value, so the Host's duplicate-id
+			 * write gate sees a converged list no matter how many groups exist.
+			 * Credentials owned only by the removed rows are cleared afterwards,
+			 * with the same shared / surviving-reference filters as a single delete.
+			 * @returns {Promise<void>} settles after the write attempt.
+			 */
+			async function applyDuplicateRepair() {
+				const remove = new Set();
+				for (const id of duplicateIds) {
+					const indexes = [];
+					providers.forEach((provider, index) => {
+						if (provider !== null && typeof provider === 'object' && provider.id === id) indexes.push(index);
+					});
+					const chosen = repairChoices[id];
+					if (!Number.isInteger(chosen) || !indexes.includes(chosen)) {
+						setError(t('duplicateUnresolved'));
+						return;
+					}
+					for (const index of indexes) if (index !== chosen) remove.add(index);
+				}
+				const nextProviders = providers.filter((_, index) => !remove.has(index));
+				// Defense in depth: never send a candidate the Host gate would refuse.
+				if (duplicateProviderIds(nextProviders).length > 0) {
+					setError(t('duplicateUnresolved'));
+					return;
+				}
+				setBusy(true);
+				setError(null);
+				setNotice(null);
+				setResidualRefs([]);
+				setRetainedRefs([]);
+				try {
+					const ok = await configForm.mutate([{ op: 'set', path: ['providers'], value: nextProviders }]);
+					if (!ok) {
+						setError(t('saveRefused'));
+						return;
+					}
+					// defaultModels is keyed by provider id and every duplicate id keeps
+					// one row, so no key (and no defaultProvider id) becomes stale.
+					const inUse = credentialRefsInUse(nextProviders);
+					const refs = [];
+					for (const index of remove) {
+						const removedRefs = credentialRefsOf(providers[index]);
+						for (const ref of [removedRefs.credentialRef, removedRefs.extraCredentialRef]) {
+							if (isCredentialRef(ref) && !isSharedRef(ref) && !inUse.has(ref) && !refs.includes(ref)) refs.push(ref);
+						}
+					}
+					const failed = await clearCredentialRefs(refs);
+					setResidualRefs(failed);
+					setRepairChoices({});
+					setCredentialTick((tick) => tick + 1);
+					if (failed.length === 0) setNotice(t('duplicateRepaired'));
+				} catch (repairError) {
+					setError(t('saveRefused'));
 				} finally {
 					setBusy(false);
 				}
@@ -1412,25 +1619,62 @@ window.__ModuleLoader__.load({
 				];
 				for (const id of duplicateIds) {
 					const groupChildren = [h('div', { key: 'id', className: 'dp-dup-id' }, id)];
+					const chosen = repairChoices[id];
 					providers.forEach((provider, index) => {
 						if (provider === null || typeof provider !== 'object' || provider.id !== id) return;
-						groupChildren.push(h('div', { key: 'row-' + index, className: 'dp-dup-row' },
-							h('span', { className: 'dp-dup-summary' }, providerSummary(provider)),
-							h('button', {
-								id: 'dp-dup-remove-' + index,
-								type: 'button',
-								className: 'dp-btn dp-btn-danger',
+						const chosenHere = Number.isInteger(chosen) && chosen === index;
+						const marker = !Number.isInteger(chosen)
+							? t('dedupeUndecided')
+							: chosenHere ? t('dedupeKeep') : t('dedupeDelete');
+						groupChildren.push(h('label', { key: 'row-' + index, className: 'dp-dup-row' + (chosenHere ? ' dp-dup-row-kept' : '') },
+							h('input', {
+								id: 'dp-dup-keep-' + index,
+								type: 'radio',
+								name: 'dp-dup-keep-' + id,
+								className: 'dp-dup-radio',
+								checked: chosenHere,
 								disabled: busy || !writable,
-								onClick: () => { void deleteProvider(provider, index); }
-							}, t('dedupeRemove'))
+								onChange: () => setRepairChoices({ ...repairChoices, [id]: index })
+							}),
+							h('span', { className: 'dp-dup-summary' }, providerSummary(provider)),
+							h('span', { className: 'dp-dup-mark' }, marker)
 						));
 					});
 					children.push(h('div', { key: 'group-' + id, className: 'dp-dup-group' }, groupChildren));
 				}
+				children.push(h('div', { key: 'actions', className: 'dp-dup-actions' },
+					h('button', {
+						id: 'dp-dup-apply',
+						type: 'button',
+						className: 'dp-btn dp-btn-primary',
+						disabled: busy || !writable,
+						onClick: () => { void applyDuplicateRepair(); }
+					}, t('dedupeApply')),
+					h('button', {
+						id: 'dp-dup-undo',
+						type: 'button',
+						className: 'dp-btn',
+						disabled: busy || !writable || Object.keys(repairChoices).length === 0,
+						onClick: () => { setRepairChoices({}); setError(null); }
+					}, t('dedupeUndo'))
+				));
 				return h('div', { id: 'dp-duplicate-providers', className: 'dp-dup' }, children);
 			}
 
 			const duplicateNotice = duplicateIds.length === 0 ? null : duplicateRepairView();
+
+			/**
+			 * Split the residual list against the *current* provider rows. A
+			 * reference that a surviving row now reads (or that belongs to the
+			 * credential center) is shown as retained, never as a pending delete,
+			 * so a retry cannot revoke a value a new row just started using.
+			 */
+			const refsInUseNow = credentialRefsInUse(providers);
+			const activeResidualRefs = residualRefs.filter((ref) => !isSharedRef(ref) && !refsInUseNow.has(ref));
+			const retainedResidualRefs = Array.from(new Set([
+				...retainedRefs,
+				...residualRefs.filter((ref) => isSharedRef(ref) || refsInUseNow.has(ref))
+			]));
 
 			/**
 			 * Build the one-line status row a credential field always carries below its
@@ -1522,6 +1766,27 @@ window.__ModuleLoader__.load({
 							onClick: () => setDraft({ ...spec, models: spec.models.filter((_, position) => position !== index) })
 						}, '🗑')
 					));
+			}
+
+			/**
+			 * Build the block shown while a saved configuration still has staged
+			 * credential writes to retry. Only reference names are rendered; the
+			 * staged values stay in the password inputs and in component state.
+			 * @returns {object|null} React element tree, or null when nothing failed.
+			 */
+			function credentialSaveFailureBlock() {
+				if (credentialSaveFailures.length === 0) return null;
+				return h('div', { id: 'dp-credential-save-failed', className: 'dp-error' },
+					h('div', null, t('credentialSaveFailed')),
+					h('div', { className: 'dp-residual-refs' }, credentialSaveFailures.map((item) => h('code', { key: item.field + ':' + item.ref }, item.ref))),
+					h('button', {
+						id: 'dp-retry-credential-save',
+						type: 'button',
+						className: 'dp-btn',
+						disabled: busy || !writable,
+						onClick: () => { void retryCredentialSave(); }
+					}, t('retryCredentialSave'))
+				);
 			}
 
 			/**
@@ -1618,6 +1883,7 @@ window.__ModuleLoader__.load({
 							}, t('addModel'))
 						)
 					),
+					credentialSaveFailureBlock(),
 					error !== null ? h('div', { className: 'dp-error' }, error) : null,
 					h('div', { className: 'dp-footer' },
 						h('button', {
@@ -1737,6 +2003,7 @@ window.__ModuleLoader__.load({
 							}, t('addModel'))
 						)
 					),
+					credentialSaveFailureBlock(),
 					error !== null ? h('div', { className: 'dp-error' }, error) : null,
 					h('div', { className: 'dp-footer' },
 						h('button', {
@@ -1796,10 +2063,36 @@ window.__ModuleLoader__.load({
 					)
 				),
 				credentialError !== null ? h('div', { className: 'dp-error' }, credentialError) : null,
-				residualRefs.length === 0 ? null : h('div', { id: 'dp-residual-credentials', className: 'dp-error' },
-					h('div', null, t('credentialCleanupFailed')),
-					h('div', { className: 'dp-residual-refs' }, residualRefs.map((ref) => h('code', { key: ref }, ref))),
-					h('button', {
+				activeResidualRefs.length === 0 && retainedResidualRefs.length === 0 ? null : h('div', {
+					id: 'dp-residual-credentials',
+					className: activeResidualRefs.length > 0 ? 'dp-error' : 'dp-ok'
+				},
+					activeResidualRefs.length === 0 ? null : h('div', null, t('credentialCleanupFailed')),
+					activeResidualRefs.length === 0 ? null : h('div', { className: 'dp-residual-refs' }, activeResidualRefs.map((ref) => h('span', { key: 'active-' + ref },
+						h('code', null, ref),
+						' ',
+						h('span', { className: 'dp-dup-mark' }, t('credentialToClearBadge'))
+					))),
+					retainedResidualRefs.length === 0 ? null : h('div', null,
+						h('div', null, t('credentialCleanupRetained')),
+						h('div', { id: 'dp-retained-credentials', className: 'dp-residual-refs' }, retainedResidualRefs.map((ref) => h('span', { key: 'retained-' + ref },
+							h('code', null, ref),
+							' ',
+							h('span', { className: 'dp-dup-mark' }, t('credentialRetainedBadge'))
+						))),
+						h('button', {
+							id: 'dp-retained-dismiss',
+							type: 'button',
+							className: 'dp-btn',
+							disabled: busy || !writable,
+							onClick: () => {
+								setRetainedRefs([]);
+								setResidualRefs(residualRefs.filter((ref) => !retainedResidualRefs.includes(ref)));
+							}
+						}, t('credentialCleanupDismiss'))
+					),
+					activeResidualRefs.length === 0 ? null : h('button', {
+						id: 'dp-retry-cleanup',
 						type: 'button',
 						className: 'dp-btn',
 						disabled: busy || !writable,

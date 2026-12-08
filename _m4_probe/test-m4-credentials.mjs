@@ -208,10 +208,32 @@ function createHarness(snapshotValue, configuredRefs, unsetBehavior) {
   const describeCalls = [];
   let face = null;
   const behavior = unsetBehavior ?? (() => ({ ok: true }));
+  const listeners = new Set();
+  const publish = () => { for (const listener of listeners) listener(); };
   const ctx = {
     effect: (factory) => { const cleanup = factory(); return () => { if (typeof cleanup === 'function') cleanup(); }; },
     locale: { bind: () => (key) => 'T:' + key, register: () => () => {} },
-    configForms: { get: () => ({ getSnapshot: () => snapshot, subscribe: () => () => {}, mutate: async (ops) => { mutateOps.push(ops); return true; } }) },
+    configForms: {
+      get: () => ({
+        getSnapshot: () => snapshot,
+        subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        mutate: async (ops) => {
+          mutateOps.push(ops);
+          const next = { ...snapshot.value };
+          for (const op of ops) {
+            if (op.op === 'set' && Array.isArray(op.path) && op.path.length === 1) next[op.path[0]] = op.value;
+          }
+          // A real store refuses a candidate the Host write gate rejects. The
+          // retry path now re-reads the current providers, so the probe has to
+          // apply successful writes just like the settings page.
+          const problem = isFn(host, 'validateProviderList') ? host.validateProviderList(next.providers) : undefined;
+          if (problem !== undefined) return false;
+          snapshot.value = next;
+          publish();
+          return true;
+        }
+      })
+    },
     remote: {
       credentials: {
         describe: async (refs) => {

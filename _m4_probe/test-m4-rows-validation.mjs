@@ -158,20 +158,27 @@ function createHarness(initialValue, unsetBehavior) {
 	const describeCalls = [];
 	const behavior = unsetBehavior ?? (() => ({ ok: true }));
 	let face = null;
+	const listeners = new Set();
+	const publish = () => { for (const listener of listeners) listener(); };
 	const ctx = {
 		effect: (factory) => { const cleanup = factory(); return () => { if (typeof cleanup === 'function') cleanup(); }; },
 		locale: { bind: () => (key) => 'T:' + key, register: () => () => {} },
 		configForms: {
 			get: () => ({
 				getSnapshot: () => snapshot,
-				subscribe: () => () => {},
+				subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
 				mutate: async (ops) => {
 					mutateOps.push(ops);
 					const next = { ...snapshot.value };
 					for (const op of ops) {
 						if (op.op === 'set' && Array.isArray(op.path) && op.path.length === 1) next[op.path[0]] = op.value;
 					}
+					// The Host write gate is part of this page's contract: a candidate
+					// that still repeats an id is refused, never stored.
+					const problem = isFn(host, 'validateProviderList') ? host.validateProviderList(next.providers) : undefined;
+					if (problem !== undefined) return false;
 					snapshot.value = next;
+					publish();
 					return true;
 				}
 			})
@@ -309,7 +316,7 @@ if (isFn(host, 'providerCredentialRefsFor')) {
 		}
 	}
 
-	/* ---- #5 repair view: list duplicates with row summaries and delete row by row ---- */
+	/* ---- #5 repair view: choose one row per duplicate group, apply once ---- */
 	{
 		const rows = [
 			providerRow('acme', 'Alpha Acme'),
@@ -323,25 +330,37 @@ if (isFn(host, 'providerCredentialRefsFor')) {
 		const notice = byId(tree, 'dp-duplicate-providers');
 		check('#5 duplicate ids produce the repair view', notice !== undefined, 'dp-duplicate-providers');
 		check('#5 the repair view summarises every duplicate row', notice !== undefined && ['Alpha Acme', 'Beta Acme', 'Gamma Acme'].every((name) => textOf(notice).includes(name)), textOf(notice ?? tree).slice(0, 400));
-		const dupDeletes = findAll(tree, (node) => node.type === 'button' && typeof node.props?.id === 'string' && node.props.id.startsWith('dp-dup-remove-'));
-		check('#5 the repair view offers one delete per duplicate row', dupDeletes.length === 3, 'n=' + dupDeletes.length);
-		if (dupDeletes.length === 3) {
-			byId(tree, 'dp-dup-remove-2')?.props.onClick();
+		const markers = findAll(tree, (node) => node.type === 'input' && typeof node.props?.id === 'string' && node.props.id.startsWith('dp-dup-keep-'));
+		check('#5 the repair view offers one keep-marker per duplicate row', markers.length === 3, 'n=' + markers.length);
+		check('#5 the repair view applies the whole repair at once, not per row', byId(tree, 'dp-dup-apply') !== undefined && findAll(tree, (node) => node.type === 'button' && typeof node.props?.id === 'string' && node.props.id.startsWith('dp-dup-remove-')).length === 0);
+		if (markers.length === 3) {
+			/* Applying before every group is marked must not write anything. */
+			byId(tree, 'dp-dup-apply')?.props.onClick();
+			await sleep(10);
+			tree = harness.render();
+			check('#5 an unresolved repair is refused before the write gate', textOf(tree).includes('T:duplicateUnresolved') && harness.mutateOps.length === 0, JSON.stringify({ text: textOf(tree).slice(0, 200), writes: harness.mutateOps.length }));
+
+			/* The local marks can be undone before they are committed. */
+			byId(tree, 'dp-dup-keep-1')?.props.onChange();
+			await sleep(5);
+			tree = harness.render();
+			check('#5 marking a row shows it as kept', textOf(tree).includes('T:dedupeKeep'), textOf(tree).slice(0, 300));
+			byId(tree, 'dp-dup-undo')?.props.onClick();
+			await sleep(5);
+			tree = harness.render();
+			check('#5 undo clears the local marks without a write', textOf(tree).includes('T:dedupeUndecided') && !textOf(tree).includes('T:dedupeKeep') && harness.mutateOps.length === 0, JSON.stringify({ text: textOf(tree).slice(0, 300), writes: harness.mutateOps.length }));
+
+			byId(tree, 'dp-dup-keep-1')?.props.onChange();
+			await sleep(5);
+			tree = harness.render();
+			byId(tree, 'dp-dup-apply')?.props.onClick();
 			await sleep(20);
 			tree = harness.render();
 			await sleep(10);
 			tree = harness.render();
-			let saved = harness.mutateOps.at(-1)?.find((op) => op.path?.[0] === 'providers')?.value ?? [];
-			check('#5 repair view first delete drops only that row', saved.length === 2 && saved.map((row) => row.displayName).join(',') === 'Alpha Acme,Beta Acme', JSON.stringify(saved.map((row) => row.displayName)));
-			check('#5 repair view stays visible while duplicates remain', byId(tree, 'dp-duplicate-providers') !== undefined);
-			byId(tree, 'dp-dup-remove-1')?.props.onClick();
-			await sleep(20);
-			tree = harness.render();
-			await sleep(10);
-			tree = harness.render();
-			saved = harness.mutateOps.at(-1)?.find((op) => op.path?.[0] === 'providers')?.value ?? [];
-			check('#5 repair view deletes row by row down to one', saved.length === 1 && saved[0]?.displayName === 'Alpha Acme', JSON.stringify(saved.map((row) => row.displayName)));
-			check('#5 repair view disappears once the duplicate is resolved', byId(tree, 'dp-duplicate-providers') === undefined);
+			const saved = harness.mutateOps.at(-1)?.find((op) => op.path?.[0] === 'providers')?.value ?? [];
+			check('#5 the repair is one write that keeps only the marked row', harness.mutateOps.length === 1 && saved.length === 1 && saved[0]?.displayName === 'Beta Acme', JSON.stringify({ writes: harness.mutateOps.length, saved: saved.map((row) => row.displayName) }));
+			check('#5 the repair view disappears once the duplicate is resolved', byId(tree, 'dp-duplicate-providers') === undefined);
 			/* The list is now valid, so the ordinary save path must accept it. */
 			const edit = byText(tree, 'T:edit');
 			if (edit !== undefined) {
@@ -356,7 +375,7 @@ if (isFn(host, 'providerCredentialRefsFor')) {
 					await sleep(20);
 					tree = harness.render();
 					const savedList = harness.mutateOps.at(-1)?.find((op) => op.path?.[0] === 'providers')?.value ?? [];
-					check('#5 the deduped list saves through the normal path', harness.mutateOps.length === before + 1 && savedList.length === 1 && savedList[0]?.displayName === 'Alpha Acme', JSON.stringify({ ops: harness.mutateOps.length, before, savedList: savedList.map((row) => row.displayName) }));
+					check('#5 the deduped list saves through the normal path', harness.mutateOps.length === before + 1 && savedList.length === 1 && savedList[0]?.displayName === 'Beta Acme', JSON.stringify({ ops: harness.mutateOps.length, before, savedList: savedList.map((row) => row.displayName) }));
 					check('#5 save on the deduped list is not refused', !textOf(tree).includes('T:saveRefused'), textOf(tree).slice(0, 300));
 				}
 			}
