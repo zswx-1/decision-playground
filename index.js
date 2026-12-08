@@ -278,12 +278,16 @@ export const EXTRA_CREDENTIAL_KINDS = Object.freeze({ clef: true });
  * @returns {{credentialRef: string, extraCredentialRef?: string}} reference names.
  */
 export function providerCredentialRefs(kind, id) {
-	const builtin = BUILTIN_CREDENTIAL_REFS[kind];
+	const builtin = typeof kind === "string" && Object.hasOwn(BUILTIN_CREDENTIAL_REFS, kind)
+		? BUILTIN_CREDENTIAL_REFS[kind]
+		: undefined;
 	if (builtin !== undefined && builtin.id === id) {
 		return { credentialRef: builtin.credentialRef, extraCredentialRef: builtin.extraCredentialRef };
 	}
 	const refs = { credentialRef: apiKeyRef(id) };
-	if (EXTRA_CREDENTIAL_KINDS[kind] === true) refs.extraCredentialRef = accountIdRef(id);
+	if (typeof kind === "string" && Object.hasOwn(EXTRA_CREDENTIAL_KINDS, kind) && EXTRA_CREDENTIAL_KINDS[kind] === true) {
+		refs.extraCredentialRef = accountIdRef(id);
+	}
 	return refs;
 }
 
@@ -327,7 +331,9 @@ export function providerCredentialRefsFor(spec) {
 	if (spec === null || typeof spec !== "object") return { credentialRef: undefined };
 	const kind = spec.kind;
 	const id = providerIdOf(spec);
-	const builtin = BUILTIN_CREDENTIAL_REFS[kind];
+	const builtin = typeof kind === "string" && Object.hasOwn(BUILTIN_CREDENTIAL_REFS, kind)
+		? BUILTIN_CREDENTIAL_REFS[kind]
+		: undefined;
 	if (builtin !== undefined && builtin.id === id) {
 		return { credentialRef: builtin.credentialRef, extraCredentialRef: builtin.extraCredentialRef };
 	}
@@ -336,7 +342,7 @@ export function providerCredentialRefsFor(spec) {
 		? spec.credentialRef
 		: (derivable ? apiKeyRef(id) : undefined);
 	const refs = { credentialRef };
-	if (EXTRA_CREDENTIAL_KINDS[kind] === true) {
+	if (typeof kind === "string" && Object.hasOwn(EXTRA_CREDENTIAL_KINDS, kind) && EXTRA_CREDENTIAL_KINDS[kind] === true) {
 		refs.extraCredentialRef = isCredentialRefName(spec.extraCredentialRef) && !isSharedCredentialRef(spec.extraCredentialRef)
 			? spec.extraCredentialRef
 			: (derivable ? accountIdRef(id) : undefined);
@@ -351,11 +357,12 @@ export function providerCredentialRefsFor(spec) {
  * @returns {string} a unique, URL-safe id.
  */
 export function providerIdFromName(name, taken) {
-	const base = String(name === undefined || name === null ? "" : name)
+	let base = String(name === undefined || name === null ? "" : name)
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
 		.replace(/^-+|-+$/g, "")
 		.slice(0, 40) || "provider";
+	if (!/^[a-z]/.test(base)) base = `p-${base}`.slice(0, 40);
 	const used = new Set(taken === undefined ? [] : taken);
 	if (!used.has(base)) return base;
 	for (let index = 2; ; index += 1) {
@@ -622,11 +629,30 @@ export function joinUrl(baseUrl, endpoint) {
 	if (tail === "") return head;
 	const headSegments = head.split("/");
 	const firstTail = tail.split("/")[0];
-	if (firstTail !== "" && headSegments[headSegments.length - 1] === firstTail) {
+	const hasOriginOnly = /^https?:\/\//i.test(head) && headSegments.length <= 3;
+	if (!hasOriginOnly && firstTail !== "" && headSegments[headSegments.length - 1] === firstTail) {
 		tail = tail.slice(firstTail.length).replace(/^\/+/, "");
 	}
 	const joined = tail === "" ? head : `${head}/${tail}`;
 	return joined.replace(/([^:])\/{2,}/g, "$1/");
+}
+
+/**
+ * Validate one path-segment substitution value (`{model}` or `{accountId}`).
+ * Rejects path separators, dot-segments, query/fragment delimiters, percent
+ * escapes, whitespace, and control characters so a caller-supplied model id
+ * cannot traverse or inject query parameters into an authenticated endpoint.
+ * @param {string} label - human label for diagnostics.
+ * @param {string} value - trimmed substitution value.
+ * @throws {DecisionError} `bad-config` when the value cannot safely occupy one path segment.
+ */
+function assertSafePathSegment(label, value) {
+	if (/[\s]/.test(value)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Model or account id contains whitespace and cannot be used in a URL path");
+	}
+	if (value === "." || value === ".." || /[/?#\\%\x00-\x1f\x7f]/.test(value)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, `${label} contains characters that cannot be used in a URL path segment`);
+	}
 }
 
 /**
@@ -649,15 +675,25 @@ export function expandEndpoint(template, values = {}) {
 	}
 	const model = values.model;
 	const accountId = values.accountId;
-	if (text.includes("{model}") && !isNonEmptyString(model)) {
-		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Endpoint needs {model} but no model was selected");
+	let trimmedModel = "";
+	if (text.includes("{model}")) {
+		if (!isNonEmptyString(model)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Endpoint needs {model} but no model was selected");
+		}
+		trimmedModel = model.trim();
+		assertSafePathSegment("Model id", trimmedModel);
 	}
-	if (text.includes("{accountId}") && !isNonEmptyString(accountId)) {
-		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Endpoint needs {accountId} but the provider has no account credential");
+	let trimmedAccountId = "";
+	if (text.includes("{accountId}")) {
+		if (!isNonEmptyString(accountId)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Endpoint needs {accountId} but the provider has no account credential");
+		}
+		trimmedAccountId = accountId.trim();
+		assertSafePathSegment("Account id", trimmedAccountId);
 	}
 	const substituted = text
-		.replace(/\{model\}/g, String(model).trim())
-		.replace(/\{accountId\}/g, String(accountId).trim());
+		.replace(/\{model\}/g, trimmedModel)
+		.replace(/\{accountId\}/g, trimmedAccountId);
 	if (/[\s]/.test(substituted)) {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Model or account id contains whitespace and cannot be used in a URL path");
 	}
@@ -971,7 +1007,9 @@ export function classifyHttpFailure(status, details = {}) {
  * @returns {{retry: boolean, delayMs: number}} the decision and its wait.
  */
 export function retryDecision(input) {
-	const policyName = isObject(RETRY_POLICIES[input.policy]) ? input.policy : "default";
+	const policyName = typeof input.policy === "string" && Object.hasOwn(RETRY_POLICIES, input.policy)
+		? input.policy
+		: "default";
 	const plan = RETRY_POLICIES[policyName];
 	const attempt = Number.isFinite(input.attempt) && input.attempt > 0 ? input.attempt : 1;
 	if (!RETRYABLE_CODES.has(input.code)) return { retry: false, delayMs: 0 };
@@ -1419,10 +1457,11 @@ export async function runDecision(request, options = {}) {
 	const providerId = String(spec.id);
 	const defaultModels = isObject(settings.defaultModels) ? settings.defaultModels : {};
 	const catalogModel = Array.isArray(spec.models) && isObject(spec.models[0]) && isNonEmptyString(spec.models[0].id) ? spec.models[0].id.trim() : "";
+	const rememberedModel = Object.hasOwn(defaultModels, providerId) ? defaultModels[providerId] : undefined;
 	const model = isNonEmptyString(request.model)
 		? request.model.trim()
-		: isNonEmptyString(defaultModels[providerId])
-			? defaultModels[providerId].trim()
+		: isNonEmptyString(rememberedModel)
+			? rememberedModel.trim()
 			: catalogModel;
 	if (model === "") {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, `No model is selected for provider "${providerId}"`);
@@ -1464,7 +1503,9 @@ export async function runDecision(request, options = {}) {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No fetch implementation is available");
 	}
 	const sleep = typeof settings.sleep === "function" ? settings.sleep : undefined;
-	const policy = isObject(RETRY_POLICIES[spec.retryPolicy]) ? spec.retryPolicy : "default";
+	const policy = typeof spec.retryPolicy === "string" && Object.hasOwn(RETRY_POLICIES, spec.retryPolicy)
+		? spec.retryPolicy
+		: "default";
 	const secrets = [key, accountId].filter((secret) => isNonEmptyString(secret));
 	const started = Date.now();
 	let attempts = 0;

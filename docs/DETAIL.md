@@ -55,7 +55,7 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 | 预设 | kind | API 地址 | 端点路径 | 模型目录 |
 |---|---|---|---|---|
 | Jev · TypeSafe | `jev` | `https://api.typesafe.ai` | `/v1/systemone` | `jev-latest`、`jev-1.14.0` |
-| Clef · Cloudflare | `clef` | `https://api.cloudflare.com/client/v4` | `/accounts/{accountId}/ai/run/@cf/cloudflare/clef` | `clef`、`clef-flash`、`clef-omni` |
+| Clef · Cloudflare | `clef` | `https://api.cloudflare.com/client/v4` | `/accounts/{accountId}/ai/run/@cf/cloudflare/{model}` | `clef`、`clef-flash`、`clef-omni` |
 
 - Provider ID 由预设名自动生成**不重复**的建议值（列表里已有 `jev` / `clef` 时得到 `jev-2` / `clef-2`），可改；「以小写字母开头、`a-z0-9._-`」的校验不变，与现有 id 重复时仍拒绝保存。
 - 预设只是预填；选 `Clef · Cloudflare` 时表单会多出 Account ID 字段（端点含 `{accountId}`），保存后进入折叠行列表，后续编辑仍旧用折叠行 + 编辑面板。

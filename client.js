@@ -96,12 +96,13 @@ window.__ModuleLoader__.load({
 				modelId: 'Model id',
 				addModel: '＋ Add model',
 				removeModel: 'Delete model',
-				noModels: 'No models yet. The model menu on the panel stays empty until one is added.',
+				noModelsEditor: 'No models yet. The model menu on the panel stays empty until one is added.',
 				noProviders: 'No providers yet. Add one below.',
 				builtin: 'Built-in',
 				custom: 'Custom',
 				deleteConfirm: 'Delete this provider? Its saved credentials are removed too.',
 				saving: 'Saving…',
+				loading: 'Loading configuration…',
 				loaded: 'Configuration is read-only in this deployment.',
 				unavailable: 'The Host is not serving this plugin configuration, so the page cannot be edited.',
 				loadFailed: 'Configuration could not be loaded.',
@@ -251,12 +252,13 @@ window.__ModuleLoader__.load({
 				modelId: '模型 id',
 				addModel: '＋ 添加模型',
 				removeModel: '删除模型',
-				noModels: '还没有模型。添加之前，主面板的模型菜单是空的。',
+				noModelsEditor: '还没有模型。添加之前，主面板的模型菜单是空的。',
 				noProviders: '还没有提供商。在下方添加一个。',
 				builtin: '内置',
 				custom: '自定义',
 				deleteConfirm: '删除这个提供商？它保存的凭据也会一并清除。',
 				saving: '正在保存…',
+				loading: '正在读取配置…',
 				loaded: '当前部署下这份配置只读。',
 				unavailable: 'Host 没有提供这个插件的配置，页面无法编辑。',
 				loadFailed: '配置读取失败。',
@@ -369,7 +371,7 @@ window.__ModuleLoader__.load({
 .dp-state { display: inline-flex; align-items: center; gap: 5px; color: var(--dsw-alias-label-secondary); font-size: 12px; min-width: 0; }
 .dp-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--dsw-alias-state-idle-primary); }
 .dp-dot-on { background: var(--dsw-alias-state-success-primary); }
-.dp-dot-env { background: var(--dsw-alias-state-warn-primary); }
+.dp-dot-env { background: var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-warning-primary)); }
 .dp-actions { display: flex; gap: 6px; flex: none; }
 .dp-btn { font: inherit; padding: 4px 10px; border-radius: 7px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-button-tool-bar-fill); color: var(--dsw-alias-label-primary); cursor: pointer; white-space: nowrap; }
 .dp-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
@@ -398,8 +400,8 @@ window.__ModuleLoader__.load({
 .dp-error { color: var(--dsw-alias-state-error-primary); font-size: 12px; overflow-wrap: anywhere; }
 .dp-residual-refs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
 .dp-residual-refs code { font-size: 11px; }
-.dp-dup { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--dsw-alias-state-warning-primary); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
-.dp-dup-title { font-weight: 600; color: var(--dsw-alias-state-warning-primary); }
+.dp-dup { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-warning-primary)); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); }
+.dp-dup-title { font-weight: 600; color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-state-warning-primary)); }
 .dp-dup-group { display: flex; flex-direction: column; gap: 4px; }
 .dp-dup-id { font-family: var(--dsw-alias-font-mono, monospace); font-size: 12px; overflow-wrap: anywhere; }
 .dp-dup-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -673,7 +675,9 @@ window.__ModuleLoader__.load({
 		 */
 		function isBuiltinRow(spec) {
 			if (spec === undefined || spec === null || typeof spec.id !== 'string') return false;
-			const builtin = BUILTIN_CREDENTIAL_REFS[spec.kind];
+			const builtin = typeof spec.kind === 'string' && Object.hasOwn(BUILTIN_CREDENTIAL_REFS, spec.kind)
+				? BUILTIN_CREDENTIAL_REFS[spec.kind]
+				: undefined;
 			if (builtin !== undefined) return spec.id === builtin.id;
 			return BUILTIN_KINDS.has(spec.kind) && spec.id === spec.kind;
 		}
@@ -686,11 +690,12 @@ window.__ModuleLoader__.load({
 		 * @returns {string} a unique provider id.
 		 */
 		function providerIdFromName(name, taken) {
-			const base = String(name === undefined || name === null ? '' : name)
+			let base = String(name === undefined || name === null ? '' : name)
 				.toLowerCase()
 				.replace(/[^a-z0-9]+/g, '-')
 				.replace(/^-+|-+$/g, '')
 				.slice(0, 40) || 'provider';
+			if (!/^[a-z]/.test(base)) base = ('p-' + base).slice(0, 40);
 			const used = new Set(taken === undefined ? [] : taken);
 			if (!used.has(base)) return base;
 			for (let index = 2; ; index += 1) {
@@ -761,7 +766,9 @@ window.__ModuleLoader__.load({
 		 * @returns {{credentialRef: string|undefined, extraCredentialRef: string|undefined}} refs.
 		 */
 		function credentialRefsOf(spec) {
-			const builtin = BUILTIN_CREDENTIAL_REFS[spec.kind];
+			const builtin = typeof spec.kind === 'string' && Object.hasOwn(BUILTIN_CREDENTIAL_REFS, spec.kind)
+				? BUILTIN_CREDENTIAL_REFS[spec.kind]
+				: undefined;
 			if (builtin !== undefined && spec.id === builtin.id) {
 				return { credentialRef: builtin.credentialRef, extraCredentialRef: builtin.extraCredentialRef };
 			}
@@ -807,12 +814,31 @@ window.__ModuleLoader__.load({
 				displayName: spec.displayName,
 				baseUrl: spec.baseUrl,
 				endpoint: spec.endpoint,
+				authHeader: typeof spec.authHeader === 'string' ? spec.authHeader : undefined,
 				retryPolicy: spec.retryPolicy === undefined ? 'default' : spec.retryPolicy,
 				credentialRef: spec.credentialRef,
 				extraCredentialRef: spec.extraCredentialRef,
 				models: Array.isArray(spec.models) ? spec.models.map((entry) => ({ label: entry.label, id: entry.id })) : [],
 				isNew: false
 			};
+		}
+
+		/**
+		 * Keep the first row of each provider id (matching the Host's `dedupeProviders`)
+		 * for selectors that should not render duplicate options or keys.
+		 * @param {object[]} providers - stored provider rows.
+		 * @returns {object[]} deduplicated provider rows.
+		 */
+		function dedupeProvidersById(providers) {
+			const seen = new Set();
+			const kept = [];
+			for (const spec of Array.isArray(providers) ? providers : []) {
+				if (spec === null || typeof spec !== 'object' || typeof spec.id !== 'string') continue;
+				if (seen.has(spec.id)) continue;
+				seen.add(spec.id);
+				kept.push(spec);
+			}
+			return kept;
 		}
 
 		/**
@@ -976,6 +1002,11 @@ window.__ModuleLoader__.load({
 			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
 			const writable = snapshot === undefined ? false : snapshot.writable === true;
 			const timeoutMs = value !== undefined && typeof value.timeoutMs === 'number' ? value.timeoutMs : 30000;
+			const [timeoutInput, setTimeoutInput] = useState(() => String(timeoutMs));
+
+			useEffect(() => {
+				setTimeoutInput(String(timeoutMs));
+			}, [timeoutMs]);
 
 			// Every provider row shows its credential state, so the page reads all references
 			// at once plus the draft's own references while a panel is open. The state is
@@ -1230,6 +1261,7 @@ window.__ModuleLoader__.load({
 							id: entry.id.trim()
 						}))
 				};
+				if (typeof draft.authHeader === 'string' && draft.authHeader.trim() !== '') stored.authHeader = draft.authHeader.trim();
 				if (extraRef !== undefined) stored.extraCredentialRef = extraRef;
 
 				// Row identity is the stored index: an existing row is replaced at
@@ -1253,8 +1285,9 @@ window.__ModuleLoader__.load({
 				if (keptModel === '') delete nextDefaultModels[stored.id];
 				else nextDefaultModels[stored.id] = keptModel;
 
-				const defaultProvider = value !== undefined && typeof value.defaultProvider === 'string' && value.defaultProvider !== ''
-					? value.defaultProvider
+				const currentDefault = value !== undefined && typeof value.defaultProvider === 'string' ? value.defaultProvider : '';
+				const defaultProvider = currentDefault !== '' && nextProviders.some((entry) => entry !== null && typeof entry === 'object' && entry.id === currentDefault)
+					? currentDefault
 					: stored.id;
 
 				// One operation generation per save. Cancelling, switching rows, or
@@ -1314,11 +1347,7 @@ window.__ModuleLoader__.load({
 					}
 					setError(null);
 					setNotice(t('globalSaved'));
-					setSecret('');
-					setAccountId('');
-					setOpenRow(null);
-					setDraft(null);
-					setAddChooserOpen(false);
+					resetEditorState();
 					setCredentialTick((tick) => tick + 1);
 				} catch (writeError) {
 					if (isCurrentOperation(token)) setError(t('saveRefused'));
@@ -1392,11 +1421,7 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					if (remaining.length === 0) {
-						setSecret('');
-						setAccountId('');
-						setOpenRow(null);
-						setDraft(null);
-						setAddChooserOpen(false);
+						resetEditorState();
 						setNotice(t('globalSaved'));
 					}
 				} finally {
@@ -1475,11 +1500,12 @@ window.__ModuleLoader__.load({
 					const idStillUsed = remaining.some((entry) => entry !== null && typeof entry === 'object' && entry.id === provider.id);
 					const nextDefaultModels = { ...defaultModels };
 					if (!idStillUsed) delete nextDefaultModels[provider.id];
-					const nextDefault = value !== undefined && value.defaultProvider === provider.id && !idStillUsed
+					const currentDefault = value !== undefined && typeof value.defaultProvider === 'string' ? value.defaultProvider : '';
+					const nextDefault = currentDefault === provider.id && !idStillUsed
 						? (remaining.length === 0 || remaining[0] === null || typeof remaining[0] !== 'object'
 							? ''
 							: (typeof remaining[0].id === 'string' ? remaining[0].id : ''))
-						: value.defaultProvider;
+						: currentDefault;
 					const ok = await configForm.mutate([
 						{ op: 'set', path: ['providers'], value: remaining },
 						{ op: 'set', path: ['defaultModels'], value: nextDefaultModels },
@@ -1511,7 +1537,9 @@ window.__ModuleLoader__.load({
 					const failed = await clearCredentialRefs(refs);
 					mergeResidualOutcome(refs, failed, remaining);
 					setCredentialTick((tick) => tick + 1);
-					if (failed.length === 0 && editorClosed === false) setNotice(t('credentialCleared'));
+					if (failed.length === 0 && editorClosed === false) {
+						setNotice(refs.length > 0 ? t('credentialCleared') : t('globalSaved'));
+					}
 				} catch (deleteError) {
 					setError(t('saveRefused'));
 				} finally {
@@ -1643,17 +1671,22 @@ window.__ModuleLoader__.load({
 			 * Commit one global field through the same ordered form queue.
 			 * @param {string} field - configuration field name.
 			 * @param {unknown} fieldValue - the value to store.
-			 * @returns {Promise<void>} settles after the write attempt.
+			 * @returns {Promise<boolean>} true when the Host accepted the write.
 			 */
 			async function commitGlobal(field, fieldValue) {
 				setError(null);
 				setNotice(null);
 				try {
 					const ok = await configForm.mutate([{ op: 'set', path: [field], value: fieldValue }]);
-					if (!ok) setError(t('saveRefused'));
-					else setNotice(t('globalSaved'));
+					if (!ok) {
+						setError(t('saveRefused'));
+						return false;
+					}
+					setNotice(t('globalSaved'));
+					return true;
 				} catch (globalError) {
 					setError(t('saveRefused'));
+					return false;
 				}
 			}
 
@@ -1664,12 +1697,19 @@ window.__ModuleLoader__.load({
 				setDraft({ ...spec, models });
 			}
 
-			if (snapshot === undefined || snapshot.status === 'loading') {
+			if (snapshot === undefined) {
 				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-empty' }, t('loadFailed')));
+			}
+			if (snapshot.status === 'loading') {
+				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-empty' }, t('loading')));
 			}
 			if (snapshot.status === 'unavailable') {
 				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-hint' }, t('unavailable')));
 			}
+
+			const uniqueProviders = dedupeProvidersById(providers);
+			const currentDefaultProvider = value !== undefined && typeof value.defaultProvider === 'string' ? value.defaultProvider : '';
+			const hasValidDefaultProvider = currentDefaultProvider !== '' && uniqueProviders.some((provider) => provider.id === currentDefaultProvider);
 
 			const globalRow = h('div', { className: 'dp-card' },
 				h('div', { className: 'dp-section-label', style: { padding: '10px 14px 0' } }, t('globalTitle')),
@@ -1679,14 +1719,16 @@ window.__ModuleLoader__.load({
 						h('select', {
 							id: 'dp-default-provider',
 							className: 'dp-select',
-							value: value !== undefined && typeof value.defaultProvider === 'string' ? value.defaultProvider : '',
-							disabled: !writable,
-							onChange: (event) => { void commitGlobal('defaultProvider', event.target.value); }
+							value: hasValidDefaultProvider ? currentDefaultProvider : '',
+							disabled: busy || !writable,
+							onChange: (event) => {
+								if (event.target.value !== '') void commitGlobal('defaultProvider', event.target.value);
+							}
 						},
-							value !== undefined && typeof value.defaultProvider === 'string' && value.defaultProvider !== ''
+							hasValidDefaultProvider
 								? null
 								: h('option', { value: '' }, t('noDefaultProvider')),
-							providers.map((provider) => h('option', { key: provider.id, value: provider.id }, provider.displayName))
+							uniqueProviders.map((provider) => h('option', { key: provider.id, value: provider.id }, provider.displayName))
 						)
 					),
 					h('div', { className: 'dp-field' },
@@ -1697,12 +1739,23 @@ window.__ModuleLoader__.load({
 							type: 'number',
 							min: 1,
 							step: 1000,
-							defaultValue: timeoutMs,
-							disabled: !writable,
+							value: timeoutInput,
+							disabled: busy || !writable,
+							onChange: (event) => setTimeoutInput(event.target.value),
 							onBlur: (event) => {
 								const next = Number(event.target.value);
-								if (!Number.isFinite(next) || next < 1 || next === timeoutMs) return;
-								void commitGlobal('timeoutMs', Math.round(next));
+								if (!Number.isFinite(next) || next < 1) {
+									setTimeoutInput(String(timeoutMs));
+									return;
+								}
+								const rounded = Math.round(next);
+								if (rounded === timeoutMs) {
+									setTimeoutInput(String(timeoutMs));
+									return;
+								}
+								void commitGlobal('timeoutMs', rounded).then((ok) => {
+									if (!ok) setTimeoutInput(String(timeoutMs));
+								});
 							}
 						})
 					)
@@ -1994,6 +2047,17 @@ window.__ModuleLoader__.load({
 							})
 						),
 						h('div', { className: 'dp-field' },
+							h('label', { htmlFor: 'dp-new-endpoint' }, t('endpoint')),
+							h('input', {
+								id: 'dp-new-endpoint',
+								className: 'dp-input',
+								type: 'text',
+								value: draft.endpoint,
+								disabled: !writable,
+								onChange: (event) => setDraft({ ...draft, endpoint: event.target.value })
+							})
+						),
+						h('div', { className: 'dp-field' },
 							h('label', { htmlFor: 'dp-new-protocol' }, t('protocol')),
 							h('input', { id: 'dp-new-protocol', className: 'dp-input', type: 'text', value: protocolLabel(draft.kind), readOnly: true })
 						),
@@ -2135,7 +2199,7 @@ window.__ModuleLoader__.load({
 					)
 				);
 
-				const modelRows = modelRowList(draft, t('noModels'));
+				const modelRows = modelRowList(draft, t('noModelsEditor'));
 
 				return h('div', { className: 'dp-panel' },
 					credentialFields,
@@ -2365,7 +2429,7 @@ window.__ModuleLoader__.load({
 		 * @returns {string} an unused id.
 		 */
 		function nextQuestionId(cards) {
-			const used = new Set(cards.map((card) => card.id));
+			const used = new Set(cards.map((card) => String(card.id === undefined || card.id === null ? '' : card.id).trim()));
 			for (let index = 1; ; index += 1) {
 				const candidate = 'q' + index;
 				if (!used.has(candidate)) return candidate;
@@ -2396,8 +2460,12 @@ window.__ModuleLoader__.load({
 		function snapshotCards(cards) {
 			return cards.map((card) => ({
 				...card,
+				id: String(card.id === undefined || card.id === null ? '' : card.id).trim(),
+				instructions: String(card.instructions === undefined || card.instructions === null ? '' : card.instructions).trim(),
 				criteria: card.criteria.map((row) => ({ ...row })),
-				levels: card.levels.slice()
+				levels: card.levels
+					.map((level) => String(level === undefined || level === null ? '' : level).trim())
+					.filter((level) => level !== '')
 			}));
 		}
 
@@ -2525,12 +2593,15 @@ window.__ModuleLoader__.load({
 				for (const key of Object.keys(probabilities)) if (!keys.includes(key)) keys.push(key);
 				const selected = typeof answer.choice === 'string' ? answer.choice : undefined;
 				if (selected !== undefined && !keys.includes(selected)) keys.push(selected);
-				const options = keys.map((key) => ({
-					key,
-					label: criteria[key] === undefined ? '' : criteria[key],
-					probability: typeof probabilities[key] === 'number' && Number.isFinite(probabilities[key]) ? probabilities[key] : undefined,
-					selected: key === selected
-				}));
+				const options = keys.map((key) => {
+					const rawProb = Object.hasOwn(probabilities, key) ? probabilities[key] : undefined;
+					return {
+						key,
+						label: criteria[key] === undefined ? '' : criteria[key],
+						probability: typeof rawProb === 'number' && Number.isFinite(rawProb) ? rawProb : undefined,
+						selected: key === selected
+					};
+				});
 				options.sort((left, right) => (right.probability === undefined ? -1 : right.probability)
 					- (left.probability === undefined ? -1 : left.probability));
 				return { kind: 'choice', selected, options, confidence };
@@ -2550,11 +2621,15 @@ window.__ModuleLoader__.load({
 				return {
 					kind: 'score',
 					score: typeof answer.score === 'number' && Number.isFinite(answer.score) ? answer.score : undefined,
-					levels: keys.map((key) => ({
-						key,
-						label: typeof legend[key] === 'string' ? legend[key] : (card.levels[Number(key)] === undefined ? String(key) : card.levels[Number(key)]),
-						probability: typeof probabilities[key] === 'number' && Number.isFinite(probabilities[key]) ? probabilities[key] : undefined
-					})),
+					levels: keys.map((key) => {
+						const rawLegend = Object.hasOwn(legend, key) ? legend[key] : undefined;
+						const rawProb = Object.hasOwn(probabilities, key) ? probabilities[key] : undefined;
+						return {
+							key,
+							label: typeof rawLegend === 'string' ? rawLegend : (card.levels[Number(key)] === undefined ? String(key) : card.levels[Number(key)]),
+							probability: typeof rawProb === 'number' && Number.isFinite(rawProb) ? rawProb : undefined
+						};
+					}),
 					confidence
 				};
 			}
@@ -2572,7 +2647,8 @@ window.__ModuleLoader__.load({
 		 * @returns {string} localized text.
 		 */
 		function decisionErrorText(error, t) {
-			const key = error !== null && typeof error === 'object' ? ERROR_COPY[error.code] : undefined;
+			const code = error !== null && typeof error === 'object' && typeof error.code === 'string' ? error.code : undefined;
+			const key = code !== undefined && Object.hasOwn(ERROR_COPY, code) ? ERROR_COPY[code] : undefined;
 			return t(key === undefined ? 'errUnknown' : key);
 		}
 
@@ -2626,11 +2702,9 @@ window.__ModuleLoader__.load({
 			const body = [];
 			if (model.missing === true) {
 				body.push(h('div', { className: 'dp-answer-instructions', key: 'missing' }, t('noAnswer')));
-			}
-			if (model.kind === 'noul') {
+			} else if (model.kind === 'noul') {
 				body.push(probabilityBar('noul', t('probability'), probabilityText(model.probability), model.probability, null));
-			}
-			if (model.kind === 'choice') {
+			} else if (model.kind === 'choice') {
 				for (const option of model.options) {
 					body.push(probabilityBar('choice-' + option.key,
 						option.label === '' ? option.key : option.key + ' · ' + option.label,
@@ -2639,8 +2713,7 @@ window.__ModuleLoader__.load({
 						option.selected ? h('span', { className: 'dp-chip dp-chip-strong' }, t('selected')) : null));
 				}
 				if (model.options.length === 0) body.push(h('div', { className: 'dp-answer-instructions', key: 'no-options' }, t('noAnswer')));
-			}
-			if (model.kind === 'score') {
+			} else if (model.kind === 'score') {
 				body.push(h('div', { className: 'dp-answer-value', key: 'score' },
 					h('span', { className: 'dp-answer-instructions' }, t('scoreLabel') + ' '),
 					model.score === undefined ? '—' : model.score.toFixed(3)));
@@ -2667,7 +2740,8 @@ window.__ModuleLoader__.load({
 		 * @param {object} props - run snapshot and locale binder.
 		 * @returns {object} React element.
 		 */
-		function ResultPane({ run, t }) {
+		function ResultPane({ run, running, t }) {
+			if (running === true) return h('div', { className: 'dp-results-empty' }, t('resultsPending'));
 			if (run === null) return h('div', { className: 'dp-results-empty' }, t('resultsEmpty'));
 			if (run.error !== undefined) {
 				const status = run.error.details !== null && typeof run.error.details === 'object' && typeof run.error.details.status === 'number'
@@ -2723,7 +2797,7 @@ window.__ModuleLoader__.load({
 			const { configForm, bridge, t } = props;
 			const snapshot = useSnapshot(configForm);
 			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
-			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
+			const providers = value !== undefined && Array.isArray(value.providers) ? dedupeProvidersById(value.providers) : [];
 			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
 			const writable = snapshot !== undefined && snapshot.writable === true;
 
@@ -3012,12 +3086,14 @@ window.__ModuleLoader__.load({
 			const panelHint = snapshot !== undefined && snapshot.status === 'unavailable'
 				? t('configUnavailable')
 				: snapshot !== undefined && snapshot.status === 'loading'
-					? t('loadFailed')
-					: providers.length === 0
-						? t('noProvidersHint')
-						: !writable
-							? t('readonlyHint')
-							: t('runHint');
+					? t('loading')
+					: snapshot === undefined
+						? t('loadFailed')
+						: providers.length === 0
+							? t('noProvidersHint')
+							: !writable
+								? t('readonlyHint')
+								: t('runHint');
 
 			return h('div', { className: 'dp-play' },
 				h('div', { className: 'dp-play-head' },
@@ -3090,7 +3166,7 @@ window.__ModuleLoader__.load({
 					h('aside', { className: 'dp-play-aside' },
 						h('div', { className: 'dp-section-label', style: { padding: 0 } }, t('resultsTitle')),
 						h('div', { className: 'dp-card' },
-							h(ResultPane, { run: lastRun, t })
+							h(ResultPane, { run: lastRun, running, t })
 						)
 					)
 				)
