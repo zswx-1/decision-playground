@@ -34,7 +34,8 @@ const PROBES = [
 	'_m4_probe/test-m4-bridge-wire.mjs',
 	'_m4_probe/test-m4-credentials.mjs',
 	'_m4_probe/test-m4-rows-validation.mjs',
-	'_m4_probe/test-m4-repair-gate.mjs'
+	'_m4_probe/test-m4-repair-gate.mjs',
+	'_m4_probe/test-m4-op-epoch.mjs'
 ]
 
 const failures = []

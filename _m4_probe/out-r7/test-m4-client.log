@@ -1,0 +1,78 @@
+PROBE=m4-test-client
+TARGET=file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/client.js
+TARGET_KIND=installed-copy
+BUNDLE_VERSION=1.4.5
+USAGE=node <probe> [file-url-or-path]  (default: installed test-profile copy)
+PASS bundle exposes the new services in inject :: inject
+PASS tab id is the package name
+PASS tab kind is decision-playground
+PASS registered tab slots use the same key
+PASS guide entry offers the tab on the right sidebar
+PASS responsive container query ships
+PASS narrow layout is the default single column
+PASS panel scrolls without clipping
+PASS error copy covers every adapter code
+PASS error copy covers the bridge diagnostics
+PASS right-sidebar tab type registered :: n=1
+PASS tab type id/kind
+PASS tab type title is the locale key
+PASS tab guide entry is present
+PASS tab body registered under the tab id
+PASS tab title registered under the same key
+PASS settings page registration survived
+PASS settings summary still renders
+PASS title slot renders tab title
+PASS panel root renders :: dp-play
+PASS toolbar has provider, model and run
+PASS default provider comes from configuration :: clef
+PASS model list follows the selected provider :: ["clef-flash","clef-omni"]
+PASS remembered model is selected :: clef-flash
+PASS state textarea present
+PASS provider change swaps the model catalog :: ["jev-latest","jev-1.14.0"]
+PASS provider change restores that provider model :: jev-latest
+PASS switching back restores the first provider model :: clef-flash
+PASS choice type reveals option rows
+PASS add option appends a row
+PASS remove option drops that row
+PASS add question appends a card with a fresh id :: q1
+PASS score type reveals level rows
+PASS add level appends a row
+PASS remove level drops that row
+PASS three question types coexist in one form
+PASS running state turns the run button into an enabled cancel control :: T:cancel
+PASS one bridge call was made :: n=1
+PASS bridge call uses the shared channel and exact-route endpoint :: ["/api","decision-playground/run"]
+PASS request carries state and all three questions :: ["ready","risk","note"]
+PASS choice request carries the option map :: {"ship":"Ship now","wait":"Wait for data"}
+PASS score request carries the level list :: ["low","high"]
+PASS noul request carries no extra fields
+PASS request carries provider and model :: ["clef","clef-flash"]
+PASS choice result renders option probability bars :: T:runTitle T:runHint T:provider Clef Jev T:model clef-flash clef-omni T:run  T:stateLabel  T:questionsTitle T:questionLabel 1  × T:typeNoul T:typeChoice T:typeScore T:instructions  T:optionsTitle   ×   × T:addOption  T:questionLabel 2  × T:
+PASS choice result marks the selected option
+PASS score result renders score and level distribution
+PASS noul result renders the 0-1 probability bar
+PASS result shows confidence values
+PASS result shows usage
+PASS result shows latency/attempts/status
+PASS successful run remembers the model :: [[{"op":"set","path":["defaultModels"],"value":{"clef":"clef-flash","jev":"jev-latest"}}]]
+PASS R2#2 running turns the run button into an enabled cancel control :: T:cancel
+PASS R2#2 the panel passes a real AbortSignal to the bridge
+PASS R2#2 cancel restores the run button :: T:run
+PASS R2#2 the cancelled signal reaches the bridge
+PASS R2#2 the result pane shows the cancelled copy :: T:runTitle T:runHint T:provider Clef Jev T:model clef-flash clef-omni T:run  T:stateLabel  T:questionsTitle T:questionLabel 1  × T:typeNoul T:typeChoice T:typeScore T:instructions    T:addQuestion T:r
+PASS __proto__ question id survives the panel wire payload :: ["__proto__"]
+PASS __proto__ question id keeps its fields :: {"type":"choice","instructions":"Which prototype-named option?","criteria":{"constructor":"Constructor option","__proto__":"Prototype option"}}
+PASS constructor option key survives the panel wire payload :: {"constructor":"Constructor option","__proto__":"Prototype option"}
+PASS __proto__ option key survives the panel wire payload :: {"constructor":"Constructor option","__proto__":"Prototype option"}
+PASS error code maps to localized copy
+PASS error shows the technical code and status
+PASS error never renders raw provider text :: T:runTitle T:runHint T:provider Clef Jev T:model clef-flash clef-omni T:run  T:stateLabel  T:questionsTitle T:questionLabel 1  × T:typeNoul T:typeChoice T:typeScore T:instructions    T:addQuestion T:r
+PASS failed run does not remember a model :: []
+PASS transport failure keeps the reachability copy :: T:runTitle T:runHint T:provider Clef Jev T:model clef-flash clef-omni T:run  T:stateLabel  T:questionsTitle T:questionLabel 1  × T:typeNoul T:typeChoice T:typeScore T:instructions    T:addQuestion T:r
+PASS transport failure exposes its code and HTTP status :: T:runTitle T:runHint T:provider Clef Jev T:model clef-flash clef-omni T:run  T:stateLabel  T:questionsTitle T:questionLabel 1  × T:typeNoul T:typeChoice T:typeScore T:instructions    T:addQuestion T:r
+PASS transport failure no longer collapses into the opaque legacy code :: T:runTitle T:runHint T:provider Clef Jev T:model clef-flash clef-omni T:run  T:stateLabel  T:questionsTitle T:questionLabel 1  × T:typeNoul T:typeChoice T:typeScore T:instructions    T:addQuestion T:r
+PASS transport failure logs the real reason :: ["[decision-playground] panel bridge call failed: bridge-transport transport failure for /api/decision-playground/run: HTTP 404 token=<redacted>"]
+PASS transport diagnostics redact credential-looking text :: ["[decision-playground] panel bridge call failed: bridge-transport transport failure for /api/decision-playground/run: HTTP 404 token=<redacted>"]
+PASS invalid question id blocks the request
+FAILURES=0
+REPORT_TARGET=file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/client.js VERSION=1.4.5 KIND=installed-copy

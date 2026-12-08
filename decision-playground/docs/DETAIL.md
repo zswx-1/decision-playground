@@ -17,7 +17,7 @@
 | M1 | bundle 骨架安装 | 已完成 |
 | M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成 |
 | M3 | 适配层：真实调通 Jev / Clef / System One | 已完成（本版本 1.3.0；Clef 真实调用通过，Jev 适配代码由单测覆盖，未做真实调用——用户裁定） |
-| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（当前 1.4.4；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17；修复批次 R1 的测试基建与合法 `__proto__` ID 修复、R2 的运行链路可靠性、R3 的凭据隔离与所有权、R4 的行身份与双入口必填校验、R5 的面板高度保护、R6 的真实门禁修复视图/重试保留/凭据失败恢复见 DESIGN §8.18） |
+| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（当前 1.4.5；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17；修复批次 R1 的测试基建与合法 `__proto__` ID 修复、R2 的运行链路可靠性、R3 的凭据隔离与所有权、R4 的行身份与双入口必填校验、R5 的面板高度保护、R6 的真实门禁修复视图/重试保留/凭据失败恢复、R7 的设置页异步/状态管理（结构变化关闭编辑器、残留队列合并、引用漂移拦截、操作代际）见 DESIGN §8.18） |
 
 M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**。M4 起面板与 `decision_run` 工具共用同一个 Host 操作，所以两条入口的请求体、归一化结果与错误码完全一致。
 
@@ -114,6 +114,14 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 3. **凭据失败恢复**：在凭据写入失败的环境下保存一个带新 API key 的新提供商；配置已出现新行，编辑面板保持打开，API key 输入框里仍保留刚输入的值（密码框），下方列出失败引用名和「重试凭据写入」。点重试成功后输入框消失、面板收起、提示「已保存。」；点「取消」则暂存值丢弃，不留下任何明文。
 4. **残留重试保留**：删除一个提供商使其 `unset` 失败 → 重新添加同 ID 行 → 残留清单里原引用应显示「保留」徽标且没有删除语义，只有真正无主的引用仍标「待清除」；点重试只清无主项，复用值在行状态里仍是「已设置」。
 
+**异步与结构变化（R7，v1.4.5）人类目检清单**（需要手改测试 profile 的配置制造重复 ID / 注入凭据失败环境）：
+
+1. **结构修复关闭编辑器**：在重复 ID 修复视图里先点开某一行（或先点「编辑」打开任一行）再应用修复；应用成功后编辑面板应收起，顶部提示「提供商结构已变化，编辑已关闭，暂存的输入值已丢弃。」，重新点任意行的「编辑」看到的是该行自己的内容，保存后列表不串行。
+2. **行删除关闭编辑器**：先点开第二行的「编辑」，再删除第一行；删除成功后编辑面板收起并出现同一提示，再打开剩余行时字段属于该行本身。
+3. **队列合并**：先删除一个提供商并让 `unset` 失败（残留清单出现该引用）→ 在未重试前再删除另一个提供商；第二次删除完成后，第一条失败引用仍在「待清除」清单里，且「重试清除」同时重试两者，只移除这次真正清成功的引用。
+4. **引用漂移**：让某行的 Account ID 写入失败（残留/失败清单出现旧引用）→ 到配置文件里把该行 `extraCredentialRef` 改成另一个合法名字（或用设置页改动后保存）→ 回到页面点「重试凭据写入」；应看到「这行在已保存配置中的凭据引用已经变化。请重新输入；旧引用未被写入。」，凭据中心里旧引用与新引用都不应收到这次暂存值。
+5. **慢写入期间切换/取消**：在凭据写入较慢的环境保存一行后立刻切到另一行编辑并输入新值（或点「取消」）；旧写入完成后，当前面板应保持你正在编辑的那一行、输入值不被清空、失败清单不跳回旧行。需要真实慢速凭据服务；探针用延迟 Promise 覆盖同一路径。
+
 **运行与记忆**：运行中按钮禁用并显示「运行中…」。请求体在客户端先做 id 唯一性、问题说明、选项/档位非空校验；通过后经 Host 调用桥执行。成功后写回 `defaultModels`（写失败不影响已经拿到的答案；只读配置下跳过写回）。
 
 Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `defaultProvider` / `defaultModels` / `timeoutMs` 的 volatile 引用，而不是在插件激活时快照；设置页增删提供商、改模型目录或默认项后，面板与 `decision_run` 无需重启即可看到新配置。
@@ -124,7 +132,7 @@ Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `d
 
 删除一个提供商会同时做三件事：从 `providers` 移除该行、删掉 `defaultModels[id]`、按该行**有效引用**（`credentialRef` 与 `extraCredentialRef`）清除已保存的凭据记录（`unset`，幂等）。若删掉的是默认 Provider，默认值顺延到剩余列表的第一家；列表空了则默认值置空。
 
-**删除与清除非原子**：配置写入和凭据清除是两个操作，配置已删除而 `unset` 失败时密钥会变成无主记录。v1.4.2 起逐项检查每个 `unset` 的返回值；失败的引用在设置页列出**引用名（不列值）**并给出「重试清除」按钮，文案明确"配置删除与凭据清除非原子"。**v1.4.4 起重试前从当前 `providers` 重新计算全部有效引用**：共享引用（`CLOUDFLARE_*`）与仍被任何当前行读取的引用（例如删除后又新增了同 ID 行而复用同一派生引用）会被过滤到「保留」清单（`dp-retained-credentials`，逐项标「保留」），只有真正无主的引用才会 `unset`；已复用项从「待清除」转为「保留」展示，避免重试误撤新行刚复用的值。全部无主引用清除成功后提示"残留凭据已清除"；保留清单可「知道了」收起。删除本身按存储下标定位行，不受 id 重复影响。
+**删除与清除非原子**：配置写入和凭据清除是两个操作，配置已删除而 `unset` 失败时密钥会变成无主记录。v1.4.2 起逐项检查每个 `unset` 的返回值；失败的引用在设置页列出**引用名（不列值）**并给出「重试清除」按钮，文案明确"配置删除与凭据清除非原子"。**v1.4.4 起重试前从当前 `providers` 重新计算全部有效引用**：共享引用（`CLOUDFLARE_*`）与仍被任何当前行读取的引用（例如删除后又新增了同 ID 行而复用同一派生引用）会被过滤到「保留」清单（`dp-retained-credentials`，逐项标「保留」），只有真正无主的引用才会 `unset`；已复用项从「待清除」转为「保留」展示，避免重试误撤新行刚复用的值。全部无主引用清除成功后提示"残留凭据已清除"；保留清单可「知道了」收起。**v1.4.5 起残留清单按引用集合合并**：新的删除/去重只追加待清理项，不覆盖旧队列；成功清除只移除本次真正清掉的引用，失败的继续保留可重试；配置写入被拒时旧队列与旧重试入口原样保留。删除本身按存储下标定位行，不受 id 重复影响。
 
 **理由**：密钥属于该提供商，留下的是无主记录。环境变量来源的凭据不受影响（`unset` 只清存储层，环境层仍在，状态仍是「仅环境变量」）。
 
@@ -149,7 +157,7 @@ Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `d
 - 状态行三态：「未设置」/「仅环境变量 — 面板清除无效」/「已设置，可清除」，并显示 Host 报告的来源串。复用 Cloudflare 引用后，装好即显示「已设置」，并可在面板里显式清除。
 - 删除一个提供商只清除**该提供商自有**的凭据引用；`CLOUDFLARE_AUTH_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` 属于凭据中心、可能被其他集成共用，删除行时跳过 `unset`，避免误删仍在使用的值（要清除请到面板或凭据中心显式操作）。
 - 引用语法是 `^[A-Za-z_][A-Za-z0-9_]*$`（`@deepseek-ai/dsh-credentials` 的 `REF_PATTERN`，`credentials.describe` 校验同一规则）：**不能含 `/`、`-`**。旧版本用过 `decision-playground/jev-api-key` 这种带 `/` 与 `-` 的写法，会被 Host 整批拒绝（`invalid payload for credentials.describe`），页面因此曾恒显示「未设置」。现在读取状态时跳过不合规的残留引用，保存或删除时把该提供商的引用按上面的规则重建。
-- **凭据写入失败可恢复（v1.4.4）**：配置保存成功但凭据 `set` 失败时，页面**不清空输入、不关闭面板**。暂存值只留在组件 state 的内存与密码输入框中（绝不进配置、日志或结果），面板保持打开并列出失败的引用名（只列名）；「重试凭据写入」只重试失败项，全部成功后才清空暂存并收起。新建行此时已转为已保存行（编辑面板），再次保存不会追加同 ID 行。`取消`/关闭面板会显式丢弃暂存值。
+- **凭据写入失败可恢复（v1.4.4）**：配置保存成功但凭据 `set` 失败时，页面**不清空输入、不关闭面板**。暂存值只留在组件 state 的内存与密码输入框中（绝不进配置、日志或结果），面板保持打开并列出失败的引用名（只列名）；「重试凭据写入」只重试失败项，全部成功后才清空暂存并收起。新建行此时已转为已保存行（编辑面板），再次保存不会追加同 ID 行。`取消`/关闭面板会显式丢弃暂存值。**v1.4.5 补充**：重试前按最新配置快照重新解析该行身份与有效引用；行或引用已变化时停止重试并提示「这行在已保存配置中的凭据引用已经变化。请重新输入；旧引用未被写入。」，绝不沿用旧 ref。保存/重试都携带操作代际（opEpoch + draftId），切换行、取消、敏感输入变化都会让旧操作过期——过期完成不重开旧行、不清新输入、不恢复旧失败清单、不关闭新面板。
 - 配置里只存引用名，**任何路径都不把密钥值写进配置**；Client 不缓存密钥，不读回已存值回显，报错与日志只带键名和 Host 诊断文本。
 - 读取状态用 `credentials.describe(refs)`（Host 返回 `{configured, source, writable, masked?}`），写入/清除用 `credentials.set` / `credentials.unset`。三者都不会返回明文。
 - 凭据值由 Host 进程持有：M3 起 `runDecision` 会在每次调用时用 `ctx.credentials.resolve(ref)` 现取（不缓存、不写回），值只作为请求头与 URL 模板的局部变量存在；错误对象、日志、返回结果都只带引用名与脱敏文本。
@@ -247,7 +255,8 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 - **Clef 真实调用经 `decision_run` 工具路径通过**（`node _m4_probe/real-clef-tool.mjs`）：`clef-flash`、HTTP 200、1 次尝试、`usage.input_tokens=154`、`noul≈0.94`，输出只含状态/延迟/usage/答案形状，自检确认 key/account 未泄漏。Jev 仍按用户裁定不做真实调用。
 - **桥调用链路探针** `_m4_probe/test-m4-bridge-wire.mjs`（15 项）：用 asar 里真实的 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-client-connection` 构建 Host（`HostConnectionService` + `createSharedFetchHandler`）与浏览器（`installConnection` → `connection.rpc.call`），按官方 webserver 规则起最小 HTTP server。断言：精确路由声明、Client 发出文档相对路由 `api/decision-playground/run` 并解析为 `/api/decision-playground/run`、返回真实 provider answers、GET/未注册路径 404；负向用例复现旧 `rpc.handle` 的 `cannot get property "webServer" without inject` 且不留路由。
 - **真实门禁回归** `_m4_probe/test-m4-repair-gate.mjs`（48 项，R6）：用 asar carrier 里真实的 `@deepseek-ai/cordis` 把真实 `index.js` 注册成插件，配置表单 double 在存储前调用 `fiber.resolveConfig(candidate)`（与 config editor 同一 `internal/config` waterfall）。覆盖重复 ID 修复视图一次提交（单组/双组）、未收敛写入被真实门禁拒绝、普通重复候选仍拒绝；失败删除 → 新行复用引用 → 重试保留复用引用只清无主引用；配置已存/凭据失败后面板与暂存值保留、只重试失败项、值不进配置与日志；取消丢弃暂存。修复前安装副本 1.4.3：25 FAIL / exit 1；修复后 48/48 PASS / exit 0。
-- 安装：bundle 1.4.4 装入 test profile，安装 remove→add 后安装副本与仓库 `index.js` / `client.js` / `package.json` 的 md5 一致；`node --check` 通过；`dump-config` 无明文（含 `FAKE_STAGED*` / `FAKE_PROBE_KEY` 扫描）；M2 三套、`_m3_probe/test-adapter.mjs`、M4 的 host / client / bridge / credentials / rows-validation / panel-layout / repair-gate 七套在安装副本上全绿且退出码均为 0（`_probe_shared/verify-probe-exits.mjs` 的哨兵自检 13/13，`_m2_probe/hook-harness.mjs` 7/7）。
+- **设置页异步/状态回归** `_m4_probe/test-m4-op-epoch.mjs`（36 项，R7）：真实 `client.js` + 可变配置表单/凭据 RPC 替身。覆盖结构修复后关闭幸存编辑器并提示（四行复现：编辑 Alpha → 保留 Old Two → 重开 Zeta 保存只写该行；行删除同样关闭）、残留凭据队列合并（失败 → 配置写入被拒 → 再删除 → 旧引用仍在 → 重试两项且只移除成功项）、引用漂移重试零写入并提示重新输入、慢 `credentials.set` 期间切行/取消的过期完成不改 UI。修复前安装副本 1.4.4：15 FAIL / exit 1；修复后 36/36 PASS / exit 0。
+- 安装：bundle 1.4.5 装入 test profile，安装 remove→add 后安装副本与仓库 `index.js` / `client.js` / `package.json` 的 md5 一致；`node --check` 通过；`dump-config` 无明文（含 `FAKE_STAGED*` / `FAKE_PROBE_KEY` 扫描）；M2 三套、`_m3_probe/test-adapter.mjs`、M4 的 host / client / bridge / credentials / rows-validation / panel-layout / repair-gate / op-epoch 八套在安装副本上全绿且退出码均为 0（`_probe_shared/verify-probe-exits.mjs` 的哨兵自检 14/14，`_m2_probe/hook-harness.mjs` 7/7）。
 
 ### 测试基建（R1，bundle v1.4.2）
 
@@ -255,14 +264,14 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 - **统一出口** `_probe_shared/probe-report.mjs`：`finish(results)` 打印结果与 `FAILURES=n`，`n>0` 时 `process.exitCode = 1`；`installExitGuards()` 让未捕获异常/未处理 rejection 同样退出 1。7 套探针（`_m2_probe` 三套、`_m3_probe/test-adapter.mjs`、`_m4_probe` 三套）全部改用；M3/M4 原先尾部直接 `process.exit(...)` 的写法已收敛。
 - **加载目标可见**：每套探针启动打印 `PROBE` / `TARGET` / `TARGET_KIND`（installed-copy | repo-source | override）/ `BUNDLE_VERSION`，结尾再打印 `REPORT_TARGET=...`。默认目标 = test profile 安装副本（依赖只在它的 `node_modules` 里），argv[2] 可传 file URL 或路径覆盖；`_m4_probe/test-m4-bridge-wire.mjs` 原先默认仓库源码会 `ERR_MODULE_NOT_FOUND`，已改为安装副本；`DP_PROBE_PROFILE` 可切换 profile。
-- **哨兵自检** `_probe_shared/verify-probe-exits.mjs`：以 `DP_PROBE_SENTINEL_FAIL=1` 给每套注入一条故意失败的断言，7/7 断言退出码为 1（R4 起为 9/9，R5 起为 10/10，R6 起为 11/11）；同一套无哨兵时退出 0；未捕获异常经 guard 退出 1。R1 时 9/9 通过后脚本自身退出 0，R4 起为 11/11，R5 起为 12/12，R6 起为 13/13。
+- **哨兵自检** `_probe_shared/verify-probe-exits.mjs`：以 `DP_PROBE_SENTINEL_FAIL=1` 给每套注入一条故意失败的断言，7/7 断言退出码为 1（R4 起为 9/9，R5 起为 10/10，R6 起为 11/11，R7 起为 12/12）；同一套无哨兵时退出 0；未捕获异常经 guard 退出 1。R1 时 9/9 通过后脚本自身退出 0，R4 起为 11/11，R5 起为 12/12，R6 起为 13/13，R7 起为 14/14。
 - **`__proto__` / `constructor` 往返回归**：product 侧 questions map、choice 选项 map、`probabilities` / `legend` 与 `client.js` 的请求/渲染 map 改 null-prototype 容器，查值改 `Object.hasOwn`。回归分三层（adapter 全往返、host tool 输入、client 面板 payload）。反向对照：把同样构造临时还原成 `{}` 的安装副本上，adapter 4 FAIL、host 2 FAIL、client 4 FAIL，三者退出码均为 1，证明断言确实能抓住原缺陷；还原副本用完即删。
 - **R2（运行链路可靠性）**：超时覆盖 fetch + 读体整段并加 1 MiB 响应体上限；`cancelled` 错误码与 AbortSignal 从面板/tool/Fetch 路由贯穿到每次 fetch 与 backoff 等待（面板运行中按钮变「取消」）。新增用例先红后绿：复现基线 14 FAIL / 退出 1（body 挂起 1009ms 仍 pending、abort 后仍有 2 次 fetch），修复后 17/17 PASS（body 超时 30ms、abort 31/46ms）；client 取消 5/5 PASS。详见 DESIGN §8.18「R2 补记」。
 - **R3（凭据隔离与所有权）**：派生引用追加 `sha256(id)` 前 6 位后缀（`a-b` 与 `a_b` 不再共用凭据）；有效引用统一为「合法持久化非共享引用 > 按 ID 派生」；删除逐项检查 `credentials.unset` 结果并把失败引用名留给「重试清除」。第 8 套探针 `_m4_probe/test-m4-credentials.mjs`（36 项）覆盖，修复前 17 FAIL / 退出 1，修复后 0 FAIL。详见 DESIGN §8.18「R3 补记」。
 - **R4（行身份与双入口必填校验）**：提供商编辑/删除改按存储下标定位，删除只删被点击那一行、只清该行自有且未被幸存行使用的引用；新增重复 ID 修复视图（R6 改为本地草稿一次提交）。Choice/Score 的必填规则收敛到 `buildQuestions` 与 `normalizeQuestionRecord` 共用的 helper，面板同规则提前拦截。第 9 套探针 `_m4_probe/test-m4-rows-validation.mjs`（R6 起 46 项）覆盖，修复前 24 FAIL / 退出 1，R4 修复后 44/44、R6 改为真实门禁与一次提交修复视图后 46/46 PASS / 退出 0。详见 DESIGN §8.18「R4 补记」。
 - **R5（面板高度保护）**：用户实测右侧栏在问题卡较多时压扁顶部 Provider/模型 行。根因是面板根 flex 列滚动容器的直接子项沿用默认 `flex-shrink:1`，内容超高时工具行被压短、又被 `.dp-card` 的 `overflow:hidden` 裁掉。修复给面板内列容器子项加 `flex: 0 0 auto`，工具行/问题卡 `overflow: visible`，滚动只留在面板根。第 10 套探针 `_m4_probe/test-m4-panel-layout.mjs`（30 项）覆盖，修复前 7 FAIL / 退出 1，修复后 30/30 PASS / 退出 0。详见 DESIGN §8.18「R5 补记」。
 - **R6（二轮复审：真实门禁修复视图、重试保留、凭据失败恢复）**：修复视图改为每组选一行、一次提交收敛列表，带撤销；未收敛/普通重复写入仍由真实 `validateProviderList` + `internal/config` 门禁拒绝。残留凭据重试前从当前 `providers` 重算有效引用，复用/共享引用标「保留」、只清无主项。配置已存但凭据写入失败时保留面板与内存暂存值，只重试失败项，成功后才清空收起，值不进配置与日志。新增第 11 套探针 `_m4_probe/test-m4-repair-gate.mjs`（48 项，真实 cordis 门禁），修复前 25 FAIL / 退出 1，修复后 48/48 PASS / 退出 0；`test-m4-host.mjs` 增加 tool `criteria` 双形态断言（修复前 1 FAIL，修复后 63/63）。详见 DESIGN §8.18「R6 补记」。
-- 审查 #1/#2 由 R2 完成，R3 完成 #3/#4/#6，R4 完成 #5/#7；R5 收尾用户实测的面板布局缺陷；R6 完成二轮复审的 3 项 Important 与 tool schema 证据补强。各项最终记录见 DESIGN §8.18。
+- 审查 #1/#2 由 R2 完成，R3 完成 #3/#4/#6，R4 完成 #5/#7；R5 收尾用户实测的面板布局缺陷；R6 完成二轮复审的 3 项 Important 与 tool schema 证据补强；R7 完成三轮复审的 4 项 Important，并把设置页异步写统一到操作代际。各项最终记录见 DESIGN §8.18。
 
 #### 双入口校验规则（R4 #7）
 

@@ -1,0 +1,96 @@
+PROBE=m2-test-client-mount
+TARGET=file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/client.js
+TARGET_KIND=installed-copy
+BUNDLE_VERSION=1.4.5
+USAGE=node <probe> [file-url-or-path]  (default: installed test-profile copy)
+PASS bundle registers through the module loader :: @local/decision-playground
+PASS bundle exposes inject/apply :: ["slots","locale","configForms","remote","remote.credentials","connection","sidebarRightTabs","sidebarRight"]
+PASS registers into the row configuration slot :: ["plugins.row.config"]
+PASS no settings tab registration :: ["plugins.row.config"]
+PASS row key is <package name>#<row id> :: @local/decision-playground#decision-playground
+PASS component received
+PASS inject face carries the form and the credential Remote :: ["configForm","remote","t"]
+PASS summary view returns one line :: ["T:summary"]
+PASS page view renders the provider list :: dp-page
+PASS client reuses CLOUDFLARE_AUTH_TOKEN
+PASS client reuses CLOUDFLARE_ACCOUNT_ID
+PASS flat create form fields shipped
+PASS provider id rule is lowercase-first
+PASS create form has its own title copy
+PASS shared refs are not auto-unset
+PASS id placeholder copy shipped
+PASS R4: one credential field helper drives every credential input
+PASS R4: no separate status line above the editor fields
+PASS R4: clear action is rendered inside the status line
+PASS R5: preset chooser copy shipped
+PASS R5: two presets ship with their prefills
+PASS R5: Jev preset prefill matches DESIGN.md
+PASS R5: no SenseNova preset remains
+PASS R5: presets derive a unique provider id
+PASS R6: native reuse is pinned by row id
+PASS R6: other rows never inherit a shared ref
+PASS describe asks the reused Cloudflare refs :: ["DECISION_PLAYGROUND_JEV_API_KEY","CLOUDFLARE_AUTH_TOKEN","CLOUDFLARE_ACCOUNT_ID"]
+PASS describe drops the stale clef alias :: ["DECISION_PLAYGROUND_JEV_API_KEY","CLOUDFLARE_AUTH_TOKEN","CLOUDFLARE_ACCOUNT_ID"]
+PASS R4: one edit button per provider row :: n=2
+PASS R4: clef editor asks for the API key and the Account ID
+PASS R4: one clear button per credential field :: n=2
+PASS R4: api-key clear sits under its input and above Account ID :: 42 < 47 < 50
+PASS R4: account clear sits under Account ID :: 50 < 55
+PASS R4: the first clear button clears the API token only :: ["CLOUDFLARE_AUTH_TOKEN"]
+PASS R4: the account clear button clears the account id only :: ["CLOUDFLARE_AUTH_TOKEN","CLOUDFLARE_ACCOUNT_ID"]
+PASS R4: a jev row has a single credential field :: jev has no Account ID field
+PASS add-provider button present
+PASS R5: chooser opens under the add button
+PASS R5: two preset buttons offered :: ["Jev · TypeSafe","Clef · Cloudflare"]
+PASS R5: the chooser offers exactly two presets plus custom :: presetButtons=["Jev · TypeSafe","Clef · Cloudflare"]
+PASS R5: chooser does not open the form by itself
+PASS create form opens flat :: details=0
+PASS create form title
+PASS create form has Provider ID field
+PASS create form has display name field
+PASS create form has API address field
+PASS create form has protocol field
+PASS create form has secret field
+PASS create form shows id help
+PASS R5: custom form has no Account ID field
+PASS typed id derives the credential name :: DECISION_PLAYGROUND_ACME_GATEWAY_
+PASS model row inputs appear
+PASS save wrote one mutate batch :: n=1
+PASS saved provider has the typed id :: acme-gateway
+PASS saved provider derives its credential ref :: DECISION_PLAYGROUND_ACME_GATEWAY_b3cb47_API_KEY
+PASS saved provider keeps display name and address :: ["Acme","https://gateway.example/v1"]
+PASS saved provider keeps the model row :: [{"label":"acme-1","id":"acme-1"}]
+PASS save keeps the existing default provider
+PASS secret goes to the derived credential ref :: ["DECISION_PLAYGROUND_ACME_GATEWAY_b3cb47_API_KEY"]
+PASS form closes after save
+PASS secret never entered the config payload
+PASS v1.2.7: create form refuses an existing provider id
+PASS v1.2.7: refused duplicate writes nothing :: n=1
+PASS v1.2.7: refused duplicate keeps the form open
+PASS v1.2.7: duplicate copy is part of the client dictionary
+PASS R5: preset opens the flat prefilled form :: clef-2
+PASS R5: preset prefills display name and address :: ["Clef · Cloudflare","https://api.cloudflare.com/client/v4"]
+PASS R5: preset prefills the model catalog :: modelRows=3
+PASS R5: preset form asks for the Account ID
+PASS R5: preset derives per-row credential refs
+PASS R5: saved preset row keeps the preset kind :: clef
+PASS R6: second clef row owns its key ref :: DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY
+PASS R6: second clef row owns its account ref :: DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID
+PASS R6: adding a second clef leaves the native row untouched :: DECISION_PLAYGROUND_CLEF_API_TOKEN
+PASS R6: preset save wrote no shared credential :: ["DECISION_PLAYGROUND_ACME_GATEWAY_b3cb47_API_KEY"]
+PASS R5: second jev gets a unique id :: jev-2
+PASS R5: jev preset has no Account ID field
+PASS R5: Jev preset prefills the API address :: https://api.typesafe.ai
+PASS R5: Jev preset prefills its catalog :: jev-1.14.0
+PASS R6: second clef row describes its own refs :: ["DECISION_PLAYGROUND_JEV_API_KEY","CLOUDFLARE_AUTH_TOKEN","CLOUDFLARE_ACCOUNT_ID","DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY","DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID"]
+PASS R6: legacy shared alias is not read for the second row :: ["DECISION_PLAYGROUND_JEV_API_KEY","CLOUDFLARE_AUTH_TOKEN","CLOUDFLARE_ACCOUNT_ID","DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY","DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID"]
+PASS R6: second clef editor shows its own refs
+PASS R6: saved second clef re-derives its own key ref :: DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY
+PASS R6: saved second clef re-derives its own account ref :: DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID
+PASS R6: native clef row keeps the Cloudflare refs :: CLOUDFLARE_AUTH_TOKEN
+PASS R6: second clef key went to its own ref :: ["DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY","DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID"]
+PASS R6: second clef account went to its own ref :: ["DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY","DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID"]
+PASS R6: no shared credential was overwritten :: ["DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY","DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID"]
+PASS R6: deleting a second clef clears only its own refs :: ["DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY","DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID"]
+FAILURES=0
+REPORT_TARGET=file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/client.js VERSION=1.4.5 KIND=installed-copy

@@ -108,6 +108,8 @@ window.__ModuleLoader__.load({
 				saveRefused: 'The Host refused the change. Reload the page and try again.',
 				secretFailed: 'The configuration was saved, but the credential write failed.',
 				credentialSaveFailed: 'The configuration was saved, but these credentials could not be written. The editor stays open with the staged values; retry below.',
+				credentialRefChanged: 'The credential reference for this row changed in the saved configuration. Re-enter the value; the old reference was not written.',
+				editorClosedByStructure: 'The provider structure changed, so the editor was closed and its staged input was discarded.',
 				retryCredentialSave: 'Retry credential write',
 				credentialCleanupFailed: 'The provider was removed, but these saved credentials could not be cleared. Deleting configuration and clearing credentials are not atomic; retry below, or clear them in the credential center.',
 				credentialRetainedBadge: 'Retained',
@@ -261,6 +263,8 @@ window.__ModuleLoader__.load({
 				saveRefused: 'Host 拒绝了这次修改。刷新页面后重试。',
 				secretFailed: '配置已保存，但凭据写入失败。',
 				credentialSaveFailed: '配置已保存，但以下凭据无法写入。编辑面板已保留暂存的输入值；请在下方重试写入。',
+				credentialRefChanged: '这行在已保存配置中的凭据引用已经变化。请重新输入；旧引用未被写入。',
+				editorClosedByStructure: '提供商结构已变化，编辑已关闭，暂存的输入值已丢弃。',
 				retryCredentialSave: '重试凭据写入',
 				credentialCleanupFailed: '提供商配置已删除，但以下已保存凭据未能清除。配置删除与凭据清除非原子；可在下方重试清除，或到凭据中心手动清除。',
 				credentialRetainedBadge: '保留',
@@ -958,6 +962,14 @@ window.__ModuleLoader__.load({
 			 * written to the configuration or a log.
 			 */
 			const [credentialSaveFailures, setCredentialSaveFailures] = useState([]);
+			/**
+			 * Operation generation for the settings page's asynchronous writes:
+			 * `epoch` changes on cancel, row switch, structural change, and every
+			 * sensitive keystroke; `draftId` identifies the open panel. A write
+			 * captures both at start and may only update the UI while they still
+			 * match, so a slow credential call cannot pollute a newer panel (R7 #4).
+			 */
+			const [operationGeneration] = useState(() => ({ epoch: 0, draftId: 0, active: 0, editorOpen: false }));
 
 			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
 			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
@@ -1015,25 +1027,95 @@ window.__ModuleLoader__.load({
 			 * @param {number} index - its stored index (the row identity).
 			 */
 			function openEditor(provider, index) {
+				operationGeneration.draftId += 1;
+				operationGeneration.epoch += 1;
 				setError(null);
 				setNotice(null);
-				setSecret('');
-				setAccountId('');
-				setCredentialSaveFailures([]);
-				setAddChooserOpen(false);
+				resetEditorState();
+				operationGeneration.editorOpen = true;
 				setDraft(draftOf(provider));
 				setOpenRow(index);
 			}
 
 			/** Close the editor without writing anything. */
 			function closeEditor() {
+				operationGeneration.draftId += 1;
+				operationGeneration.epoch += 1;
+				resetEditorState();
+				setError(null);
+			}
+
+			/**
+			 * Begin one asynchronous write. The epoch bump invalidates every earlier
+			 * in-flight write, so only this operation may update the UI.
+			 * @returns {{epoch: number, draftId: number}} token to test and end.
+			 */
+			function beginOperation() {
+				operationGeneration.active += 1;
+				operationGeneration.epoch += 1;
+				setBusy(true);
+				return { epoch: operationGeneration.epoch, draftId: operationGeneration.draftId };
+			}
+
+			/**
+			 * End one write and drop the busy flag when none is left.
+			 * @param {{epoch: number, draftId: number}} token - the operation token.
+			 */
+			function endOperation(token) {
+				operationGeneration.active = Math.max(0, operationGeneration.active - 1);
+				if (operationGeneration.active === 0) setBusy(false);
+			}
+
+			/**
+			 * Whether a write still belongs to the current generation and panel.
+			 * @param {{epoch: number, draftId: number}} token - the operation token.
+			 * @returns {boolean} true while the UI may be updated.
+			 */
+			function isCurrentOperation(token) {
+				return token.epoch === operationGeneration.epoch && token.draftId === operationGeneration.draftId;
+			}
+
+			/** Reset the editor's local state without touching the generation. */
+			function resetEditorState() {
+				operationGeneration.editorOpen = false;
 				setOpenRow(null);
 				setDraft(null);
 				setSecret('');
 				setAccountId('');
 				setCredentialSaveFailures([]);
-				setError(null);
 				setAddChooserOpen(false);
+			}
+
+			/**
+			 * A structural write (row delete or duplicate repair) changed every
+			 * stored index, so a surviving editor would save its draft over a
+			 * different row. Close it, discard the staged credentials, bump the
+			 * generation so pending writes from that panel die, and say so.
+			 * @returns {boolean} whether an editor was open.
+			 */
+			function discardEditorForStructure() {
+				// Use the synchronously maintained mirror, not the render closure:
+				// an editor can be opened while a structural write is in flight.
+				const wasOpen = operationGeneration.editorOpen === true;
+				if (wasOpen === false) return false;
+				operationGeneration.draftId += 1;
+				operationGeneration.epoch += 1;
+				resetEditorState();
+				setNotice(t('editorClosedByStructure'));
+				return true;
+			}
+
+			/**
+			 * Wrap a sensitive input setter: typing invalidates an in-flight write
+			 * so an old completion cannot clear or overwrite the new value.
+			 * @param {(value: string) => void} setter - setSecret or setAccountId.
+			 * @returns {(event: object) => void} the change handler.
+			 */
+			function sensitiveInputHandler(setter) {
+				return (event) => {
+					operationGeneration.epoch += 1;
+					setter(event.target.value);
+				};
 			}
 
 			/** Show or hide the preset / custom chooser under the add button. */
@@ -1049,14 +1131,13 @@ window.__ModuleLoader__.load({
 			 * @param {object} next - the new provider draft.
 			 */
 			function startDraft(next) {
+				operationGeneration.draftId += 1;
+				operationGeneration.epoch += 1;
 				setError(null);
 				setNotice(null);
-				setSecret('');
-				setAccountId('');
-				setCredentialSaveFailures([]);
+				resetEditorState();
+				operationGeneration.editorOpen = true;
 				setDraft(next);
-				setAddChooserOpen(false);
-				setOpenRow(null);
 			}
 
 			/**
@@ -1176,7 +1257,12 @@ window.__ModuleLoader__.load({
 					? value.defaultProvider
 					: stored.id;
 
-				setBusy(true);
+				// One operation generation per save. Cancelling, switching rows, or
+				// typing a credential while the write is in flight bumps the epoch;
+				// the completion below then drops every UI update instead of
+				// reopening the old row, closing a newer panel, or clearing the new
+				// input (R7 #4).
+				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				setCredentialSaveFailures([]);
@@ -1186,6 +1272,7 @@ window.__ModuleLoader__.load({
 						{ op: 'set', path: ['defaultModels'], value: nextDefaultModels },
 						{ op: 'set', path: ['defaultProvider'], value: defaultProvider }
 					]);
+					if (!isCurrentOperation(token)) return;
 					if (!ok) {
 						setError(t('saveRefused'));
 						return;
@@ -1193,24 +1280,28 @@ window.__ModuleLoader__.load({
 					// A failed credential write must not discard what the user typed.
 					// The configuration is already persisted, so the panel stays open
 					// with only the staged values and their reference names (never the
-					// values in a config payload or a log) for an explicit retry.
+					// values in a config payload or a log) for an explicit retry. The
+					// failure also records the row identity so a retry can prove the
+					// row still resolves to the same reference (R7 #3).
 					const failures = [];
-					if (secret !== '') {
+					if (secret !== '' && isCurrentOperation(token)) {
 						try {
 							const response = await remote.credentials.set(stored.credentialRef, secret);
-							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.credentialRef, field: 'secret' });
+							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.credentialRef, field: 'secret', rowId: stored.id, rowKind: stored.kind });
 						} catch (credentialError) {
-							failures.push({ ref: stored.credentialRef, field: 'secret' });
+							failures.push({ ref: stored.credentialRef, field: 'secret', rowId: stored.id, rowKind: stored.kind });
 						}
 					}
+					if (!isCurrentOperation(token)) return;
 					if (EXTRA_CREDENTIAL_KINDS.has(stored.kind) && accountId !== '') {
 						try {
 							const response = await remote.credentials.set(stored.extraCredentialRef, accountId);
-							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.extraCredentialRef, field: 'accountId' });
+							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.extraCredentialRef, field: 'accountId', rowId: stored.id, rowKind: stored.kind });
 						} catch (credentialError) {
-							failures.push({ ref: stored.extraCredentialRef, field: 'accountId' });
+							failures.push({ ref: stored.extraCredentialRef, field: 'accountId', rowId: stored.id, rowKind: stored.kind });
 						}
 					}
+					if (!isCurrentOperation(token)) return;
 					if (failures.length > 0) {
 						setCredentialSaveFailures(failures);
 						// The row now exists in the saved configuration: present it as the
@@ -1230,40 +1321,76 @@ window.__ModuleLoader__.load({
 					setAddChooserOpen(false);
 					setCredentialTick((tick) => tick + 1);
 				} catch (writeError) {
-					setError(t('saveRefused'));
+					if (isCurrentOperation(token)) setError(t('saveRefused'));
 				} finally {
-					setBusy(false);
+					endOperation(token);
 				}
+			}
+
+			/**
+			 * Resolve a failed write's row against the latest configuration.
+			 * A missing row, a changed row identity, or a changed effective
+			 * reference means the queued name is stale: the staged value must not
+			 * be written under it (R7 #3).
+			 * @param {object} item - one entry of `credentialSaveFailures`.
+			 * @returns {{ref: string}|undefined} the current reference to write.
+			 */
+			function resolveRetryTarget(item) {
+				if (openRow === null || openRow < 0 || openRow >= providers.length) return undefined;
+				const row = providers[openRow];
+				if (row === null || typeof row !== 'object') return undefined;
+				if (row.id !== item.rowId || row.kind !== item.rowKind) return undefined;
+				const refs = credentialRefsOf(row);
+				const current = item.field === 'accountId' ? refs.extraCredentialRef : refs.credentialRef;
+				return current !== undefined && current === item.ref ? { ref: current } : undefined;
 			}
 
 			/**
 			 * Retry only the credential writes that failed after the configuration
 			 * was saved, using the values still staged in memory. The editor closes
 			 * and the staged values are discarded only when every write succeeds.
+			 * Before each write the row is re-resolved from the latest snapshot; a
+			 * changed reference stops the replay and asks for re-entry (R7 #3).
 			 * @returns {Promise<void>} settles after the retry attempt.
 			 */
 			async function retryCredentialSave() {
 				if (credentialSaveFailures.length === 0) return;
-				setBusy(true);
+				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				try {
 					const remaining = [];
+					let referenceChanged = false;
 					for (const item of credentialSaveFailures) {
+						if (!isCurrentOperation(token)) return;
+						const target = resolveRetryTarget(item);
+						if (target === undefined) {
+							// The stored row moved, disappeared, or now resolves to another
+							// reference. Never replay the queued name; keep the failure
+							// visible and ask for re-entry instead.
+							referenceChanged = true;
+							remaining.push({ ...item, stale: true });
+							continue;
+						}
 						const staged = item.field === 'accountId' ? accountId : secret;
 						if (staged === '') {
 							remaining.push(item);
 							continue;
 						}
 						try {
-							const response = await remote.credentials.set(item.ref, staged);
+							const response = await remote.credentials.set(target.ref, staged);
 							if (response === null || response === undefined || response.ok !== true) remaining.push(item);
 						} catch (retryError) {
 							remaining.push(item);
 						}
 					}
+					if (!isCurrentOperation(token)) return;
 					setCredentialSaveFailures(remaining);
 					setCredentialTick((tick) => tick + 1);
+					if (referenceChanged) {
+						setError(t('credentialRefChanged'));
+						return;
+					}
 					if (remaining.length === 0) {
 						setSecret('');
 						setAccountId('');
@@ -1273,7 +1400,7 @@ window.__ModuleLoader__.load({
 						setNotice(t('globalSaved'));
 					}
 				} finally {
-					setBusy(false);
+					endOperation(token);
 				}
 			}
 
@@ -1294,6 +1421,26 @@ window.__ModuleLoader__.load({
 					}
 				}
 				return failed;
+			}
+
+			/**
+			 * Fold one batch of clear attempts into the merged residual queue.
+			 * Names that were already pending stay pending, failed names are
+			 * appended, and only successfully cleared names leave. The retained
+			 * view is recomputed from the current rows every time (R7 #2).
+			 * @param {string[]} attemptedRefs - names this batch tried to clear.
+			 * @param {string[]} failedRefs - names whose `unset` failed.
+			 * @param {object[]} currentProviders - rows that survive this operation.
+			 */
+			function mergeResidualOutcome(attemptedRefs, failedRefs, currentProviders) {
+				const pending = new Set(residualRefs);
+				const failed = new Set(failedRefs);
+				for (const ref of attemptedRefs) if (failed.has(ref) === false) pending.delete(ref);
+				for (const ref of failedRefs) pending.add(ref);
+				const inUse = credentialRefsInUse(currentProviders);
+				const retained = Array.from(pending).filter((ref) => isSharedRef(ref) || inUse.has(ref));
+				setResidualRefs(Array.from(pending));
+				setRetainedRefs(retained);
 			}
 
 			/**
@@ -1318,11 +1465,9 @@ window.__ModuleLoader__.load({
 			 */
 			async function deleteProvider(provider, index) {
 				if (!window.confirm(t('deleteConfirm'))) return;
-				setBusy(true);
+				const token = beginOperation();
 				setError(null);
 				setNotice(null);
-				setResidualRefs([]);
-				setRetainedRefs([]);
 				try {
 					const remaining = removeProviderAt(providers, index);
 					// defaultModels is keyed by provider id, so it is only dropped when
@@ -1341,13 +1486,15 @@ window.__ModuleLoader__.load({
 						{ op: 'set', path: ['defaultProvider'], value: nextDefault }
 					]);
 					if (!ok) {
+						// Nothing was written, so a cleanup queue from an earlier delete
+						// is still valid: leave it untouched.
 						setError(t('saveRefused'));
 						return;
 					}
-					// Keep the open editor attached to its row when an earlier row is
-					// removed, and close it when the edited row itself is removed.
-					if (openRow === index) closeEditor();
-					else if (openRow !== null && openRow > index) setOpenRow(openRow - 1);
+					// The deletion shifts every stored index after the removed row. A
+					// surviving editor would save its draft over a different row, so
+					// close it, discard the staged credentials, and say so (R7 #1).
+					const editorClosed = discardEditorForStructure();
 					const rowRefs = credentialRefsOf(provider);
 					// A reused reference belongs to the credential center, so removing this row
 					// must not revoke a value other integrations still read. A reference another
@@ -1362,13 +1509,13 @@ window.__ModuleLoader__.load({
 					const refs = [rowRefs.credentialRef, rowRefs.extraCredentialRef]
 						.filter((ref) => isCredentialRef(ref) && !isSharedRef(ref) && !stillUsed.has(ref));
 					const failed = await clearCredentialRefs(refs);
-					setResidualRefs(failed);
+					mergeResidualOutcome(refs, failed, remaining);
 					setCredentialTick((tick) => tick + 1);
-					if (failed.length === 0) setNotice(t('credentialCleared'));
+					if (failed.length === 0 && editorClosed === false) setNotice(t('credentialCleared'));
 				} catch (deleteError) {
 					setError(t('saveRefused'));
 				} finally {
-					setBusy(false);
+					endOperation(token);
 				}
 			}
 
@@ -1384,24 +1531,21 @@ window.__ModuleLoader__.load({
 			 */
 			async function retryCredentialCleanup() {
 				if (residualRefs.length === 0) return;
-				setBusy(true);
+				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				try {
+					// Split the whole merged queue against the current rows: shared
+					// references and references a surviving row now reads stay
+					// retained and are never unset.
 					const inUse = credentialRefsInUse(providers);
-					const retained = new Set(retainedRefs);
-					const toClear = [];
-					for (const ref of residualRefs) {
-						if (isSharedRef(ref) || inUse.has(ref)) retained.add(ref);
-						else toClear.push(ref);
-					}
+					const toClear = residualRefs.filter((ref) => !isSharedRef(ref) && !inUse.has(ref));
 					const failed = await clearCredentialRefs(toClear);
-					setRetainedRefs(Array.from(retained));
-					setResidualRefs(failed);
+					mergeResidualOutcome(toClear, failed, providers);
 					setCredentialTick((tick) => tick + 1);
 					if (failed.length === 0) setNotice(t('credentialCleanupDone'));
 				} finally {
-					setBusy(false);
+					endOperation(token);
 				}
 			}
 
@@ -1434,17 +1578,21 @@ window.__ModuleLoader__.load({
 					setError(t('duplicateUnresolved'));
 					return;
 				}
-				setBusy(true);
+				const token = beginOperation();
 				setError(null);
 				setNotice(null);
-				setResidualRefs([]);
-				setRetainedRefs([]);
 				try {
 					const ok = await configForm.mutate([{ op: 'set', path: ['providers'], value: nextProviders }]);
 					if (!ok) {
+						// Nothing was written, so an existing cleanup queue stays
+						// exactly as it was.
 						setError(t('saveRefused'));
 						return;
 					}
+					// Every stored index after the first removed row shifts; close a
+					// surviving editor so its draft cannot land on another row
+					// (R7 #1).
+					const editorClosed = discardEditorForStructure();
 					// defaultModels is keyed by provider id and every duplicate id keeps
 					// one row, so no key (and no defaultProvider id) becomes stale.
 					const inUse = credentialRefsInUse(nextProviders);
@@ -1456,14 +1604,14 @@ window.__ModuleLoader__.load({
 						}
 					}
 					const failed = await clearCredentialRefs(refs);
-					setResidualRefs(failed);
+					mergeResidualOutcome(refs, failed, nextProviders);
 					setRepairChoices({});
 					setCredentialTick((tick) => tick + 1);
-					if (failed.length === 0) setNotice(t('duplicateRepaired'));
+					if (failed.length === 0 && editorClosed === false) setNotice(t('duplicateRepaired'));
 				} catch (repairError) {
 					setError(t('saveRefused'));
 				} finally {
-					setBusy(false);
+					endOperation(token);
 				}
 			}
 
@@ -1475,18 +1623,19 @@ window.__ModuleLoader__.load({
 			async function clearCredential(ref) {
 				// A reference outside the Host grammar has no stored record and no clear path.
 				if (!isCredentialRef(ref)) return;
-				setBusy(true);
+				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				try {
 					const response = await remote.credentials.unset(ref);
+					if (!isCurrentOperation(token)) return;
 					if (!response.ok) setError(t('secretFailed'));
 					else setNotice(t('credentialCleared'));
 					setCredentialTick((tick) => tick + 1);
 				} catch (clearError) {
-					setError(t('secretFailed'));
+					if (isCurrentOperation(token)) setError(t('secretFailed'));
 				} finally {
-					setBusy(false);
+					endOperation(token);
 				}
 			}
 
@@ -1854,7 +2003,7 @@ window.__ModuleLoader__.load({
 							type: 'password',
 							placeholder: t('apiKeyPlaceholder'),
 							value: secret,
-							onChange: (event) => setSecret(event.target.value),
+							onChange: sensitiveInputHandler(setSecret),
 							ref: draftRefs.credentialRef,
 							info: credentials[draftRefs.credentialRef],
 							storedLabel: t('apiKeySaved')
@@ -1865,7 +2014,7 @@ window.__ModuleLoader__.load({
 							type: 'password',
 							placeholder: t('accountIdPlaceholder'),
 							value: accountId,
-							onChange: (event) => setAccountId(event.target.value),
+							onChange: sensitiveInputHandler(setAccountId),
 							ref: draftRefs.extraCredentialRef,
 							info: credentials[draftRefs.extraCredentialRef],
 							storedLabel: t('credStored')
@@ -1913,7 +2062,7 @@ window.__ModuleLoader__.load({
 						type: 'password',
 						placeholder: t('apiKeyPlaceholder'),
 						value: secret,
-						onChange: (event) => setSecret(event.target.value),
+						onChange: sensitiveInputHandler(setSecret),
 						ref: draftRefs.credentialRef,
 						info: credentials[draftRefs.credentialRef],
 						storedLabel: t('apiKeySaved')
@@ -1924,7 +2073,7 @@ window.__ModuleLoader__.load({
 						type: 'password',
 						placeholder: t('accountIdPlaceholder'),
 						value: accountId,
-						onChange: (event) => setAccountId(event.target.value),
+						onChange: sensitiveInputHandler(setAccountId),
 						ref: draftRefs.extraCredentialRef,
 						info: credentials[draftRefs.extraCredentialRef],
 						storedLabel: t('credStored')

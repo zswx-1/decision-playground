@@ -1,0 +1,43 @@
+PROBE=m4-test-op-epoch
+TARGET=file:///C:/Users/c7353/Documents/deepseek-harness/decision-playground/_m4_probe/out-r7/red-1.4.4/index.js
+TARGET_KIND=override
+BUNDLE_VERSION=1.4.4
+USAGE=node <probe> [file-url-or-path]  (default: installed test-profile copy)
+PASS #1 the four-row repro renders four edit controls :: n=4
+PASS #1 the editor opens on Alpha :: Alpha
+PASS #1 Alpha staged a credential draft
+PASS #1 the repair converges to Old Two, Alpha, Zeta :: Old Two,Alpha,Zeta
+FAIL #1 a structural repair closes the surviving editor and discards its draft :: true
+FAIL #1 the page says the structure changed and the editor was closed :: T:title T:description T:globalTitle T:defaultProvider  Old Two Alpha Zeta T:timeoutMs  T:providersTitle  Old Two T:custom  T:credStored T:edit T:remove  Alpha T:custom  T:credStored T:edit T:remove  Zeta T:custom  T:credStored T:edit T:remove T:apiKey  T:apiKeySaved ALPHA_KEY T:credSource stored T:clearCredential  T:customSettings T:displayName  T:protocol  T:baseUrl  T:endpoint  T:retryPolicy T:r
+PASS #1 the survivor row reopens with its own draft :: Zeta
+PASS #1 saving after the repair writes the opened row, never another row :: {"writes":1,"rows":"Old Two,Alpha,Zeta"}
+PASS #1 the repair itself is one write :: writes=2
+PASS #1 the second row editor is open before the delete :: Two
+PASS #1 a row delete leaves the remaining structure intact :: Two
+FAIL #1 a row delete also closes the surviving editor
+FAIL #1 the delete path shows the structure-changed notice :: T:title T:description T:globalTitle T:defaultProvider  Two T:timeoutMs  T:providersTitle  Two T:custom  T:credStored T:edit T:remove T:apiKey  T:apiKeySaved TWO_KEY T:credSource stored T:clearCredential  T:customSettings T:displayName  T:protocol  T:baseUrl  T:endpoint  T:retryPolicy T:retryDefault T:retryNone T:retryAggressive T:models   🗑 T:addModel   T:save T:cancel      T:addProvider 
+PASS #2 the failed delete leaves its reference and a retry control :: T:title T:description T:globalTitle T:defaultProvider  Beta Row T:timeoutMs  T:providersTitle  Beta Row T:custom  T:credStored T:edit T:remove    T:credentialCleanupFailed AA_KEY   T:credentialToClearBadge  T:retryCredentialCleanup   T:addProvider 
+FAIL #2 a refused configuration write does not clear the pending queue :: T:title T:description T:globalTitle T:defaultProvider  Beta Row T:timeoutMs  T:providersTitle  Beta Row T:custom  T:credStored T:edit T:remove      T:saveRefused T:addProvider 
+PASS #2 the refused delete leaves the stored row in place :: Beta Row
+FAIL #2 a later delete keeps the earlier failed reference :: T:title T:description T:globalTitle T:defaultProvider T:noDefaultProvider  T:timeoutMs  T:providersTitle  T:noProviders   T:credentialCleanupFailed BB_KEY   T:credentialToClearBadge  T:retryCredentialCleanup   T:addProvider 
+FAIL #2 both pending references are in the merged queue :: T:title T:description T:globalTitle T:defaultProvider T:noDefaultProvider  T:timeoutMs  T:providersTitle  T:noProviders   T:credentialCleanupFailed BB_KEY   T:credentialToClearBadge  T:retryCredentialCleanup   T:addProvider 
+FAIL #2 the retry re-attempts both queued references :: ["BB_KEY"]
+PASS #2 a successful clear removes only the cleared reference :: T:title T:description T:globalTitle T:defaultProvider T:noDefaultProvider  T:timeoutMs  T:providersTitle  T:noProviders   T:credentialCleanupFailed BB_KEY   T:credentialToClearBadge  T:retryCredentialCleanup   T:addProvider 
+PASS #2 the still-failed reference keeps its retry control :: T:title T:description T:globalTitle T:defaultProvider T:noDefaultProvider  T:timeoutMs  T:providersTitle  T:noProviders   T:credentialCleanupFailed BB_KEY   T:credentialToClearBadge  T:retryCredentialCleanup   T:addProvider 
+PASS #3 the failed account-id write keeps the editor and names the old reference :: T:title T:description T:globalTitle T:defaultProvider  Clef Nine T:timeoutMs  T:providersTitle  Clef Nine T:custom  T:credStored T:edit T:remove T:apiKey  T:apiKeySaved CLEF9_KEY T:credSource stored T:clearCredential T:accountId  T:credStored ORPHAN_ACCOUNT T:credSource stored T:clearCredential T:customSettings T:displayName  T:protocol  T:baseUrl  T:endpoint  T:retryPolicy T:retryDefault T:retryNone T:retryAggressive T:models   🗑 T:addModel T:credentialSaveFailed ORPHAN_ACCOUNT T:retryCredenti
+FAIL #3 a changed reference stops the retry before any write :: [["ORPHAN_ACCOUNT","ACCOUNT_STAGED"]]
+FAIL #3 the old reference is never written again :: [["ORPHAN_ACCOUNT","ACCOUNT_STAGED"]]
+PASS #3 the new reference is not silently adopted either :: [["ORPHAN_ACCOUNT","ACCOUNT_STAGED"]]
+FAIL #3 the page asks for re-entry instead of claiming success :: T:title T:description T:globalTitle T:defaultProvider  Clef Nine T:timeoutMs  T:providersTitle  Clef Nine T:custom  T:credStored T:edit T:remove     T:globalSaved  T:addProvider 
+PASS #4 the slow credential write is in flight :: [["AA_KEY","STAGED_A"]]
+PASS #4 switching rows opens the second editor :: Beta Row
+FAIL #4 a stale completion does not reopen the old row :: Alpha Row
+PASS #4 a stale completion does not clear the new input :: STAGED_B
+FAIL #4 a stale completion does not restore the old failure list :: T:title T:description T:globalTitle T:defaultProvider  Alpha Row Beta Row T:timeoutMs  T:providersTitle  Alpha Row T:custom  T:credStored T:edit T:remove T:apiKey  T:apiKeySaved AA_KEY T:credSource stored T:clearCredential  T:customSettings T:displayName  T:protocol  T:baseUrl  T:endpoint  T:retryPolicy T:retryDefault T:retryNone T:retryAggressive T:models   🗑 T:addModel T:credentialSaveFailed AA_KEY T:retryCredentialSave  T:save T:cancel Beta Row T:custom  T:credStored T:edit T:remove       T:
+PASS #4 a stale completion does not close the new panel
+PASS #4 the cancel case reaches the slow write :: [["AA_KEY","STAGED_CANCEL"]]
+PASS #4 cancelling closes the editor before the write settles
+FAIL #4 a stale completion does not reopen the cancelled editor
+FAIL #4 a stale completion does not restore a failure list after cancel :: T:title T:description T:globalTitle T:defaultProvider  Alpha Row T:timeoutMs  T:providersTitle  Alpha Row T:custom  T:credStored T:edit T:remove T:apiKey  T:apiKeySaved AA_KEY T:credSource stored T:clearCredential  T:customSettings T:displayName  T:protocol  T:baseUrl  T:endpoint  T:retryPolicy T:retryDefault T:retryNone T:retryAggressive T:models   🗑 T:addModel T:credentialSaveFailed AA_KEY T:re
+FAILURES=15
+REPORT_TARGET=file:///C:/Users/c7353/Documents/deepseek-harness/decision-playground/_m4_probe/out-r7/red-1.4.4/index.js VERSION=1.4.4 KIND=override

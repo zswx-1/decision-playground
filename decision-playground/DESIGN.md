@@ -288,3 +288,20 @@ interface DecisionAnswer {
       - **验证**：11 套探针（M2 三套、M3 adapter、M4 host/client/panel-layout/bridge-wire/credentials/rows-validation/repair-gate）在安装副本 1.4.4 上全部退出 0：71 / 89 / 35 / 138 / 63 / 71 / 30 / 15 / 36 / 46 / 48；`_probe_shared/verify-probe-exits.mjs` 13/13（11 套哨兵 + clean + guard）；`_m2_probe/hook-harness.mjs` 在 carrier 中 7/7。`real-clef-tool.mjs` 经 tool 路径仍为 HTTP 200 / 1 次尝试 / 1639 ms / 154 input tokens / `noul≈0.959`。`dsh --profile test --dump-config` 无 `FAKE_STAGED*` / `FAKE_PROBE_KEY`，`_m3_probe/scan-secrets.mjs` 0 命中；全部探针、bundle 两文件与共享模块 `node --check` 通过；安装 remove→add 后仓库与 test profile 的 `index.js` / `client.js` / `package.json` md5 一致。
 
 
+
+    - **R7 补记（三轮独立复审，bundle v1.4.5）**：三轮复审确认上轮 3 项已全部关闭，新增 4 项 Important，均带行号与复现，且全部集中在设置页的异步/状态管理。按审查建议的优先级（操作代际统一 → 重试重解析 → 队列合并）先建立操作代际机制，四个修复共用。
+
+      | 复审项 | 状态 | 本批处理 |
+      |---|---|---|
+      | 三轮 #1 去重后未重定位/关闭幸存编辑器，保存写错行 | 已关闭 | 结构修复（应用修复/行删除）关闭并丢弃幸存编辑器草稿与暂存凭据 |
+      | 三轮 #2 新删除/去重覆盖旧残留凭据队列 | 已关闭 | `residualRefs` / `retainedRefs` 按引用集合合并 |
+      | 三轮 #3 配置变化后凭据重试仍写旧引用 | 已关闭 | 重试前按最新快照重解析，引用变化则停止并要求重新输入 |
+      | 三轮 #4 凭据写入期间切换/取消，旧操作污染新面板 | 已关闭 | 保存/重试携带 opEpoch + draftId，过期完成静默丢弃 |
+
+      - **操作代际（opEpoch / draftId）**：设置页组件新增稳定的 `operationGeneration` 对象（`{epoch, draftId, active}`，用 `useState(() => ({...}))` 持有而不是 `useRef`——设置页探针的 hooks 替身只实现 `useState` / `useEffect`）。`beginOperation()` 递增 `epoch`、登记 active 并置 busy，返回 `{epoch, draftId}` 令牌；`endOperation()` 递减 active、归零才清 busy；`isCurrentOperation(token)` 同时比较 `epoch` 与 `draftId`。`openEditor` / `closeEditor` / `startDraft`、结构变化、以及每次敏感输入（API key / Account ID 的 `onChange`）都递增代际；只有当前代写操作可以更新 UI，过期完成（切换行、取消、输入变化之后）只做 busy 计数，不改任何面板状态。
+      - **#1 结构修复关闭编辑器（采用审查建议的保守分支）**：`applyDuplicateRepair` 与 `deleteProvider` 在配置写入成功后调用 `discardEditorForStructure()`：关闭面板、丢弃 `draft` / `secret` / `accountId` / `credentialSaveFailures`、递增代际，并提示「提供商结构已变化，编辑已关闭，暂存的输入值已丢弃。」；不再按 `openRow > index` 平移下标。未采用"保留编辑、按行身份重算下标并迁移暂存凭据/失败项"的替代方案：结构修复可一次移除多行，迁移失败清单还需要额外的行身份映射，关闭+丢弃在语义上更确定，也符合审查给出的优先选项。
+      - **#2 残留凭据队列按引用集合合并**：`residualRefs` 不再在删除/去重开始时清空。`mergeResidualOutcome(attempted, failed, currentProviders)` 以旧队列为基础：成功 `unset` 的引用移出、失败引用追加，保留态每次用 `credentialRefsInUse(currentProviders)` 重算（共享引用与仍被幸存行读取的引用标「保留」）。配置写入返回失败时直接返回，旧队列与旧重试入口原样保留。
+      - **#3 引用漂移重试拦截**：失败项在入队时记录 `{ref, field, rowId, rowKind}`。`retryCredentialSave` 在每次写入前用 `resolveRetryTarget(item)` 按最新快照重新解析：`openRow` 失效、行 id/kind 变化、或该字段的有效引用（`credentialRefsOf`，与 `providerCredentialRefsFor` 同一规则）不再等于队列里的旧 ref，即判为漂移；该失败项标 `stale` 保留展示、UI 提示「这行在已保存配置中的凭据引用已经变化。请重新输入；旧引用未被写入。」，绝不向旧 ref 或新 ref 写入暂存值。
+      - **#4 过期凭据写入不再污染新面板**：`saveDraft` 与 `retryCredentialSave` 全程携带操作令牌；配置写入完成后、每次 `credentials.set` 前后以及最终 UI 更新前都检查代际。切换行、取消、敏感输入变化都会让旧操作过期：旧行不再被重新打开、旧失败清单不再恢复、新面板输入不被清空、新面板不被关闭、旧暂存值也不在过期后写入。
+      - **回归**：新增第 12 套探针 `_m4_probe/test-m4-op-epoch.mjs`（36 项），用真实 `client.js` + 可变配置表单/凭据 RPC 替身覆盖四段：①四行复现（编辑 Alpha → 保留 Old Two 应用修复）后编辑器关闭并提示，重新打开 Zeta 保存只写该行；行删除同样关闭幸存编辑器。②失败删除 → 配置写入被拒 → 再次删除 → 旧引用仍在队列，重试重新尝试两项且只移除成功项。③Account ID 写入失败 → 外部改该行引用 → 重试零写入并提示重新输入。④慢 `credentials.set` 期间切行/取消，旧完成不重开旧行、不清新输入、不恢复失败清单。修复前在安装副本 1.4.4 上 **15 FAIL / exit 1**（对应四项复现），修复后 **36/36 PASS / exit 0**。
+      - **验证**：12 套探针（M2 三套、M3 adapter、M4 host/client/panel-layout/bridge-wire/credentials/rows-validation/repair-gate/op-epoch）在安装副本 1.4.5 上全部退出 0：71 / 89 / 35 / 138 / 63 / 71 / 30 / 15 / 36 / 46 / 48 / 36；`_probe_shared/verify-probe-exits.mjs` 14/14（12 套哨兵 + clean + guard）；`_m2_probe/hook-harness.mjs` 在 carrier 中 7/7。`real-clef-tool.mjs` 经 tool 路径仍为 HTTP 200 / 1 次尝试 / 861 ms / 154 input tokens / `noul≈0.959`。`dsh --profile test --dump-config` 无 `FAKE_STAGED*` / `FAKE_PROBE_KEY` / 本轮新增 `STAGED_*` / `ACCOUNT_STAGED` 明文；`_m3_probe/scan-secrets.mjs` 0 命中；全部探针、bundle 两文件与共享模块 `node --check` 通过；安装 remove→add 后仓库与 test profile 的 `index.js` / `client.js` / `package.json` md5 一致。

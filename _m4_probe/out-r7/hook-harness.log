@@ -1,0 +1,8 @@
+PASS plugin activated with a duplicated list :: state=2 err=undefined
+PASS activation warned about the duplicate id :: decision-playground: ignoring duplicate provider id(s) clef; 2 provider row(s) kept, the first row of an id wins
+PASS write gate rejects a duplicate candidate :: decision-playground: Provider id "clef" is used by more than one provider
+PASS write gate rejects an empty id :: decision-playground: Provider id must start with a lowercase letter
+PASS write gate accepts a unique candidate :: (accepted)
+PASS rejection did not mutate the candidate :: rows=3
+PASS disposed instance no longer gates (load path stays tolerant) :: (accepted)
+FAILURES=0

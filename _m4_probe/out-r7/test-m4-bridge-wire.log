@@ -1,0 +1,23 @@
+PROBE=m4-test-bridge-wire
+TARGET=file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/index.js
+TARGET_KIND=installed-copy
+BUNDLE_VERSION=1.4.5
+USAGE=node <probe> [file-url-or-path]  (default: installed test-profile copy)
+PASS the bundle exposes the exact route path :: /api/decision-playground/run
+PASS the bundle exposes the shared channel and endpoint :: /api + decision-playground/run
+PASS the route declares the exact path and POST/buffered contract :: {"path":"/api/decision-playground/run","methods":["POST"],"requestBody":"buffered"}
+PASS the carrier keeps only the shared /api prefix route :: ["/api"]
+PASS the panel posts the document-relative route :: ["api/decision-playground/run"]
+PASS the browser base resolves the route onto the Host root :: http://127.0.0.1:61548/api/decision-playground/run
+PASS the exact route answers ok
+PASS the route returns the provider answers :: [{"id":"q1","type":"noul","noul":0.88},{"id":"q2","type":"choice","choice":"ship","probabilities":{"ship":0.7,"wait":0.3}}]
+PASS the noul answer survives the wire
+PASS the choice answer survives the wire
+PASS the shared operation ran once against the provider :: ["/v1/systemone"]
+PASS the exact route is reachable only by POST :: GET must be 404
+PASS an unregistered exact route stays 404
+PASS the old connection.rpc.handle path remains unusable from a third-party fiber :: cannot get property "webServer" without inject
+PASS the failed old path leaves no route behind :: []
+FAILURES=0
+URL=api/decision-playground/run RESOLVED=/api/decision-playground/run ANSWER_IDS=["q1","q2"]
+REPORT_TARGET=file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/index.js VERSION=1.4.5 KIND=installed-copy

@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "path": "decision_run tool -> shared operation -> runner",
+  "status": 200,
+  "attempts": 1,
+  "latencyMs": 861,
+  "usage": {
+    "input_tokens": 154,
+    "output_tokens": 0
+  },
+  "answers": [
+    {
+      "id": "ready",
+      "type": "noul",
+      "fields": [
+        "noul"
+      ],
+      "noul": 0.959
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+PASS sentinel _m2_probe/test-host.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m2_probe/test-client-mount.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m2_probe/test-write.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m3_probe/test-adapter.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m4_probe/test-m4-host.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m4_probe/test-m4-client.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m4_probe/test-m4-panel-layout.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m4_probe/test-m4-bridge-wire.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m4_probe/test-m4-credentials.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m4_probe/test-m4-rows-validation.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m4_probe/test-m4-repair-gate.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS sentinel _m4_probe/test-m4-op-epoch.mjs exits non-zero with an injected failure exit=1 expected=1 + FAILURES>=1 + SENTINEL line + target banner failures=1 banner=ok
+PASS clean _m2_probe/test-host.mjs still exits 0 (sentinel is the only difference) exit=0 expected=0 + FAILURES=0 + target banner failures=0 banner=ok
+PASS uncaught exception exits non-zero through installExitGuards exit=1 expected=1 + FATAL line failures=n/a banner=MISSING
+FAILURES=0
