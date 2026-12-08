@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
 	factory(require) {
 		const React = require('react');
 		const h = React.createElement;
-		const { useEffect, useState } = React;
+		const { useEffect, useRef, useState } = React;
 
 		/** Locale namespace owned by this bundle's settings page. */
 		const NS = 'settings.decisionPlayground';
@@ -156,6 +156,7 @@ window.__ModuleLoader__.load({
 				errInvalidCredential: 'The provider rejected the credential. Check the API key.',
 				errRateLimited: 'The provider is rate-limiting requests. Wait a moment and try again.',
 				errTimeout: 'The provider did not answer before the timeout.',
+				errCancelled: 'The run was cancelled.',
 				errNetwork: 'The request could not reach the provider.',
 				errBadResponse: 'The provider returned a response this plugin cannot read.',
 				errProviderError: 'The provider reported a failure.',
@@ -289,6 +290,7 @@ window.__ModuleLoader__.load({
 				errInvalidCredential: '提供商拒绝了凭据。检查 API 密钥。',
 				errRateLimited: '提供商正在限流。稍等片刻再试。',
 				errTimeout: '提供商在超时前没有返回。',
+				errCancelled: '本次运行已取消。',
 				errNetwork: '请求没能到达提供商。',
 				errBadResponse: '提供商返回了本插件读不懂的响应。',
 				errProviderError: '提供商报告了失败。',
@@ -1508,6 +1510,7 @@ window.__ModuleLoader__.load({
 			'invalid-credential': 'errInvalidCredential',
 			'rate-limited': 'errRateLimited',
 			'timeout': 'errTimeout',
+			'cancelled': 'errCancelled',
 			'network': 'errNetwork',
 			'bad-response': 'errBadResponse',			'provider-error': 'errProviderError',
 			'bridge-unavailable': 'errBridge',
@@ -1947,6 +1950,13 @@ window.__ModuleLoader__.load({
 			const [running, setRunning] = useState(false);
 			const [errorKey, setErrorKey] = useState(null);
 			const [lastRun, setLastRun] = useState(null);
+			/** Controller of the run in flight; the submit button aborts it while running. */
+			const runAbort = useRef(null);
+
+			useEffect(() => () => {
+				const active = runAbort.current;
+				if (active !== null) active.abort();
+			}, []);
 
 			const activeProvider = providers.find((provider) => provider.id === providerId)
 				?? providers.find((provider) => value !== undefined && provider.id === value.defaultProvider)
@@ -2009,7 +2019,8 @@ window.__ModuleLoader__.load({
 
 			/**
 			 * Validate, call the shared Host operation through the bridge, then
-			 * remember the model choice on success.
+			 * remember the model choice on success. While running, the submit button
+			 * aborts this controller instead of starting a second request.
 			 * @returns {Promise<void>} settles after the run.
 			 */
 			async function runDecision() {
@@ -2021,11 +2032,13 @@ window.__ModuleLoader__.load({
 					return;
 				}
 				const requestQuestions = snapshotCards(cards);
+				const controller = new AbortController();
+				runAbort.current = controller;
 				setErrorKey(null);
 				setRunning(true);
 				setLastRun(null);
 				try {
-					const response = await bridge.run(payload.value, undefined);
+					const response = await bridge.run(payload.value, controller.signal);
 					if (response !== null && typeof response === 'object' && response.ok === true) {
 						setLastRun({ questions: requestQuestions, value: response.value });
 						if (writable && activeProvider !== undefined && activeModelId !== '') {
@@ -2043,14 +2056,30 @@ window.__ModuleLoader__.load({
 						setLastRun({ questions: requestQuestions, error: failure });
 					}
 				} catch (runError) {
-					const failure = bridgeCallFailure(runError);
-					// Keep the reason visible outside the rendered copy (devtools), but
-					// never log the payload or any credential-looking text.
-					console.warn('[decision-playground] panel bridge call failed:', failure.code, failure.message);
-					setLastRun({ questions: requestQuestions, error: failure });
+					if (controller.signal.aborted === true) {
+						// Cancel surfaces as a transport/AbortError; the useful fact is the
+						// cancellation, so do not downgrade it to a bridge diagnostic.
+						setLastRun({
+							questions: requestQuestions,
+							error: { code: 'cancelled', message: 'Decision request was cancelled', details: {} }
+						});
+					} else {
+						const failure = bridgeCallFailure(runError);
+						// Keep the reason visible outside the rendered copy (devtools), but
+						// never log the payload or any credential-looking text.
+						console.warn('[decision-playground] panel bridge call failed:', failure.code, failure.message);
+						setLastRun({ questions: requestQuestions, error: failure });
+					}
 				} finally {
+					if (runAbort.current === controller) runAbort.current = null;
 					setRunning(false);
 				}
+			}
+
+			/** Abort the run in flight; the submit button becomes this while running. */
+			function cancelDecision() {
+				const active = runAbort.current;
+				if (active !== null) active.abort();
 			}
 
 			/**
@@ -2245,9 +2274,9 @@ window.__ModuleLoader__.load({
 						type: 'button',
 						className: 'dp-btn dp-btn-primary',
 						'aria-busy': running,
-						disabled: !canRun,
-						onClick: () => { void runDecision(); }
-					}, running ? t('running') : t('run'))
+						disabled: running === true ? false : !canRun,
+						onClick: () => { if (running === true) cancelDecision(); else void runDecision(); }
+					}, running ? t('cancel') : t('run'))
 				),
 				errorKey === null ? null : h('div', { className: 'dp-error' }, t(errorKey)),
 				h('div', { className: 'dp-play-grid' },

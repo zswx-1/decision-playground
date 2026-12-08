@@ -436,6 +436,7 @@ export const DECISION_ERROR_CODES = Object.freeze({
 	invalidCredential: "invalid-credential",
 	rateLimited: "rate-limited",
 	timeout: "timeout",
+	cancelled: "cancelled",
 	network: "network",
 	badResponse: "bad-response",
 	providerError: "provider-error"
@@ -493,6 +494,16 @@ export const RETRY_POLICIES = Object.freeze({
 
 /** Upper bound on a provider `Retry-After` wait, so one header cannot stall a turn. */
 export const MAX_RETRY_AFTER_MS = 30000;
+
+/**
+ * Upper bound on one provider response body. A body is read incrementally and
+ * the attempt fails as `bad-response` past this size, so a misbehaving provider
+ * (or an endless stream) cannot pin the panel or the tool on unbounded memory.
+ */
+export const MAX_RESPONSE_BYTES = 1024 * 1024;
+
+/** UTF-8 codec shared by the streaming body reader. */
+const UTF8_ENCODER = new TextEncoder();
 
 const RETRYABLE_CODES = new Set([
 	DECISION_ERROR_CODES.rateLimited,
@@ -923,64 +934,294 @@ export function normalizeAnswers(payload, questions) {
 }
 
 /**
- * One HTTP attempt with its own timeout. Never retries; {@link runDecision} owns
- * the retry loop so every failure passes through one classification point.
- * @param {object} options - attempt inputs.
- * @returns {Promise<{answers: object[], usage?: object, status: number}>} normalized result.
+ * A `cancelled` failure. Kept apart from `timeout` so the panel and the tool can
+ * tell a caller-driven abort from a provider that was too slow.
+ * @param {number} [attempts] - attempts made before the abort.
+ * @returns {DecisionError} the stable cancellation failure.
  */
-async function attemptOnce(options) {
-	const { fetchImpl, url, headers, body, timeoutMs, dispatcher, questions, secrets } = options;
-	const controller = new AbortController();
-	let timedOut = false;
-	const timer = setTimeout(() => {
-		timedOut = true;
-		controller.abort();
-	}, timeoutMs);
-	let response;
-	try {
-		const init = { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal };
-		if (dispatcher !== undefined) init.dispatcher = dispatcher;
-		response = await fetchImpl(url, init);
-	} catch (error) {
-		if (timedOut) {
-			throw new DecisionError(DECISION_ERROR_CODES.timeout, `Provider request timed out after ${timeoutMs} ms`);
-		}
-		const message = redactSecrets(isObject(error) && typeof error.message === "string" ? error.message : "request failed", secrets);
-		throw new DecisionError(DECISION_ERROR_CODES.network, `Network request failed: ${message}`);
-	} finally {
-		clearTimeout(timer);
+function cancelledDecisionError(attempts) {
+	return new DecisionError(
+		DECISION_ERROR_CODES.cancelled,
+		"Decision request was cancelled",
+		attempts === undefined ? {} : { attempts }
+	);
+}
+
+/** @param {unknown} value @returns {boolean} whether value is a usable AbortSignal. */
+function isAbortSignal(value) {
+	return isObject(value)
+		&& typeof value.aborted === "boolean"
+		&& typeof value.addEventListener === "function"
+		&& typeof value.removeEventListener === "function";
+}
+
+/**
+ * Race one promise against an AbortSignal. A real fetch rejects on abort by
+ * itself; this race additionally bounds a body read whose implementation does
+ * not cooperate (a probe double, a transport that only checks between chunks),
+ * so the configured timeout or a caller abort always ends the attempt.
+ * @param {Promise<unknown>} promise - the operation to bound.
+ * @param {AbortSignal|undefined} signal - abort channel.
+ * @returns {Promise<unknown>} the operation result, or an abort rejection.
+ */
+function raceWithAbort(promise, signal) {
+	const source = Promise.resolve(promise);
+	if (signal === undefined) return source;
+	if (signal.aborted === true) {
+		source.catch(() => {});
+		return Promise.reject(new Error("The operation was aborted"));
 	}
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const cleanup = () => signal.removeEventListener("abort", onAbort);
+		const onAbort = () => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			reject(new Error("The operation was aborted"));
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+		source.then(
+			(value) => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				resolve(value);
+			},
+			(error) => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				reject(error);
+			}
+		);
+	});
+}
+
+/**
+ * Interruptible backoff wait. With an AbortSignal the timer is cleared the
+ * moment the signal fires, so a cancelled request never sits out a 500–2000 ms
+ * retry delay.
+ * @param {number} ms - wait duration.
+ * @param {AbortSignal|undefined} signal - abort channel.
+ * @returns {Promise<void>} resolves after the wait, rejects when aborted.
+ */
+function delayWithSignal(ms, signal) {
+	if (signal === undefined) {
+		return new Promise((resolve) => {
+			setTimeout(resolve, ms);
+		});
+	}
+	if (signal.aborted === true) return Promise.reject(new Error("The operation was aborted"));
+	return new Promise((resolve, reject) => {
+		const cleanup = () => signal.removeEventListener("abort", onAbort);
+		const onAbort = () => {
+			clearTimeout(timer);
+			cleanup();
+			reject(new Error("The operation was aborted"));
+		};
+		const timer = setTimeout(() => {
+			cleanup();
+			resolve();
+		}, ms);
+		signal.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
+/**
+ * Wait out one retry delay, interruptible by the request signal. The default
+ * delay is {@link delayWithSignal}; a probe-supplied `sleep` is raced with the
+ * same signal so tests can drive the clock without losing cancellation.
+ * @param {number} delayMs - backoff from {@link retryDecision}.
+ * @param {AbortSignal|undefined} signal - abort channel.
+ * @param {((ms: number) => Promise<unknown>)|undefined} sleep - injected sleep.
+ * @param {number} attempts - attempts made so far.
+ * @returns {Promise<void>} resolves when the delay elapsed.
+ * @throws {DecisionError} `cancelled` when the signal fires first.
+ */
+async function waitForRetry(delayMs, signal, sleep, attempts) {
+	if (signal === undefined) {
+		if (sleep === undefined) await delayWithSignal(delayMs, undefined);
+		else await sleep(delayMs);
+		return;
+	}
+	if (signal.aborted === true) throw cancelledDecisionError(attempts);
+	try {
+		await (sleep === undefined
+			? delayWithSignal(delayMs, signal)
+			: raceWithAbort(Promise.resolve().then(() => sleep(delayMs)), signal));
+	} catch (error) {
+		if (signal.aborted === true) throw cancelledDecisionError(attempts);
+		throw error;
+	}
+}
+
+/** @param {unknown} value @returns {Uint8Array} one body chunk as bytes. */
+function toBytes(value) {
+	if (value instanceof Uint8Array) return value;
+	if (value instanceof ArrayBuffer) return new Uint8Array(value);
+	if (typeof value === "string") return UTF8_ENCODER.encode(value);
+	return new Uint8Array(0);
+}
+
+/**
+ * Read one response body, enforcing {@link MAX_RESPONSE_BYTES}. The
+ * `content-length` header is checked first, then the stream is counted chunk by
+ * chunk, so a missing or lying header still cannot exceed the limit.
+ * @param {object} response - fetch Response or probe double.
+ * @returns {Promise<string>} the decoded body.
+ * @throws {DecisionError} `bad-response` when the body is over the limit.
+ */
+async function readResponseText(response) {
 	const status = response.status;
-	const retryAfterMs = parseRetryAfter(response.headers !== undefined && typeof response.headers.get === "function" ? response.headers.get("retry-after") : undefined);
-	let text;
-	try {
-		text = await response.text();
-	} catch (error) {
-		const message = redactSecrets(isObject(error) && typeof error.message === "string" ? error.message : "read failed", secrets);
-		throw new DecisionError(DECISION_ERROR_CODES.network, `Could not read the provider response: ${message}`, { status });
-	}
-	let payload;
-	try {
-		payload = text === "" ? undefined : JSON.parse(text);
-	} catch {
-		payload = undefined;
-	}
-	if (response.ok !== true) {
-		throw classifyHttpFailure(status, { retryAfterMs, payload, secrets });
-	}
-	if (payload === undefined) {
-		throw new DecisionError(DECISION_ERROR_CODES.badResponse, `Provider returned ${status} with a non-JSON body`, { status });
-	}
-	if (payload.success === false) {
-		const message = redactSecrets(providerMessageOf(payload), secrets);
+	const declared = Number(
+		response.headers !== undefined && typeof response.headers.get === "function"
+			? response.headers.get("content-length")
+			: undefined
+	);
+	if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
 		throw new DecisionError(
-			DECISION_ERROR_CODES.providerError,
-			message === "" ? `Provider reported a failed request (${status})` : `Provider reported a failed request (${status}): ${message}`,
+			DECISION_ERROR_CODES.badResponse,
+			`Provider response exceeds the ${MAX_RESPONSE_BYTES} byte limit`,
 			{ status }
 		);
 	}
-	const normalized = normalizeAnswers(payload, questions);
-	return { answers: normalized.answers, usage: normalized.usage, status };
+	const stream = response.body;
+	if (stream !== null && stream !== undefined && typeof stream.getReader === "function") {
+		const reader = stream.getReader();
+		const chunks = [];
+		let total = 0;
+		try {
+			for (;;) {
+				const step = await reader.read();
+				if (step.done === true) break;
+				const chunk = toBytes(step.value);
+				total += chunk.byteLength;
+				if (total > MAX_RESPONSE_BYTES) {
+					throw new DecisionError(
+						DECISION_ERROR_CODES.badResponse,
+						`Provider response exceeds the ${MAX_RESPONSE_BYTES} byte limit`,
+						{ status }
+					);
+				}
+				chunks.push(chunk);
+			}
+		} finally {
+			try {
+				reader.releaseLock();
+			} catch {
+				/* A pending read already holds the lock; the attempt is failing. */
+			}
+		}
+		if (total === 0) return "";
+		const merged = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			merged.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return new TextDecoder().decode(merged);
+	}
+	const text = await response.text();
+	const bytes = typeof text === "string" ? UTF8_ENCODER.encode(text).byteLength : 0;
+	if (bytes > MAX_RESPONSE_BYTES) {
+		throw new DecisionError(
+			DECISION_ERROR_CODES.badResponse,
+			`Provider response exceeds the ${MAX_RESPONSE_BYTES} byte limit`,
+			{ status }
+		);
+	}
+	return typeof text === "string" ? text : String(text);
+}
+
+/**
+ * One HTTP attempt. The timeout covers the **whole** exchange — fetch plus body
+ * read — and the timer is cleared only after the body has been consumed. An
+ * external AbortSignal shares the same controller; a local `abortCause` keeps
+ * the two failure codes apart (`timeout` vs `cancelled`). Never retries;
+ * {@link runDecision} owns the retry loop so every failure passes through one
+ * classification point.
+ * @param {object} options - attempt inputs, including the request `signal`.
+ * @returns {Promise<{answers: object[], usage?: object, status: number}>} normalized result.
+ */
+async function attemptOnce(options) {
+	const { fetchImpl, url, headers, body, timeoutMs, dispatcher, questions, secrets, signal: externalSignal } = options;
+	if (externalSignal !== undefined && externalSignal.aborted === true) throw cancelledDecisionError();
+	const controller = new AbortController();
+	// One abort channel, two causes: `timeout` from the attempt timer, `cancelled`
+	// from the caller's signal. The first cause wins.
+	let abortCause;
+	const onExternalAbort = () => {
+		if (abortCause === undefined) abortCause = "cancelled";
+		controller.abort();
+	};
+	if (externalSignal !== undefined) externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+	const timer = setTimeout(() => {
+		if (abortCause === undefined) abortCause = "timeout";
+		controller.abort();
+	}, timeoutMs);
+	const abortFailure = () => {
+		if (abortCause === "cancelled") return cancelledDecisionError();
+		if (abortCause === "timeout") {
+			return new DecisionError(DECISION_ERROR_CODES.timeout, `Provider request timed out after ${timeoutMs} ms`);
+		}
+		return undefined;
+	};
+	try {
+		let response;
+		try {
+			const init = { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal };
+			if (dispatcher !== undefined) init.dispatcher = dispatcher;
+			response = await raceWithAbort(fetchImpl(url, init), controller.signal);
+		} catch (error) {
+			const failure = abortFailure();
+			if (failure !== undefined) throw failure;
+			const message = redactSecrets(isObject(error) && typeof error.message === "string" ? error.message : "request failed", secrets);
+			throw new DecisionError(DECISION_ERROR_CODES.network, `Network request failed: ${message}`);
+		}
+		const status = response.status;
+		const retryAfterMs = parseRetryAfter(response.headers !== undefined && typeof response.headers.get === "function" ? response.headers.get("retry-after") : undefined);
+		let text;
+		try {
+			// The attempt timer is still armed here: body slowness is part of the timeout.
+			text = await raceWithAbort(readResponseText(response), controller.signal);
+		} catch (error) {
+			if (error instanceof DecisionError) {
+				controller.abort();
+				throw error;
+			}
+			const failure = abortFailure();
+			if (failure !== undefined) throw failure;
+			const message = redactSecrets(isObject(error) && typeof error.message === "string" ? error.message : "read failed", secrets);
+			throw new DecisionError(DECISION_ERROR_CODES.network, `Could not read the provider response: ${message}`, { status });
+		}
+		let payload;
+		try {
+			payload = text === "" ? undefined : JSON.parse(text);
+		} catch {
+			payload = undefined;
+		}
+		if (response.ok !== true) {
+			throw classifyHttpFailure(status, { retryAfterMs, payload, secrets });
+		}
+		if (payload === undefined) {
+			throw new DecisionError(DECISION_ERROR_CODES.badResponse, `Provider returned ${status} with a non-JSON body`, { status });
+		}
+		if (payload.success === false) {
+			const message = redactSecrets(providerMessageOf(payload), secrets);
+			throw new DecisionError(
+				DECISION_ERROR_CODES.providerError,
+				message === "" ? `Provider reported a failed request (${status})` : `Provider reported a failed request (${status}): ${message}`,
+				{ status }
+			);
+		}
+		const normalized = normalizeAnswers(payload, questions);
+		return { answers: normalized.answers, usage: normalized.usage, status };
+	} finally {
+		// The timer outlives fetch on purpose: it must cover the body read too.
+		clearTimeout(timer);
+		if (externalSignal !== undefined) externalSignal.removeEventListener("abort", onExternalAbort);
+	}
 }
 
 /**
@@ -1022,6 +1263,8 @@ async function resolveCredentialValue(resolver, ref) {
  * @param {(ref: string) => Promise<{value: string}|string|undefined>} options.resolveCredential - credential resolver.
  * @param {typeof fetch} [options.fetch] - fetch implementation.
  * @param {(ms: number) => Promise<unknown>} [options.sleep] - backoff implementation.
+ * @param {AbortSignal} [options.signal] - caller cancellation, checked before every
+ *   attempt and during the body read/backoff wait.
  * @param {unknown} [options.dispatcher] - optional fetch dispatcher (proxy agent in a probe).
  * @returns {Promise<{answers: object[], usage?: object, provider: string, model: string, attempts: number, status: number, latencyMs: number}>}
  *   the normalized result and call facts.
@@ -1032,6 +1275,8 @@ export async function runDecision(request, options = {}) {
 		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Decision request must be an object");
 	}
 	const settings = isObject(options) ? options : {};
+	const signal = isAbortSignal(settings.signal) ? settings.signal : undefined;
+	if (signal !== undefined && signal.aborted === true) throw cancelledDecisionError();
 	const providers = dedupeProviders(settings.providers).providers;
 	if (providers.length === 0) {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No providers are configured");
@@ -1094,12 +1339,17 @@ export async function runDecision(request, options = {}) {
 	if (typeof fetchImpl !== "function") {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No fetch implementation is available");
 	}
-	const sleep = typeof settings.sleep === "function" ? settings.sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+	const sleep = typeof settings.sleep === "function" ? settings.sleep : undefined;
 	const policy = isObject(RETRY_POLICIES[spec.retryPolicy]) ? spec.retryPolicy : "default";
 	const secrets = [key, accountId].filter((secret) => isNonEmptyString(secret));
 	const started = Date.now();
 	let attempts = 0;
 	for (;;) {
+		// A signal that fired during credential resolution or a backoff wait must
+		// not start another fetch.
+		if (signal !== undefined && signal.aborted === true) {
+			throw cancelledDecisionError(attempts > 0 ? attempts : undefined);
+		}
 		attempts += 1;
 		try {
 			const outcome = await attemptOnce({
@@ -1110,7 +1360,8 @@ export async function runDecision(request, options = {}) {
 				timeoutMs,
 				dispatcher: settings.dispatcher,
 				questions: Array.isArray(request.questions) ? request.questions : [],
-				secrets
+				secrets,
+				signal
 			});
 			return {
 				answers: outcome.answers,
@@ -1128,7 +1379,7 @@ export async function runDecision(request, options = {}) {
 				error.attempts = attempts;
 				throw error;
 			}
-			await sleep(plan.delayMs);
+			await waitForRetry(plan.delayMs, signal, sleep, attempts);
 		}
 	}
 }
@@ -1322,11 +1573,12 @@ export function createDecisionOperation(runner) {
 	if (typeof runner !== "function") throw new TypeError("createDecisionOperation needs a runner function");
 	return async (input, options = {}) => {
 		const request = normalizeDecisionInput(input);
-		const signal = isObject(options) ? options.signal : undefined;
-		if (signal !== undefined && signal.aborted === true) {
-			throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Decision request was cancelled");
-		}
-		return runner(request);
+		const signal = isObject(options) && isAbortSignal(options.signal) ? options.signal : undefined;
+		if (signal !== undefined && signal.aborted === true) throw cancelledDecisionError();
+		// One operation, two callers: the signal must reach the adapter's fetch and
+		// retry loop from either the tool's `exec.signal` or the fetch route's
+		// `Request.signal`; dropping it here was R2 #2.
+		return signal === undefined ? runner(request) : runner(request, { signal });
 	};
 }
 
@@ -1358,7 +1610,7 @@ export function decisionFailurePayload(error) {
  * @returns {(endpoint: string, payload: unknown, signal: AbortSignal) => Promise<object>} the RPC handler.
  */
 export function createDecisionBridge(operation) {
-	return async (endpoint, payload) => {
+	return async (endpoint, payload, signal) => {
 		if (endpoint !== DECISION_RPC_ENDPOINT) {
 			return {
 				ok: false,
@@ -1366,7 +1618,7 @@ export function createDecisionBridge(operation) {
 			};
 		}
 		try {
-			return { ok: true, value: await operation(payload) };
+			return { ok: true, value: await operation(payload, isAbortSignal(signal) ? { signal } : undefined) };
 		} catch (error) {
 			return decisionFailurePayload(error);
 		}
@@ -1412,7 +1664,7 @@ const DECISION_TOOL_DESCRIPTION = [
 	"noul answers with a 0..1 probability; choice answers with the selected option key plus option probabilities (criteria maps option key to its description);",
 	"score answers with a 0..1 score plus level probabilities and legend (levels is the ordered list of level labels, index i matching probability key \"i\").",
 	"The provider and model default to the plugin configuration. Results return answers, provider, model, attempts, status, latencyMs, and usage when the provider reports it.",
-	"Credential, configuration, rate-limit, timeout, network, and provider failures are returned as tool errors with a stable code."
+	"Credential, configuration, rate-limit, timeout, cancellation, network, and provider failures are returned as tool errors with a stable code."
 ].join(" ");
 
 /**
@@ -1548,7 +1800,9 @@ export function createDecisionFetchRoute(operation) {
 				});
 			}
 			try {
-				return decisionEnvelope(body.rpcId, await handler(body.method, body.payload));
+				// `request.signal` aborts when the browser closes the panel call; passing
+				// it keeps the Host fetch/retry loop in step with the panel (R2 #2).
+				return decisionEnvelope(body.rpcId, await handler(body.method, body.payload, request.signal));
 			} catch (error) {
 				return new Response(`handler failure: ${String(error)}`, { status: 500 });
 			}

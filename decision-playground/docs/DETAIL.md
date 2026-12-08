@@ -193,7 +193,7 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 - `provider` / `model` 可省略：provider 走 `request.provider` → `defaultProvider` → 唯一一行；model 走 `request.model` → `defaultModels[provider]` → 目录首项。
 - 返回 `{ answers, usage?, provider, model, attempts, status, latencyMs }`；`answers` 按请求顺序、未答题给 `{id,type}` 壳（归一化规则同 M3）。
-- 失败以 tool error 返回，消息带稳定错误码（`bad-request` / `bad-config` / `credential-missing` / `invalid-credential` / `rate-limited` / `timeout` / `network` / `bad-response` / `provider-error`）。凭据值与 account id 不会出现在工具结果、日志或错误文本里。
+- 失败以 tool error 返回，消息带稳定错误码（`bad-request` / `bad-config` / `credential-missing` / `invalid-credential` / `rate-limited` / `timeout` / `cancelled` / `network` / `bad-response` / `provider-error`）。凭据值与 account id 不会出现在工具结果、日志或错误文本里；工具入参被取消时返回 `cancelled`，不进入重试。
 
 ## 适配层（M3，bundle 1.3.0）
 
@@ -204,13 +204,13 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 - **鉴权**：`authHeader` 为整行模板（默认 `Authorization: Bearer {key}`），支持 `X-Api-Key: {key}` 或裸值 `Bearer {key}`；无 `{key}` 时把 key 追加到值尾。
 - **请求体**：`{ model, state, questions }`。`choice.criteria` 是选项 map；**`score` 的本地 `levels: string[]` 在线上映射为 `criteria: string[]`**（发 `levels` 会被 Clef 422 拒绝）；答案 `score` 是 0..1 加权分值，`legend` / `probabilities` 以档位下标字符串为键。
 - **响应归一化**：兼容 `{answers, usage}` 与 `{success, result:{answers, usage}}`；按请求顺序返回，缺省字段留空，未答题给 `{id, type}` 壳；`probabilities` 只保留有限数值。
-- **错误码**：`bad-request`、`bad-config`、`credential-missing`、`invalid-credential`（401/403）、`rate-limited`（429，读 `Retry-After`）、`timeout`、`network`、`bad-response`、`provider-error`（5xx / `success:false`）。错误对象只暴露 code/status/retryAfterMs/attempts 与脱敏 message。
-- **重试**：`none` 0 次；`default` 1 次（300 ms）；`aggressive` 3 次（500/1000/2000 ms）。429 取 max(退避, `Retry-After`)，上限 30 s；401/403、4xx、bad-response 不重试。
-- **超时**：`timeoutMs` 为每次尝试独立计时（AbortController）。
+- **错误码**：`bad-request`、`bad-config`、`credential-missing`、`invalid-credential`（401/403）、`rate-limited`（429，读 `Retry-After`）、`timeout`、`cancelled`（调用方 abort；与 `timeout` 共用 abort 通道但错误码区分）、`network`、`bad-response`、`provider-error`（5xx / `success:false`）。错误对象只暴露 code/status/retryAfterMs/attempts 与脱敏 message。
+- **重试**：`none` 0 次；`default` 1 次（300 ms）；`aggressive` 3 次（500/1000/2000 ms）。429 取 max(退避, `Retry-After`)，上限 30 s；401/403、4xx、bad-response、cancelled 不重试。
+- **超时**：`timeoutMs` 为每次尝试独立计时，覆盖 **fetch + 读响应体整段**（计时器在正文消费完后才清除；到点 abort，错误码 `timeout`）。响应体上限 **1 MiB**（`MAX_RESPONSE_BYTES`）：先查 `content-length`，再按流分块累计，超限按 `bad-response` 返回，避免面板或 tool 挂在大响应/无限流上。
 
 ### M3 已验证
 
-- 纯函数与 fake-fetch 单测 **121 项全过**（`node _m3_probe/test-adapter.mjs`）：端点展开/拼接、旧 Clef 预设升级、鉴权头、请求体（含 score 映射）、归一化、错误码、Retry-After、三档重试、`createDecisionRunner`、FAKE_KEY 零泄漏，以及 `__proto__` / `constructor` 问题 ID 与同名 choice 选项键、概率键的构造→序列化→往返回归（详见「测试基建」）。
+- 纯函数与 fake-fetch 单测 **138 项全过**（`node _m3_probe/test-adapter.mjs`）：端点展开/拼接、旧 Clef 预设升级、鉴权头、请求体（含 score 映射）、归一化、错误码、Retry-After、三档重试、`createDecisionRunner`、FAKE_KEY 零泄漏，以及 `__proto__` / `constructor` 问题 ID 与同名 choice 选项键、概率键的构造→序列化→往返回归（详见「测试基建」）。R2 另加 17 项：读体超时（body/fetch 挂起）、运行中与 backoff 中 abort、已 abort signal、cancelled 不重试、1 MiB 上限（text / content-length / stream）、正常流式体、signal 经 operation/bridge/tool/Fetch 路由贯通。
 - **Clef 真实调用通过**（`node _m3_probe/real-clef.mjs`）：`clef-flash`，HTTP 200、1 次尝试、约 5.9–6.8 s、`usage.input_tokens=154`、`noul≈0.94`（无 confidence）；配置用的是存量旧端点（`.../@cf/cloudflare/clef`），由适配层的旧预设升级展开到模型路径；凭据从 Host 管理的 `~/.dsh/.credentials.yaml` 按官方优先级解析，探针自检输出不含 key/account。
 - `clef` / `clef-flash` / `clef-omni` 三条独立路径各实测 200（2026-12-07）。
 - 安装：bundle 1.3.0 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` 的 md5 一致；`node --check` 通过；`dump-config` 无明文；`_m2_probe` 三套用例仍全过。
@@ -223,8 +223,8 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 ### M4 已验证
 
-- 主机单测 `_m4_probe/test-m4-host.mjs`（61 项）：三题型输入归一化与拒绝路径、共享操作被 tool 与 bridge 同时调用、tool schema（name/description/参数枚举/output/render）、九种错误码到 RPC failure 的映射、`apply` 注册 tool 与 `/api/decision-playground/run` 精确路由（POST/buffered、包络校验、rpcId 回显）、注册失败日志与重抛、runner 每次调用读取 volatile 配置，以及 `__proto__` / `constructor` tool 输入 map 的归一化→序列化回归。
-- 客户端挂载 `_m4_probe/test-m4-client.mjs`（66 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案、无效输入拦截、响应式容器查询静态断言；桥调用使用 `/api` + `decision-playground/run`；transport failure 保留为 `bridge-transport` 且带 HTTP 状态、日志含真实原因并脱敏；设置页 `plugins.row.config` 注册与 summary 未破坏；`__proto__` 问题 ID 与同名选项键经面板 UI→RPC payload 的往返回归。
+- 主机单测 `_m4_probe/test-m4-host.mjs`（62 项）：三题型输入归一化与拒绝路径、共享操作被 tool 与 bridge 同时调用、tool schema（name/description/参数枚举/output/render）、十种错误码到 RPC failure 的映射（含 `cancelled`）、`apply` 注册 tool 与 `/api/decision-playground/run` 精确路由（POST/buffered、包络校验、rpcId 回显）、注册失败日志与重抛、runner 每次调用读取 volatile 配置，以及 `__proto__` / `constructor` tool 输入 map 的归一化→序列化回归。
+- 客户端挂载 `_m4_probe/test-m4-client.mjs`（71 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案（含 `cancelled`）、无效输入拦截、响应式容器查询静态断言；桥调用使用 `/api` + `decision-playground/run`；运行中按钮变「取消」并真传 `AbortSignal`、取消后按钮恢复且结果区显示 `errCancelled`；transport failure 保留为 `bridge-transport` 且带 HTTP 状态、日志含真实原因并脱敏；设置页 `plugins.row.config` 注册与 summary 未破坏；`__proto__` 问题 ID 与同名选项键经面板 UI→RPC payload 的往返回归。
 - **Clef 真实调用经 `decision_run` 工具路径通过**（`node _m4_probe/real-clef-tool.mjs`）：`clef-flash`、HTTP 200、1 次尝试、`usage.input_tokens=154`、`noul≈0.94`，输出只含状态/延迟/usage/答案形状，自检确认 key/account 未泄漏。Jev 仍按用户裁定不做真实调用。
 - **桥调用链路探针** `_m4_probe/test-m4-bridge-wire.mjs`（15 项）：用 asar 里真实的 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-client-connection` 构建 Host（`HostConnectionService` + `createSharedFetchHandler`）与浏览器（`installConnection` → `connection.rpc.call`），按官方 webserver 规则起最小 HTTP server。断言：精确路由声明、Client 发出文档相对路由 `api/decision-playground/run` 并解析为 `/api/decision-playground/run`、返回真实 provider answers、GET/未注册路径 404；负向用例复现旧 `rpc.handle` 的 `cannot get property "webServer" without inject` 且不留路由。
 - 安装：bundle 1.4.2 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale / docs 的 md5 一致；`node --check` 通过；`dump-config` 无明文；M2 三套、`_m3_probe/test-adapter.mjs` 与 M4 三套在安装副本上全绿且退出码均为 0（`_probe_shared/verify-probe-exits.mjs` 的哨兵自检 9/9）。
@@ -237,7 +237,8 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 - **加载目标可见**：每套探针启动打印 `PROBE` / `TARGET` / `TARGET_KIND`（installed-copy | repo-source | override）/ `BUNDLE_VERSION`，结尾再打印 `REPORT_TARGET=...`。默认目标 = test profile 安装副本（依赖只在它的 `node_modules` 里），argv[2] 可传 file URL 或路径覆盖；`_m4_probe/test-m4-bridge-wire.mjs` 原先默认仓库源码会 `ERR_MODULE_NOT_FOUND`，已改为安装副本；`DP_PROBE_PROFILE` 可切换 profile。
 - **哨兵自检** `_probe_shared/verify-probe-exits.mjs`：以 `DP_PROBE_SENTINEL_FAIL=1` 给每套注入一条故意失败的断言，7/7 断言退出码为 1；同一套无哨兵时退出 0；未捕获异常经 guard 退出 1。9/9 通过后脚本自身退出 0。
 - **`__proto__` / `constructor` 往返回归**：product 侧 questions map、choice 选项 map、`probabilities` / `legend` 与 `client.js` 的请求/渲染 map 改 null-prototype 容器，查值改 `Object.hasOwn`。回归分三层（adapter 全往返、host tool 输入、client 面板 payload）。反向对照：把同样构造临时还原成 `{}` 的安装副本上，adapter 4 FAIL、host 2 FAIL、client 4 FAIL，三者退出码均为 1，证明断言确实能抓住原缺陷；还原副本用完即删。
-- 本批只动测试基建与第 9 项；审查报告其余 6 项由 R2–R4 修复，完成后在 DESIGN §8 补记。
+- **R2（运行链路可靠性）**：超时覆盖 fetch + 读体整段并加 1 MiB 响应体上限；`cancelled` 错误码与 AbortSignal 从面板/tool/Fetch 路由贯穿到每次 fetch 与 backoff 等待（面板运行中按钮变「取消」）。新增用例先红后绿：复现基线 14 FAIL / 退出 1（body 挂起 1009ms 仍 pending、abort 后仍有 2 次 fetch），修复后 17/17 PASS（body 超时 30ms、abort 31/46ms）；client 取消 5/5 PASS。详见 DESIGN §8.18「R2 补记」。
+- 本批只动测试基建与第 9 项；审查 #1/#2 由 R2 完成（见上条），其余 6 项（#3–#8）由 R3–R4 修复，完成后在 DESIGN §8 补记。
 
 ## 尚未实现（v2）
 

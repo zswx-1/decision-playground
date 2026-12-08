@@ -91,7 +91,7 @@ const operation = m.createDecisionOperation(async (request) => {
 	aborted.abort();
 	let code;
 	try { await operation({ state: 's', questions: { q: { type: 'noul', instructions: 'x' } } }, { signal: aborted.signal }); } catch (error) { code = error.code; }
-	check('the shared operation refuses an aborted signal', code === 'bad-request', code);
+	check('the shared operation reports an aborted signal as cancelled', code === 'cancelled', code);
 }
 
 /* ---------------------------------------------------------------- tool definition */

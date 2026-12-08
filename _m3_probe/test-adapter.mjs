@@ -485,6 +485,198 @@ const okBody = (extra = {}) => ({
 	check('redacted provider text remains readable', error.message.includes('[redacted]'), error.message);
 }
 
+// ---------------------------------------------------------------- R2 #1: timeout covers fetch + body read
+function withTimeout(promise, ms) {
+	return Promise.race([
+		promise.then((value) => ({ kind: 'ok', value }), (error) => ({ kind: 'error', error })),
+		new Promise((resolve) => setTimeout(() => resolve({ kind: 'pending' }), ms))
+	]);
+}
+const hangingBodyResponse = () => ({
+	ok: true,
+	status: 200,
+	headers: { get: () => undefined },
+	text: () => new Promise(() => {})
+});
+const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+{
+	// Review repro: timeoutMs=20 plus a response body that never settles.
+	const started = Date.now();
+	const outcome = await withTimeout(
+		m.runDecision(request, {
+			...baseOptions,
+			providers: [{ ...clef, retryPolicy: 'none' }],
+			timeoutMs: 20,
+			fetch: async () => hangingBodyResponse()
+		}),
+		1000
+	);
+	const elapsed = Date.now() - started;
+	check('R2#1 a body that never completes still times out', outcome.kind === 'error' && outcome.error.code === 'timeout', `kind=${outcome.kind} code=${outcome.error?.code} elapsed=${elapsed}ms`);
+	check('R2#1 the body timeout ends inside the budget', outcome.kind !== 'pending' && elapsed < 500, `elapsed=${elapsed}ms`);
+}
+{
+	// The timeout must also cover a fetch that never resolves.
+	const started = Date.now();
+	const outcome = await withTimeout(
+		m.runDecision(request, {
+			...baseOptions,
+			providers: [{ ...clef, retryPolicy: 'none' }],
+			timeoutMs: 20,
+			fetch: () => new Promise(() => {})
+		}),
+		1000
+	);
+	const elapsed = Date.now() - started;
+	check('R2#1 the timeout also covers a hanging fetch', outcome.kind === 'error' && outcome.error.code === 'timeout' && elapsed < 500, `kind=${outcome.kind} code=${outcome.error?.code} elapsed=${elapsed}ms`);
+}
+
+// ---------------------------------------------------------------- R2 #2: cancellation through the retry loop
+{
+	const calls = [];
+	const controller = new AbortController();
+	const started = Date.now();
+	const run = m.runDecision(request, {
+		...baseOptions,
+		providers: [{ ...clef, retryPolicy: 'default' }],
+		timeoutMs: 5000,
+		signal: controller.signal,
+		fetch: (url, init) => {
+			calls.push(url);
+			return new Promise((resolve, reject) => {
+				if (init?.signal?.aborted) reject(abortError());
+				else init?.signal?.addEventListener('abort', () => reject(abortError()), { once: true });
+			});
+		}
+	});
+	setTimeout(() => controller.abort(), 20);
+	const outcome = await withTimeout(run, 1000);
+	const elapsed = Date.now() - started;
+	check('R2#2 abort during the request ends it immediately', outcome.kind === 'error' && outcome.error.code === 'cancelled', `kind=${outcome.kind} code=${outcome.error?.code} elapsed=${elapsed}ms`);
+	check('R2#2 abort does not start a retry', calls.length === 1 && elapsed < 500, `fetches=${calls.length} elapsed=${elapsed}ms`);
+}
+{
+	// The first attempt fails retryably; the abort must wake the backoff wait.
+	const calls = [];
+	const controller = new AbortController();
+	const started = Date.now();
+	const run = m.runDecision(request, {
+		...baseOptions,
+		providers: [{ ...clef, retryPolicy: 'aggressive' }],
+		timeoutMs: 5000,
+		signal: controller.signal,
+		fetch: async () => {
+			calls.push(Date.now());
+			throw new TypeError('fetch failed');
+		}
+	});
+	setTimeout(() => controller.abort(), 40);
+	const outcome = await withTimeout(run, 1500);
+	const elapsed = Date.now() - started;
+	check('R2#2 abort during backoff returns cancelled', outcome.kind === 'error' && outcome.error.code === 'cancelled', `kind=${outcome.kind} code=${outcome.error?.code} elapsed=${elapsed}ms`);
+	check('R2#2 abort during backoff wakes before the retry delay ends', outcome.kind !== 'pending' && elapsed < 500 && calls.length === 1, `fetches=${calls.length} elapsed=${elapsed}ms`);
+}
+{
+	const controller = new AbortController();
+	controller.abort();
+	let fetchCalls = 0;
+	let error;
+	try {
+		await m.runDecision(request, {
+			...baseOptions,
+			signal: controller.signal,
+			fetch: async () => { fetchCalls += 1; throw new TypeError('fetch failed'); }
+		});
+	} catch (caught) { error = caught; }
+	check('R2#2 an already-aborted signal is cancelled before any fetch', error?.code === 'cancelled' && fetchCalls === 0, `${error?.code} fetches=${fetchCalls}`);
+}
+check('R2#2 cancelled is never retried', m.retryDecision({ code: 'cancelled', policy: 'aggressive', attempt: 1 }).retry === false);
+
+// ---------------------------------------------------------------- R2 #1: response body size limit
+const OVERSIZE = 1024 * 1024 + 1;
+const bigJson = JSON.stringify({ success: true, result: { answers: { ready: { type: 'noul', noul: 0.5 } }, pad: 'x'.repeat(OVERSIZE) } });
+{
+	let error;
+	try {
+		await m.runDecision(request, {
+			...baseOptions,
+			providers: [{ ...clef, retryPolicy: 'none' }],
+			fetch: async () => fakeResponse({ body: bigJson })
+		});
+	} catch (caught) { error = caught; }
+	check('R2#1 a text body over 1 MiB is bad-response', error?.code === 'bad-response' && /limit/.test(error.message), `${error?.code} ${error?.message}`);
+}
+{
+	let error;
+	try {
+		await m.runDecision(request, {
+			...baseOptions,
+			providers: [{ ...clef, retryPolicy: 'none' }],
+			fetch: async () => fakeResponse({ body: okBody(), headers: { 'content-length': String(OVERSIZE) } })
+		});
+	} catch (caught) { error = caught; }
+	check('R2#1 an over-limit content-length is rejected before the body', error?.code === 'bad-response', error?.code);
+}
+{
+	let error;
+	try {
+		await m.runDecision(request, {
+			...baseOptions,
+			providers: [{ ...clef, retryPolicy: 'none' }],
+			fetch: async () => new Response(bigJson, { status: 200, headers: { 'content-type': 'application/json' } })
+		});
+	} catch (caught) { error = caught; }
+	check('R2#1 a streamed body over 1 MiB is bad-response', error?.code === 'bad-response', error?.code);
+}
+{
+	const run = await m.runDecision(request, {
+		...baseOptions,
+		providers: [{ ...clef, retryPolicy: 'none' }],
+		fetch: async () => new Response(JSON.stringify(okBody()), { status: 200 })
+	});
+	check('R2#1 a normal streamed body still parses', run.answers[0].noul === 0.97);
+}
+
+// ---------------------------------------------------------------- R2 #2: signal reaches both callers
+{
+	const signal = new AbortController().signal;
+	const seen = [];
+	const operation = m.createDecisionOperation(async (input, options) => {
+		seen.push(options);
+		return { answers: [] };
+	});
+	const input = { state: 's', questions: { q: { type: 'noul', instructions: 'i' } } };
+	await operation(input, { signal });
+	check('R2#2 the shared operation forwards the signal to the runner', seen[0]?.signal === signal);
+
+	const bridge = m.createDecisionBridge(async (payload, options) => {
+		seen.push(options);
+		return { ok: true, value: { answers: [] } };
+	});
+	await bridge(m.DECISION_RPC_ENDPOINT, input, signal);
+	check('R2#2 the bridge forwards the request signal', seen.at(-1)?.signal === signal);
+
+	const tool = m.createDecisionTool(async (payload, options) => {
+		seen.push(options);
+		return { answers: [] };
+	});
+	await tool.execute(input, { signal });
+	check('R2#2 the tool forwards the exec signal', seen.at(-1)?.signal === signal);
+
+	const route = m.createDecisionFetchRoute(async (payload, options) => {
+		seen.push(options);
+		return { ok: true, value: { answers: [] } };
+	});
+	const envelope = { type: 'client-request', rpcId: 'r2', method: m.DECISION_RPC_ENDPOINT, payload: input };
+	const response = await route.fetch({
+		headers: { get: (name) => (String(name).toLowerCase() === 'content-type' ? 'application/json' : undefined) },
+		json: async () => envelope,
+		signal
+	});
+	const wire = await response.json();
+	check('R2#2 the exact Fetch route forwards the request signal', seen.at(-1)?.signal === signal && wire.type === 'server-response', wire.type);
+}
+
 // ---------------------------------------------------------------- Host binding
 {
 	const seenRefs = [];

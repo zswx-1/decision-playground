@@ -47,6 +47,7 @@ const optionValues = (select) => (select?.children ?? []).flatMap((child) => (Ar
 function createHarness(snapshotValue, bridgeResult) {
 	let loaded = null;
 	const hookState = [];
+	const hookRefs = [];
 	const effectDeps = [];
 	let hookIndex = 0;
 	const react = {
@@ -61,6 +62,12 @@ function createHarness(snapshotValue, bridgeResult) {
 			hookIndex += 1;
 			if (!(slot in hookState)) hookState[slot] = typeof initial === 'function' ? initial() : initial;
 			return [hookState[slot], (next) => { hookState[slot] = typeof next === 'function' ? next(hookState[slot]) : next; }];
+		},
+		useRef: (initial) => {
+			const slot = hookIndex;
+			hookIndex += 1;
+			if (!(slot in hookRefs)) hookRefs[slot] = { current: initial };
+			return hookRefs[slot];
 		},
 		useEffect: (effect, deps) => {
 			const slot = hookIndex;
@@ -164,7 +171,7 @@ check('guide entry offers the tab on the right sidebar', source.includes('guide:
 check('responsive container query ships', source.includes('@container dp-play (min-width: 720px)') && source.includes('grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr)'));
 check('narrow layout is the default single column', source.includes('grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start'));
 check('panel scrolls without clipping', source.includes('overflow: auto;') && source.includes('.dp-play {'));
-check('error copy covers every adapter code', ['bad-request', 'bad-config', 'credential-missing', 'invalid-credential', 'rate-limited', 'timeout', 'network', 'bad-response', 'provider-error'].every((code) => source.includes("'" + code + "'")));
+check('error copy covers every adapter code', ['bad-request', 'bad-config', 'credential-missing', 'invalid-credential', 'rate-limited', 'timeout', 'network', 'bad-response', 'provider-error', 'cancelled'].every((code) => source.includes("'" + code + "'")));
 check('error copy covers the bridge diagnostics', source.includes("'bridge-transport': 'errBridge'") && source.includes("'bridge-failure': 'errUnknown'"));
 
 /* ---------------------------------------------------------------- mount */
@@ -263,7 +270,7 @@ check('three question types coexist in one form', ['choice', 'score', 'noul'].ev
 /* run */
 byId(tree, 'dp-run-submit').props.onClick();
 tree = harness.renderPanel();
-check('running state disables the button and says running', byId(tree, 'dp-run-submit')?.props.disabled === true && textOf(byId(tree, 'dp-run-submit')) === 'T:running');
+check('running state turns the run button into an enabled cancel control', byId(tree, 'dp-run-submit')?.props.disabled !== true && textOf(byId(tree, 'dp-run-submit')) === 'T:cancel', textOf(byId(tree, 'dp-run-submit')));
 await sleep(15);
 tree = harness.renderPanel();
 check('one bridge call was made', harness.rpcCalls.length === 1, 'n=' + harness.rpcCalls.length);
@@ -284,6 +291,36 @@ check('result shows confidence values', resultText.includes('T:confidence 0.900'
 check('result shows usage', resultText.includes('T:usage') && resultText.includes('input_tokens 123') && resultText.includes('output_tokens 45'));
 check('result shows latency/attempts/status', resultText.includes('T:latency 42 ms') && resultText.includes('T:attempts 1'));
 check('successful run remembers the model', JSON.stringify(harness.mutateOps.at(-1)) === JSON.stringify([{ op: 'set', path: ['defaultModels'], value: { clef: 'clef-flash', jev: 'jev-latest' } }]), JSON.stringify(harness.mutateOps));
+
+/* cancellation (R2 #2) */
+{
+	let seenSignal;
+	const cancelHarness = createHarness(snapshotValue, (channel, endpoint, payload, signal) => {
+		seenSignal = signal;
+		return new Promise((resolve, reject) => {
+			if (signal === undefined) return;
+			const fail = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+			if (signal.aborted === true) fail();
+			else signal.addEventListener('abort', fail, { once: true });
+		});
+	});
+	let cancelTree = cancelHarness.renderPanel();
+	byId(cancelTree, 'dp-q-0-id').props.onChange({ target: { value: 'ready' } });
+	cancelTree = cancelHarness.renderPanel();
+	byId(cancelTree, 'dp-q-0-instructions').props.onChange({ target: { value: 'Is it ready?' } });
+	cancelTree = cancelHarness.renderPanel();
+	byId(cancelTree, 'dp-run-submit').props.onClick();
+	cancelTree = cancelHarness.renderPanel();
+	check('R2#2 running turns the run button into an enabled cancel control', textOf(byId(cancelTree, 'dp-run-submit')) === 'T:cancel' && byId(cancelTree, 'dp-run-submit')?.props.disabled !== true, textOf(byId(cancelTree, 'dp-run-submit')));
+	check('R2#2 the panel passes a real AbortSignal to the bridge', seenSignal !== undefined && typeof seenSignal.addEventListener === 'function');
+	byId(cancelTree, 'dp-run-submit').props.onClick();
+	await sleep(15);
+	cancelTree = cancelHarness.renderPanel();
+	const cancelText = textOf(cancelTree);
+	check('R2#2 cancel restores the run button', textOf(byId(cancelTree, 'dp-run-submit')) === 'T:run' && byId(cancelTree, 'dp-run-submit')?.props.disabled !== true, textOf(byId(cancelTree, 'dp-run-submit')));
+	check('R2#2 the cancelled signal reaches the bridge', seenSignal?.aborted === true);
+	check('R2#2 the result pane shows the cancelled copy', cancelText.includes('T:errCancelled') && cancelText.includes('cancelled'), cancelText.slice(0, 200));
+}
 
 /* legal but prototype-named ids and option keys (R1 #9) */
 {
