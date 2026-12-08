@@ -1650,7 +1650,10 @@ window.__ModuleLoader__.load({
 		 * @returns {{ok: true, value: object}|{ok: false, error: string}} the map or a locale key.
 		 */
 		function questionsToRecord(cards) {
-			const record = {};
+			// Own-key storage: a null-prototype map keeps a legal question id such
+			// as `__proto__` or `constructor` as a serialized key instead of
+			// silently touching the prototype (R1 #9).
+			const record = Object.create(null);
 			const seen = new Set();
 			for (const card of cards) {
 				const id = String(card.id === undefined || card.id === null ? '' : card.id).trim();
@@ -1662,7 +1665,8 @@ window.__ModuleLoader__.load({
 				if (instructions === '') return { ok: false, error: 'missingInstructions' };
 				const question = { type: card.type, instructions };
 				if (card.type === 'choice') {
-					const criteria = {};
+					// Same own-key rule for option keys such as `__proto__` (R1 #9).
+					const criteria = Object.create(null);
 					const keys = new Set();
 					for (const row of card.criteria) {
 						const key = String(row.key === undefined || row.key === null ? '' : row.key).trim();
@@ -1722,7 +1726,8 @@ window.__ModuleLoader__.load({
 				? answer.confidence
 				: undefined;
 			if (card.type === 'choice') {
-				const criteria = {};
+				// Keyed by the option name, which may legally be `__proto__` (R1 #9).
+				const criteria = Object.create(null);
 				for (const row of card.criteria) {
 					const key = String(row.key === undefined ? '' : row.key).trim();
 					if (key !== '') criteria[key] = row.description === undefined ? '' : row.description;

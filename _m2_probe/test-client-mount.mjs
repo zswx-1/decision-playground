@@ -3,10 +3,15 @@
  * the flat create form, the R4 credential-field layout, the R5 preset / custom
  * chooser, and R6 per-row credential independence.
  *
- * The default target is the installed copy in the test profile; pass a file URL
- * as argv[2] to check the source bundle before installing it.
+ * Usage: node test-client-mount.mjs [file-url-or-path]
+ * Defaults to the client half installed into the test profile; pass a file URL
+ * or path as argv[2] to check the source bundle before installing it.
  */
-const target = process.argv[2] ?? 'file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/client.js';
+import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
+
+installExitGuards('m2-test-client-mount');
+const target = resolveTarget(process.argv[2], installedTargetUrl('client.js'));
+describeTarget(target, { probe: 'm2-test-client-mount' });
 
 const NL = String.fromCharCode(10);
 const results = [];
@@ -459,5 +464,4 @@ r6Deletes[2].props.onClick();
 await sleep(15);
 check('R6: deleting a second clef clears only its own refs', r6.unsetCalls.includes('DECISION_PLAYGROUND_CLEF_2_API_KEY') && r6.unsetCalls.includes('DECISION_PLAYGROUND_CLEF_2_ACCOUNT_ID') && !r6.unsetCalls.some((ref) => ref.startsWith('CLOUDFLARE_')), JSON.stringify(r6.unsetCalls));
 
-console.log(results.join(NL));
-console.log('FAILURES=' + results.filter((line) => line.startsWith('FAIL')).length);
+finish(results, { join: NL });

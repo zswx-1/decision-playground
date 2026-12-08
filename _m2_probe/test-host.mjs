@@ -1,4 +1,16 @@
-const target = process.argv[2] ?? 'file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/index.js';
+/**
+ * M2 host suite: schema, config parsing, provider/credential helpers, the write
+ * gate and the load-path dedupe.
+ *
+ * Usage: node test-host.mjs [file-url-or-path]
+ * Defaults to the bundle installed into the test profile; pass a file URL or
+ * path as argv[2] to check the repo source before installing it.
+ */
+import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
+
+installExitGuards('m2-test-host');
+const target = resolveTarget(process.argv[2], installedTargetUrl('index.js'));
+describeTarget(target, { probe: 'm2-test-host' });
 const m = await import(target);
 const results = [];
 const check = (name, ok, detail) => results.push(`${ok ? 'PASS' : 'FAIL'} ${name}${detail === undefined ? '' : ' :: ' + detail}`);
@@ -211,6 +223,4 @@ check('write gate passes other fibers through', (() => {
   try { return gate({ uid: 2 }, () => other) === other; } catch (error) { return String(error && error.message); }
 })());
 
-console.log(results.join('\n'));
-console.log('FAILURES=' + results.filter((line) => line.startsWith('FAIL')).length);
-console.log('VOLATILE_META=' + JSON.stringify(meta === undefined ? null : Object.keys(meta)));
+finish(results, { tail: ['VOLATILE_META=' + JSON.stringify(meta === undefined ? null : Object.keys(meta))] });

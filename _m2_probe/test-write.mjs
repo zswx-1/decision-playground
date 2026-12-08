@@ -1,4 +1,16 @@
-const target = process.argv[2] ?? 'file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/index.js';
+/**
+ * M2 write suite: the settings-page save payload, the Host duplicate-id gate and
+ * the load-path dedupe.
+ *
+ * Usage: node test-write.mjs [file-url-or-path]
+ * Defaults to the bundle installed into the test profile; pass a file URL or
+ * path as argv[2] to check the repo source before installing it.
+ */
+import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
+
+installExitGuards('m2-test-write');
+const target = resolveTarget(process.argv[2], installedTargetUrl('index.js'));
+describeTarget(target, { probe: 'm2-test-write' });
 const m = await import(target);
 
 /** The exact payload the settings page writes for one provider edit. */
@@ -120,5 +132,4 @@ const dedupedPayload = m.dedupeProviders(duplicatedPayload);
 check('load defense keeps one row of the duplicated id', dedupedPayload.providers.length === withSecondClef.providers.length && dedupedPayload.duplicateIds.join(',') === 'clef-2', 'n=' + dedupedPayload.providers.length + ' dups=' + JSON.stringify(dedupedPayload.duplicateIds));
 check('load defense keeps the first matching row', dedupedPayload.providers.filter((provider) => provider.id === 'clef-2').length === 1);
 
-console.log(results.join('\n'));
-console.log('FAILURES=' + results.filter((line) => line.startsWith('FAIL')).length);
+finish(results);

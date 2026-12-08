@@ -24,15 +24,21 @@
  *      the document-relative route against the document base, exactly as a browser
  *      at `http://127.0.0.1:<port>/` would.
  *
- * Usage: node test-m4-bridge-wire.mjs [file-url-to-index.js]
+ * Usage: node test-m4-bridge-wire.mjs [file-url-or-path]
+ * Defaults to the bundle installed into the test profile; pass a file URL or
+ * path as argv[2] to check the repo source before installing it. The repo
+ * source cannot be imported directly from its own tree because
+ * @deepseek-ai/schemastery lives only in the profile node_modules.
  */
 import { createServer } from 'node:http'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs'
 
-const target = process.argv[2]
-	?? 'file:///C:/Users/c7353/Documents/deepseek-harness/decision-playground/decision-playground/index.js'
+installExitGuards('m4-test-bridge-wire')
+const target = resolveTarget(process.argv[2], installedTargetUrl('index.js'))
+describeTarget(target, { probe: 'm4-test-bridge-wire' })
 
 /* ---------------------------------------------------------------- runtime bootstrap
  * The probe runs the real DSH runtime, so it needs the runtime packages. They are
@@ -367,8 +373,4 @@ check('the failed old path leaves no route behind', naiveWeb.routes.length === 0
 /* ---------------------------------------------------------------- teardown + report */
 await new Promise((resolve) => server.close(resolve))
 await new Promise((resolve) => upstream.close(resolve))
-const failures = results.filter((line) => line.startsWith('FAIL'))
-console.log(results.join('\n'))
-console.log(`URL=${requestedRoutes[0]} RESOLVED=${new URL(requestedRoutes[0], `${serverOrigin}/`).pathname} ANSWER_IDS=${JSON.stringify(result?.value?.answers?.map((answer) => answer.id))}`)
-console.log(`FAILURES=${failures.length}`)
-process.exit(failures.length === 0 ? 0 : 1)
+finish(results, { tail: [`URL=${requestedRoutes[0]} RESOLVED=${new URL(requestedRoutes[0], `${serverOrigin}/`).pathname} ANSWER_IDS=${JSON.stringify(result?.value?.answers?.map((answer) => answer.id))}`] })

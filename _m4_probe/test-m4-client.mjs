@@ -3,12 +3,16 @@
  * question-card editing, model linkage, request construction, result rendering,
  * and error-copy mapping.
  *
- * Usage: node test-m4-client.mjs [file-url-to-client.js]
- * Defaults to the bundle installed into the test profile.
+ * Usage: node test-m4-client.mjs [file-url-or-path]
+ * Defaults to the client half installed into the test profile; pass a file URL
+ * or path as argv[2] to check the repo source before installing it.
  */
 import { readFileSync } from 'node:fs';
+import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
 
-const target = process.argv[2] ?? 'file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/client.js';
+installExitGuards('m4-test-client');
+const target = resolveTarget(process.argv[2], installedTargetUrl('client.js'));
+describeTarget(target, { probe: 'm4-test-client' });
 const source = readFileSync(new URL(target), 'utf8');
 const NL = String.fromCharCode(10);
 const results = [];
@@ -281,6 +285,37 @@ check('result shows usage', resultText.includes('T:usage') && resultText.include
 check('result shows latency/attempts/status', resultText.includes('T:latency 42 ms') && resultText.includes('T:attempts 1'));
 check('successful run remembers the model', JSON.stringify(harness.mutateOps.at(-1)) === JSON.stringify([{ op: 'set', path: ['defaultModels'], value: { clef: 'clef-flash', jev: 'jev-latest' } }]), JSON.stringify(harness.mutateOps));
 
+/* legal but prototype-named ids and option keys (R1 #9) */
+{
+	const specialHarness = createHarness(snapshotValue, success);
+	let specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-q-0-id').props.onChange({ target: { value: '__proto__' } });
+	specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-q-0-instructions').props.onChange({ target: { value: 'Which prototype-named option?' } });
+	specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-q-0-type-choice').props.onClick();
+	specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-q-0-opt-0-key').props.onChange({ target: { value: 'constructor' } });
+	specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-q-0-opt-0-desc').props.onChange({ target: { value: 'Constructor option' } });
+	specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-q-0-add-option').props.onClick();
+	specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-q-0-opt-1-key').props.onChange({ target: { value: '__proto__' } });
+	specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-q-0-opt-1-desc').props.onChange({ target: { value: 'Prototype option' } });
+	specialTree = specialHarness.renderPanel();
+	byId(specialTree, 'dp-run-submit').props.onClick();
+	await sleep(15);
+	const specialPayload = specialHarness.rpcCalls[0]?.[2];
+	const specialWire = JSON.parse(JSON.stringify(specialPayload?.questions ?? {}));
+	check('__proto__ question id survives the panel wire payload', Object.hasOwn(specialWire, '__proto__'), JSON.stringify(Object.keys(specialWire)));
+	check('__proto__ question id keeps its fields', specialWire.__proto__?.type === 'choice' && specialWire.__proto__.instructions === 'Which prototype-named option?', JSON.stringify(specialWire.__proto__));
+	const specialCriteria = specialWire.__proto__?.criteria ?? {};
+	check('constructor option key survives the panel wire payload', Object.hasOwn(specialCriteria, 'constructor') && specialCriteria.constructor === 'Constructor option', JSON.stringify(specialCriteria));
+	check('__proto__ option key survives the panel wire payload', Object.hasOwn(specialCriteria, '__proto__') && specialCriteria.__proto__ === 'Prototype option', JSON.stringify(specialCriteria));
+}
+
 /* error mapping */
 const errorHarness = createHarness(snapshotValue, {
 	ok: false,
@@ -340,7 +375,4 @@ byId(validationTree, 'dp-run-submit').props.onClick();
 validationTree = validationHarness.renderPanel();
 check('invalid question id blocks the request', validationHarness.rpcCalls.length === 0 && textOf(validationTree).includes('T:invalidQuestionId'));
 
-const failures = results.filter((line) => line.startsWith('FAIL'));
-console.log(results.join(NL));
-console.log('FAILURES=' + failures.length);
-process.exit(failures.length === 0 ? 0 : 1);
+finish(results, { join: NL });

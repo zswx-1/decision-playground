@@ -2,10 +2,15 @@
  * M3 adapter unit suite: endpoint expansion, auth, request body, normalization,
  * error mapping, retry semantics, and credential-leak assertions.
  *
- * Usage: node test-adapter.mjs [path-to-index.js]
- * Defaults to the bundle installed into the test profile.
+ * Usage: node test-adapter.mjs [file-url-or-path]
+ * Defaults to the bundle installed into the test profile; pass a file URL or
+ * path as argv[2] to check the repo source before installing it.
  */
-const target = process.argv[2] ?? 'file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/index.js';
+import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
+
+installExitGuards('m3-test-adapter');
+const target = resolveTarget(process.argv[2], installedTargetUrl('index.js'));
+describeTarget(target, { probe: 'm3-test-adapter' });
 const m = await import(target);
 
 const results = [];
@@ -105,6 +110,31 @@ check('noul question shape', JSON.stringify(wire.ready) === JSON.stringify({ typ
 check('choice criteria is an option map', wire.next.criteria.ship === 'Deploy' && wire.next.criteria.wait === 'Hold');
 check('score levels become a criteria list', Array.isArray(wire.risk.criteria) && wire.risk.criteria.join(',') === 'low,medium,high', JSON.stringify(wire.risk.criteria));
 check('score sends no levels field', wire.risk.levels === undefined);
+
+// ---------------------------------------------------------------- prototype-named keys (R1 #9)
+{
+	// A JSON body is the shape a caller / provider really produces; object
+	// literals spell `__proto__` as a prototype assignment, not a key.
+	const parsedCriteria = JSON.parse('{"__proto__":"Proto option","constructor":"Constructor option"}');
+	const specialWire = m.buildQuestions([
+		{ id: '__proto__', type: 'choice', instructions: 'Prototype id?', criteria: parsedCriteria },
+		{ id: 'constructor', type: 'noul', instructions: 'Constructor id?' }
+	]);
+	const specialJson = JSON.stringify(specialWire);
+	check('buildQuestions serializes a __proto__ question id', specialJson.includes('"__proto__"'), specialJson);
+	check('buildQuestions serializes a constructor question id', specialJson.includes('"constructor"'), specialJson);
+	const specialParsed = JSON.parse(specialJson);
+	const specialRoundTrip = Object.hasOwn(specialParsed, '__proto__') ? specialParsed.__proto__ : undefined;
+	check('__proto__ question survives a JSON round trip', Object.hasOwn(specialParsed, '__proto__') && specialRoundTrip?.type === 'choice', JSON.stringify(Object.keys(specialParsed)));
+	const specialCriteria = specialRoundTrip?.criteria ?? {};
+	check('choice option map keeps both prototype-named keys', Object.hasOwn(specialCriteria, '__proto__') && Object.hasOwn(specialCriteria, 'constructor') && specialCriteria.constructor === 'Constructor option', JSON.stringify(specialCriteria));
+	const specialAnswers = m.normalizeAnswers(JSON.parse('{"answers":{"__proto__":{"type":"choice","choice":"__proto__","probabilities":{"__proto__":0.6,"constructor":0.4}},"constructor":{"type":"noul","noul":0.5}}}'), [
+		{ id: '__proto__', type: 'choice' },
+		{ id: 'constructor', type: 'noul' }
+	]);
+	check('normalizeAnswers reads a __proto__ answer id', specialAnswers.answers.length === 2 && specialAnswers.answers[0].id === '__proto__' && specialAnswers.answers[0].choice === '__proto__', JSON.stringify(specialAnswers.answers));
+	check('normalizeAnswers keeps prototype-named probability keys', Object.hasOwn(specialAnswers.answers[0].probabilities, '__proto__') && specialAnswers.answers[0].probabilities.__proto__ === 0.6, JSON.stringify(specialAnswers.answers[0].probabilities));
+}
 const body = m.buildRequestBody({ model: 'clef', state: 'x', questions: [{ id: 'q', type: 'noul', instructions: 'y' }] });
 check('request body is the System One contract', body.model === 'clef' && body.state === 'x' && body.questions.q.type === 'noul');
 check('request body never carries a credential', !JSON.stringify(body).includes(FAKE_KEY) && !JSON.stringify(body).includes(FAKE_ACCOUNT));
@@ -494,7 +524,4 @@ const okBody = (extra = {}) => ({
 const providerJson = JSON.stringify([clef, jev]);
 check('provider rows carry references only', !providerJson.includes(FAKE_KEY) && !providerJson.includes(FAKE_ACCOUNT) && providerJson.includes('CLOUDFLARE_AUTH_TOKEN'));
 check('credential references pass the Host grammar', [clef.credentialRef, clef.extraCredentialRef, jev.credentialRef].every((ref) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(ref)));
-const failures = results.filter((line) => line.startsWith('FAIL'));
-console.log(results.join('\n'));
-console.log(`FAILURES=${failures.length}`);
-process.exit(failures.length === 0 ? 0 : 1);
+finish(results);

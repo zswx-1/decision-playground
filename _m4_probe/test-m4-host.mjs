@@ -2,10 +2,15 @@
  * M4 host suite: the shared decision operation, the `decision_run` tool
  * definition, and the panel RPC bridge.
  *
- * Usage: node test-m4-host.mjs [file-url-to-index.js]
- * Defaults to the bundle installed into the test profile.
+ * Usage: node test-m4-host.mjs [file-url-or-path]
+ * Defaults to the bundle installed into the test profile; pass a file URL or
+ * path as argv[2] to check the repo source before installing it.
  */
-const target = process.argv[2] ?? 'file:///C:/Users/c7353/.dsh/profiles/test/node_modules/@local/decision-playground/index.js';
+import { describeTarget, finish, installExitGuards, installedTargetUrl, resolveTarget } from '../_probe_shared/probe-report.mjs';
+
+installExitGuards('m4-test-host');
+const target = resolveTarget(process.argv[2], installedTargetUrl('index.js'));
+describeTarget(target, { probe: 'm4-test-host' });
 const m = await import(target);
 
 const results = [];
@@ -27,6 +32,16 @@ const questionRecord = {
 {
 	const fromCriteria = m.normalizeQuestionRecord({ q: { type: 'score', instructions: 'x', criteria: ['a', 'b'] } });
 	check('accepts score criteria as the legacy level list', JSON.stringify(fromCriteria[0].levels) === JSON.stringify(['a', 'b']));
+}
+{
+	// Tool/RPC input arrives as JSON, where `__proto__` is a real own key and
+	// not a prototype assignment (R1 #9).
+	const record = JSON.parse('{"__proto__":{"type":"choice","instructions":"Prototype id?","criteria":{"__proto__":"Proto option","constructor":"Constructor option"}},"constructor":{"type":"noul","instructions":"Constructor id?"}}');
+	const special = m.normalizeQuestionRecord(record);
+	check('normalizes a __proto__ question id', special.length === 2 && special[0].id === '__proto__', JSON.stringify(special.map((entry) => entry.id)));
+	check('keeps prototype-named choice option keys', Object.hasOwn(special[0].criteria, '__proto__') && Object.hasOwn(special[0].criteria, 'constructor'), JSON.stringify(special[0].criteria));
+	const specialWire = JSON.parse(JSON.stringify(m.buildQuestions(special)));
+	check('tool input survives normalization then serialization', Object.hasOwn(specialWire, '__proto__') && Object.hasOwn(specialWire, 'constructor') && Object.hasOwn(specialWire.__proto__.criteria, '__proto__'), JSON.stringify(Object.keys(specialWire)));
 }
 for (const [name, input] of [
 	['missing questions', {}],
@@ -245,7 +260,4 @@ for (const code of Object.values(m.DECISION_ERROR_CODES)) {
 	check('runner reads the live default model', first.model === 'm-a' && second.model === 'm-b', JSON.stringify([first.model, second.model]));
 }
 
-const failures = results.filter((line) => line.startsWith('FAIL'));
-console.log(results.join('\n'));
-console.log(`FAILURES=${failures.length}`);
-process.exit(failures.length === 0 ? 0 : 1);
+finish(results);

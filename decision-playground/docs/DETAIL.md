@@ -17,7 +17,7 @@
 | M1 | bundle 骨架安装 | 已完成 |
 | M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成 |
 | M3 | 适配层：真实调通 Jev / Clef / System One | 已完成（本版本 1.3.0；Clef 真实调用通过，Jev 适配代码由单测覆盖，未做真实调用——用户裁定） |
-| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（本版本 1.4.1；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17） |
+| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（当前 1.4.2；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17；修复批次 R1 的测试基建与合法 `__proto__` ID 修复见 DESIGN §8.18） |
 
 M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**。M4 起面板与 `decision_run` 工具共用同一个 Host 操作，所以两条入口的请求体、归一化结果与错误码完全一致。
 
@@ -210,7 +210,7 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 ### M3 已验证
 
-- 纯函数与 fake-fetch 单测 **115 项全过**（`node _m3_probe/test-adapter.mjs`）：端点展开/拼接、旧 Clef 预设升级、鉴权头、请求体（含 score 映射）、归一化、错误码、Retry-After、三档重试、`createDecisionRunner`、FAKE_KEY 零泄漏。
+- 纯函数与 fake-fetch 单测 **121 项全过**（`node _m3_probe/test-adapter.mjs`）：端点展开/拼接、旧 Clef 预设升级、鉴权头、请求体（含 score 映射）、归一化、错误码、Retry-After、三档重试、`createDecisionRunner`、FAKE_KEY 零泄漏，以及 `__proto__` / `constructor` 问题 ID 与同名 choice 选项键、概率键的构造→序列化→往返回归（详见「测试基建」）。
 - **Clef 真实调用通过**（`node _m3_probe/real-clef.mjs`）：`clef-flash`，HTTP 200、1 次尝试、约 5.9–6.8 s、`usage.input_tokens=154`、`noul≈0.94`（无 confidence）；配置用的是存量旧端点（`.../@cf/cloudflare/clef`），由适配层的旧预设升级展开到模型路径；凭据从 Host 管理的 `~/.dsh/.credentials.yaml` 按官方优先级解析，探针自检输出不含 key/account。
 - `clef` / `clef-flash` / `clef-omni` 三条独立路径各实测 200（2026-12-07）。
 - 安装：bundle 1.3.0 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` 的 md5 一致；`node --check` 通过；`dump-config` 无明文；`_m2_probe` 三套用例仍全过。
@@ -223,11 +223,21 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 ### M4 已验证
 
-- 主机单测 `_m4_probe/test-m4-host.mjs`（58 项）：三题型输入归一化与拒绝路径、共享操作被 tool 与 bridge 同时调用、tool schema（name/description/参数枚举/output/render）、九种错误码到 RPC failure 的映射、`apply` 注册 tool 与 `/api/decision-playground/run` 精确路由（POST/buffered、包络校验、rpcId 回显）、注册失败日志与重抛、runner 每次调用读取 volatile 配置。
-- 客户端挂载 `_m4_probe/test-m4-client.mjs`（62 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案、无效输入拦截、响应式容器查询静态断言；桥调用使用 `/api` + `decision-playground/run`；transport failure 保留为 `bridge-transport` 且带 HTTP 状态、日志含真实原因并脱敏；设置页 `plugins.row.config` 注册与 summary 未破坏。
+- 主机单测 `_m4_probe/test-m4-host.mjs`（61 项）：三题型输入归一化与拒绝路径、共享操作被 tool 与 bridge 同时调用、tool schema（name/description/参数枚举/output/render）、九种错误码到 RPC failure 的映射、`apply` 注册 tool 与 `/api/decision-playground/run` 精确路由（POST/buffered、包络校验、rpcId 回显）、注册失败日志与重抛、runner 每次调用读取 volatile 配置，以及 `__proto__` / `constructor` tool 输入 map 的归一化→序列化回归。
+- 客户端挂载 `_m4_probe/test-m4-client.mjs`（66 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案、无效输入拦截、响应式容器查询静态断言；桥调用使用 `/api` + `decision-playground/run`；transport failure 保留为 `bridge-transport` 且带 HTTP 状态、日志含真实原因并脱敏；设置页 `plugins.row.config` 注册与 summary 未破坏；`__proto__` 问题 ID 与同名选项键经面板 UI→RPC payload 的往返回归。
 - **Clef 真实调用经 `decision_run` 工具路径通过**（`node _m4_probe/real-clef-tool.mjs`）：`clef-flash`、HTTP 200、1 次尝试、`usage.input_tokens=154`、`noul≈0.94`，输出只含状态/延迟/usage/答案形状，自检确认 key/account 未泄漏。Jev 仍按用户裁定不做真实调用。
 - **桥调用链路探针** `_m4_probe/test-m4-bridge-wire.mjs`（15 项）：用 asar 里真实的 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-client-connection` 构建 Host（`HostConnectionService` + `createSharedFetchHandler`）与浏览器（`installConnection` → `connection.rpc.call`），按官方 webserver 规则起最小 HTTP server。断言：精确路由声明、Client 发出文档相对路由 `api/decision-playground/run` 并解析为 `/api/decision-playground/run`、返回真实 provider answers、GET/未注册路径 404；负向用例复现旧 `rpc.handle` 的 `cannot get property "webServer" without inject` 且不留路由。
-- 安装：bundle 1.4.1 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale 的 md5 一致；`node --check` 通过；`dump-config` 无明文；`_m2_probe` 三套、`_m3_probe/test-adapter.mjs` 与 M4 两套仍全绿。
+- 安装：bundle 1.4.2 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale / docs 的 md5 一致；`node --check` 通过；`dump-config` 无明文；M2 三套、`_m3_probe/test-adapter.mjs` 与 M4 三套在安装副本上全绿且退出码均为 0（`_probe_shared/verify-probe-exits.mjs` 的哨兵自检 9/9）。
+
+### 测试基建（R1，bundle v1.4.2）
+
+修复批次 R1 的目标是让探针结论可被后续批次依赖：失败必须让命令失败，且必须能看清测的是哪个副本。
+
+- **统一出口** `_probe_shared/probe-report.mjs`：`finish(results)` 打印结果与 `FAILURES=n`，`n>0` 时 `process.exitCode = 1`；`installExitGuards()` 让未捕获异常/未处理 rejection 同样退出 1。7 套探针（`_m2_probe` 三套、`_m3_probe/test-adapter.mjs`、`_m4_probe` 三套）全部改用；M3/M4 原先尾部直接 `process.exit(...)` 的写法已收敛。
+- **加载目标可见**：每套探针启动打印 `PROBE` / `TARGET` / `TARGET_KIND`（installed-copy | repo-source | override）/ `BUNDLE_VERSION`，结尾再打印 `REPORT_TARGET=...`。默认目标 = test profile 安装副本（依赖只在它的 `node_modules` 里），argv[2] 可传 file URL 或路径覆盖；`_m4_probe/test-m4-bridge-wire.mjs` 原先默认仓库源码会 `ERR_MODULE_NOT_FOUND`，已改为安装副本；`DP_PROBE_PROFILE` 可切换 profile。
+- **哨兵自检** `_probe_shared/verify-probe-exits.mjs`：以 `DP_PROBE_SENTINEL_FAIL=1` 给每套注入一条故意失败的断言，7/7 断言退出码为 1；同一套无哨兵时退出 0；未捕获异常经 guard 退出 1。9/9 通过后脚本自身退出 0。
+- **`__proto__` / `constructor` 往返回归**：product 侧 questions map、choice 选项 map、`probabilities` / `legend` 与 `client.js` 的请求/渲染 map 改 null-prototype 容器，查值改 `Object.hasOwn`。回归分三层（adapter 全往返、host tool 输入、client 面板 payload）。反向对照：把同样构造临时还原成 `{}` 的安装副本上，adapter 4 FAIL、host 2 FAIL、client 4 FAIL，三者退出码均为 1，证明断言确实能抓住原缺陷；还原副本用完即删。
+- 本批只动测试基建与第 9 项；审查报告其余 6 项由 R2–R4 修复，完成后在 DESIGN §8 补记。
 
 ## 尚未实现（v2）
 

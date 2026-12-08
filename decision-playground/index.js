@@ -673,7 +673,11 @@ export function buildQuestions(questions) {
 	if (!Array.isArray(questions) || questions.length === 0) {
 		throw new DecisionError(DECISION_ERROR_CODES.badRequest, "At least one question is required");
 	}
-	const wire = {};
+	// Own-key storage: a null-prototype object keeps a legal id such as
+	// `__proto__` or `constructor` as a real serialized key. On a plain `{}`
+	// the assignment would silently change the prototype (or drop the entry),
+	// and JSON.stringify would emit `{}` for the whole questions map (R1 #9).
+	const wire = Object.create(null);
 	const seen = new Set();
 	for (const question of questions) {
 		if (!isObject(question)) {
@@ -698,7 +702,9 @@ export function buildQuestions(questions) {
 			if (!isObject(question.criteria)) {
 				throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" criteria must be an option map`);
 			}
-			const criteria = {};
+			// Same own-key rule for the choice option map: an option key such as
+			// `__proto__` must survive JSON serialization (R1 #9).
+			const criteria = Object.create(null);
 			for (const [option, description] of Object.entries(question.criteria)) {
 				if (typeof description !== "string") {
 					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" option "${option}" needs a text description`);
@@ -882,7 +888,9 @@ export function normalizeAnswers(payload, questions) {
 	}
 	const normalized = [];
 	for (const id of order) {
-		const raw = answers[id];
+		// Own-property lookup: an answer id `__proto__` is a real key in the
+		// parsed provider body, not the prototype (R1 #9).
+		const raw = Object.hasOwn(answers, id) ? answers[id] : undefined;
 		const question = byId.get(id);
 		const type = isObject(raw) && QUESTION_TYPES.has(raw.type) ? raw.type : isObject(question) ? question.type : "noul";
 		if (!isObject(raw)) {
@@ -894,14 +902,14 @@ export function normalizeAnswers(payload, questions) {
 		if (Number.isFinite(raw.score)) answer.score = raw.score;
 		if (typeof raw.noul === "number" && Number.isFinite(raw.noul)) answer.noul = raw.noul;
 		if (isObject(raw.probabilities)) {
-			const probabilities = {};
+			const probabilities = Object.create(null);
 			for (const [key, probability] of Object.entries(raw.probabilities)) {
 				if (typeof probability === "number" && Number.isFinite(probability)) probabilities[key] = probability;
 			}
 			if (Object.keys(probabilities).length > 0) answer.probabilities = probabilities;
 		}
 		if (isObject(raw.legend)) {
-			const legend = {};
+			const legend = Object.create(null);
 			for (const [key, label] of Object.entries(raw.legend)) {
 				if (typeof label === "string") legend[key] = label;
 			}
@@ -1220,7 +1228,9 @@ export function normalizeQuestionRecord(questions) {
 				`Question id ${JSON.stringify(id)} must match ${String(QUESTION_ID_PATTERN)}`
 			);
 		}
-		const question = questions[id];
+		// `Object.keys` already skips inherited names; the explicit own check
+		// keeps a question id `__proto__` addressed as a real entry (R1 #9).
+		const question = Object.hasOwn(questions, id) ? questions[id] : undefined;
 		if (!isObject(question)) {
 			throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" must be an object`);
 		}
@@ -1238,7 +1248,9 @@ export function normalizeQuestionRecord(questions) {
 			if (!isObject(question.criteria)) {
 				throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" criteria must be an option map`);
 			}
-			const criteria = {};
+			// Same own-key rule as buildQuestions: option keys such as
+			// `__proto__` stay serialized (R1 #9).
+			const criteria = Object.create(null);
 			for (const [option, description] of Object.entries(question.criteria)) {
 				if (option.trim() === "") {
 					throw new DecisionError(DECISION_ERROR_CODES.badRequest, `Question "${id}" has an empty option key`);
