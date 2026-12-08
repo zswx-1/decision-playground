@@ -30,6 +30,7 @@ const PROBES = [
 	'_m3_probe/test-adapter.mjs',
 	'_m4_probe/test-m4-host.mjs',
 	'_m4_probe/test-m4-client.mjs',
+	'_m4_probe/test-m4-panel-layout.mjs',
 	'_m4_probe/test-m4-bridge-wire.mjs',
 	'_m4_probe/test-m4-credentials.mjs',
 	'_m4_probe/test-m4-rows-validation.mjs'

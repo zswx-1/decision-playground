@@ -400,6 +400,14 @@ window.__ModuleLoader__.load({
 .dp-play-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
 .dp-play-main, .dp-play-aside { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .dp-play-aside { min-width: 0; }
+/* R5 layout: the panel is the single scrollport, so every block inside it keeps
+   its natural height. The default flex-shrink:1 on the flex-column children used
+   to compress the toolbar's Provider/模型 row once enough question cards
+   overflowed the pane, and the .dp-card overflow:hidden then clipped the
+   selects. Columns never squeeze rows; the pane scrolls instead. */
+.dp-play > * { flex: 0 0 auto; }
+.dp-play-main > *, .dp-play-aside > *, .dp-section > * { flex: 0 0 auto; }
+.dp-play-toolbar, .dp-play-card { overflow: visible; }
 @container dp-play (min-width: 720px) {
   .dp-play-grid { grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); }
   .dp-play-aside { position: sticky; top: 8px; }

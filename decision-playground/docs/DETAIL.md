@@ -17,7 +17,7 @@
 | M1 | bundle 骨架安装 | 已完成 |
 | M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成 |
 | M3 | 适配层：真实调通 Jev / Clef / System One | 已完成（本版本 1.3.0；Clef 真实调用通过，Jev 适配代码由单测覆盖，未做真实调用——用户裁定） |
-| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（当前 1.4.2；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17；修复批次 R1 的测试基建与合法 `__proto__` ID 修复、R2 的运行链路可靠性、R3 的凭据隔离与所有权、R4 的行身份与双入口必填校验见 DESIGN §8.18） |
+| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（当前 1.4.3；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17；修复批次 R1 的测试基建与合法 `__proto__` ID 修复、R2 的运行链路可靠性、R3 的凭据隔离与所有权、R4 的行身份与双入口必填校验、R5 的面板高度保护见 DESIGN §8.18） |
 
 M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**。M4 起面板与 `decision_run` 工具共用同一个 Host 操作，所以两条入口的请求体、归一化结果与错误码完全一致。
 
@@ -100,6 +100,12 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
    - 另显示 `confidence`、`usage`（扁平数值/字符串）、耗时、尝试次数、HTTP 状态。错误只显示本地化文案 + 稳定错误码（必要时附 HTTP 状态），不渲染 provider 原始文本。
 
 **响应式**：面板根节点是 CSS 容器（`container-type: inline-size`）。窄宽（右侧栏实际形态）默认单列：State → 问题卡 → 结果；容器宽度 ≥ 720px（预览/测试页）自动变成「输入 | 结果」双栏，结果列 sticky。面板整体 `overflow: auto`，高度不足时内部滚动；控件 `min-width: 0`，长文本与长 URL 用 `overflow-wrap: anywhere` 换行，输入行在 ≤ 520px 时堆叠。
+
+**布局回归（R5，v1.4.3）**：面板根是唯一滚动容器，内部列容器的每个子项都固定自然高度（`flex: 0 0 auto`），所以问题卡与选项行各自完整展开、数量再多也不会压短上面的 Provider/模型 行；工具行与问题卡显式 `overflow: visible`，压缩意外不会再裁掉控件。滚动只发生在 `.dp-play` 上，未设任何固定高度或 `max-height`。人类目检清单：
+
+1. **窄栏多问题**（右侧栏默认宽，问题卡加到 8 张、每张 choice 6 选项或 score 5 档位）：顶部 Provider / 模型 / 运行 三件套完整高度可见，向下滚动时 State 与每张卡、每个选项行都完整，不出现"标签在、控件扁"或上下裁切。
+2. **宽栏双栏**（拖动右侧栏变宽到 ≥ 720px）：左列输入、右列结果并排，结果列 sticky；两列内容长时只在面板根滚动，不互相挤压。
+3. **深色主题**：切换深色后重复上述两项，控件边框、文本对比与滚动条正常，无白底残留或不可读文字。
 
 **运行与记忆**：运行中按钮禁用并显示「运行中…」。请求体在客户端先做 id 唯一性、问题说明、选项/档位非空校验；通过后经 Host 调用桥执行。成功后写回 `defaultModels`（写失败不影响已经拿到的答案；只读配置下跳过写回）。
 
@@ -229,9 +235,10 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 - 主机单测 `_m4_probe/test-m4-host.mjs`（62 项）：三题型输入归一化与拒绝路径、共享操作被 tool 与 bridge 同时调用、tool schema（name/description/参数枚举/output/render）、十种错误码到 RPC failure 的映射（含 `cancelled`）、`apply` 注册 tool 与 `/api/decision-playground/run` 精确路由（POST/buffered、包络校验、rpcId 回显）、注册失败日志与重抛、runner 每次调用读取 volatile 配置，以及 `__proto__` / `constructor` tool 输入 map 的归一化→序列化回归。
 - 客户端挂载 `_m4_probe/test-m4-client.mjs`（71 项）：`sidebar.right.pane.tab` / `.title` 同 key 注册、guide 入口、Provider/模型联动与记忆、三题型卡增删行、运行请求体、choice/score/noul 结果渲染、错误码→本地化文案（含 `cancelled`）、无效输入拦截、响应式容器查询静态断言；桥调用使用 `/api` + `decision-playground/run`；运行中按钮变「取消」并真传 `AbortSignal`、取消后按钮恢复且结果区显示 `errCancelled`；transport failure 保留为 `bridge-transport` 且带 HTTP 状态、日志含真实原因并脱敏；设置页 `plugins.row.config` 注册与 summary 未破坏；`__proto__` 问题 ID 与同名选项键经面板 UI→RPC payload 的往返回归。
+- 面板布局 `_m4_probe/test-m4-panel-layout.mjs`（30 项，R5）：静态断言面板根的垂直滚动语义、`.dp-play > *` / main / aside / `.dp-section > *` 四处 `flex: 0 0 auto`、面板块无固定高度、工具行与问题卡 `overflow: visible`；挂载断言 8 张问题卡（choice 3×6 选项、score 3×5 档位、noul 2 张）在 DOM 里完整存在（9 张卡含 State、33 个选项/档位行）、长文本与 handler 完整、无 hidden/display:none/details/summary/内联裁切，工具行与结果列结构不变。修复前 7 FAIL / 退出 1，修复后 30/30 PASS。
 - **Clef 真实调用经 `decision_run` 工具路径通过**（`node _m4_probe/real-clef-tool.mjs`）：`clef-flash`、HTTP 200、1 次尝试、`usage.input_tokens=154`、`noul≈0.94`，输出只含状态/延迟/usage/答案形状，自检确认 key/account 未泄漏。Jev 仍按用户裁定不做真实调用。
 - **桥调用链路探针** `_m4_probe/test-m4-bridge-wire.mjs`（15 项）：用 asar 里真实的 `@deepseek-ai/cordis` + `@deepseek-ai/dsh-client-connection` 构建 Host（`HostConnectionService` + `createSharedFetchHandler`）与浏览器（`installConnection` → `connection.rpc.call`），按官方 webserver 规则起最小 HTTP server。断言：精确路由声明、Client 发出文档相对路由 `api/decision-playground/run` 并解析为 `/api/decision-playground/run`、返回真实 provider answers、GET/未注册路径 404；负向用例复现旧 `rpc.handle` 的 `cannot get property "webServer" without inject` 且不留路由。
-- 安装：bundle 1.4.2 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale / docs 的 md5 一致；`node --check` 通过；`dump-config` 无明文；M2 三套、`_m3_probe/test-adapter.mjs`、M4 四套（host / client / bridge / credentials）与 R4 新增的行身份+双入口校验套件在安装副本上全绿且退出码均为 0（`_probe_shared/verify-probe-exits.mjs` 的哨兵自检 11/11）。
+- 安装：bundle 1.4.3 装入 test profile，安装副本与仓库 `index.js` / `client.js` / `cordis.patch.yml` / locale / docs 的 md5 一致；`node --check` 通过；`dump-config` 无明文；M2 三套、`_m3_probe/test-adapter.mjs`、M4 的 host / client / bridge / credentials / rows-validation / panel-layout 六套在安装副本上全绿且退出码均为 0（`_probe_shared/verify-probe-exits.mjs` 的哨兵自检 12/12）。
 
 ### 测试基建（R1，bundle v1.4.2）
 
@@ -239,12 +246,13 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 
 - **统一出口** `_probe_shared/probe-report.mjs`：`finish(results)` 打印结果与 `FAILURES=n`，`n>0` 时 `process.exitCode = 1`；`installExitGuards()` 让未捕获异常/未处理 rejection 同样退出 1。7 套探针（`_m2_probe` 三套、`_m3_probe/test-adapter.mjs`、`_m4_probe` 三套）全部改用；M3/M4 原先尾部直接 `process.exit(...)` 的写法已收敛。
 - **加载目标可见**：每套探针启动打印 `PROBE` / `TARGET` / `TARGET_KIND`（installed-copy | repo-source | override）/ `BUNDLE_VERSION`，结尾再打印 `REPORT_TARGET=...`。默认目标 = test profile 安装副本（依赖只在它的 `node_modules` 里），argv[2] 可传 file URL 或路径覆盖；`_m4_probe/test-m4-bridge-wire.mjs` 原先默认仓库源码会 `ERR_MODULE_NOT_FOUND`，已改为安装副本；`DP_PROBE_PROFILE` 可切换 profile。
-- **哨兵自检** `_probe_shared/verify-probe-exits.mjs`：以 `DP_PROBE_SENTINEL_FAIL=1` 给每套注入一条故意失败的断言，7/7 断言退出码为 1（R4 起为 9/9）；同一套无哨兵时退出 0；未捕获异常经 guard 退出 1。R1 时 9/9 通过后脚本自身退出 0，R4 起为 11/11。
+- **哨兵自检** `_probe_shared/verify-probe-exits.mjs`：以 `DP_PROBE_SENTINEL_FAIL=1` 给每套注入一条故意失败的断言，7/7 断言退出码为 1（R4 起为 9/9，R5 起为 10/10）；同一套无哨兵时退出 0；未捕获异常经 guard 退出 1。R1 时 9/9 通过后脚本自身退出 0，R4 起为 11/11，R5 起为 12/12。
 - **`__proto__` / `constructor` 往返回归**：product 侧 questions map、choice 选项 map、`probabilities` / `legend` 与 `client.js` 的请求/渲染 map 改 null-prototype 容器，查值改 `Object.hasOwn`。回归分三层（adapter 全往返、host tool 输入、client 面板 payload）。反向对照：把同样构造临时还原成 `{}` 的安装副本上，adapter 4 FAIL、host 2 FAIL、client 4 FAIL，三者退出码均为 1，证明断言确实能抓住原缺陷；还原副本用完即删。
 - **R2（运行链路可靠性）**：超时覆盖 fetch + 读体整段并加 1 MiB 响应体上限；`cancelled` 错误码与 AbortSignal 从面板/tool/Fetch 路由贯穿到每次 fetch 与 backoff 等待（面板运行中按钮变「取消」）。新增用例先红后绿：复现基线 14 FAIL / 退出 1（body 挂起 1009ms 仍 pending、abort 后仍有 2 次 fetch），修复后 17/17 PASS（body 超时 30ms、abort 31/46ms）；client 取消 5/5 PASS。详见 DESIGN §8.18「R2 补记」。
 - **R3（凭据隔离与所有权）**：派生引用追加 `sha256(id)` 前 6 位后缀（`a-b` 与 `a_b` 不再共用凭据）；有效引用统一为「合法持久化非共享引用 > 按 ID 派生」；删除逐项检查 `credentials.unset` 结果并把失败引用名留给「重试清除」。第 8 套探针 `_m4_probe/test-m4-credentials.mjs`（36 项）覆盖，修复前 17 FAIL / 退出 1，修复后 0 FAIL。详见 DESIGN §8.18「R3 补记」。
 - **R4（行身份与双入口必填校验）**：提供商编辑/删除改按存储下标定位，删除只删被点击那一行、只清该行自有且未被幸存行使用的引用；新增重复 ID 修复视图，逐行删除到唯一后可正常保存。Choice/Score 的必填规则收敛到 `buildQuestions` 与 `normalizeQuestionRecord` 共用的 helper，面板同规则提前拦截。第 9 套探针 `_m4_probe/test-m4-rows-validation.mjs`（44 项）覆盖，修复前 24 FAIL / 退出 1，修复后 44/44 PASS / 退出 0。详见 DESIGN §8.18「R4 补记」。
-- 审查 #1/#2 由 R2 完成，R3 完成 #3/#4/#6，R4 完成 #5/#7；各项最终记录见 DESIGN §8.18。
+- **R5（面板高度保护）**：用户实测右侧栏在问题卡较多时压扁顶部 Provider/模型 行。根因是面板根 flex 列滚动容器的直接子项沿用默认 `flex-shrink:1`，内容超高时工具行被压短、又被 `.dp-card` 的 `overflow:hidden` 裁掉。修复给面板内列容器子项加 `flex: 0 0 auto`，工具行/问题卡 `overflow: visible`，滚动只留在面板根。第 10 套探针 `_m4_probe/test-m4-panel-layout.mjs`（30 项）覆盖，修复前 7 FAIL / 退出 1，修复后 30/30 PASS / 退出 0。详见 DESIGN §8.18「R5 补记」。
+- 审查 #1/#2 由 R2 完成，R3 完成 #3/#4/#6，R4 完成 #5/#7；R5 收尾用户实测的面板布局缺陷；各项最终记录见 DESIGN §8.18。
 
 #### 双入口校验规则（R4 #7）
 
