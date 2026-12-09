@@ -1,5 +1,6 @@
-# This workflow will run tests using node and then publish a package to GitHub Packages when a release is created
-# For more information see: https://docs.github.com/en/actions/publishing-packages/publishing-nodejs-packages
+# Publishes the package to npm (registry.npmjs.org) when a release is published.
+# Auth is GitHub OIDC trusted publishing: no long-lived NPM_TOKEN is stored.
+# For more information see: https://docs.npmjs.com/trusted-publishers
 
 name: Publish Node.js Package
 
@@ -18,7 +19,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: node --check client.js
       - run: node -e "import('./index.js').then((m) => console.log('host half exports:', Object.keys(m).length))"
 
