@@ -2,6 +2,10 @@
   "name": "dsh-decision-playground",
   "version": "1.4.5",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zswx-1/decision-playground.git"
+  },
   "type": "module",
   "displayName": "决策台",
   "description": "Decision Playground: run noul/choice/score questions against Jev, Clef, or custom System One compatible providers.",
