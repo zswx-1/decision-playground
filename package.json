@@ -1,7 +1,7 @@
 {
-  "name": "@local/decision-playground",
+  "name": "dsh-decision-playground",
   "version": "1.4.5",
-  "private": true,
+  "license": "MIT",
   "type": "module",
   "displayName": "决策台",
   "description": "Decision Playground: run noul/choice/score questions against Jev, Clef, or custom System One compatible providers.",
