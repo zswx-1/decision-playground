@@ -28,7 +28,7 @@
 **更新。** `file:` 依赖是拷贝语义，版本号不变时 pnpm 不刷新已安装副本。改完代码先 bump `package.json` 的 `version`，再重装：
 
 ```console
-dsh.cmd plugin --profile web remove dsh-decision-Console
+dsh.cmd plugin --profile web remove dsh-decision-console
 dsh.cmd plugin --profile web add "file:C:/path/to/decision-playground"
 ```
 
