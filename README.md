@@ -6,7 +6,6 @@
 
 把一段状态（state）和一组问题交给模型提供商，收回按题型结构化的答案。面向 DeepSeek Harness（DSH）的插件：右侧栏主面板供人操作，`decision_run` 工具供 agent 调用，两条入口共用同一条执行路径，请求体、结果归一化与错误码逐字段一致。
 
-包名 `dsh-decision-playground`，形态是标准 Cordis bundle（Host 半 `index.js` + Web 客户端半 `client.js`），插件元数据提供简体中文与英文两份。
 
 ## 功能
 
@@ -18,9 +17,6 @@
 - **适配层**：System One 契约、响应归一化、稳定错误码、三档重试、独立超时、1 MiB 响应体上限。
 
 ## 安装
-
-前提：DSH 桌面版。开发与验证基于 DSH 0.2.2-rc.5 桌面版运行时。
-
 **方式一：插件页添加本地目录。** Plugins（插件）→ 添加插件，选中本仓库根目录（`package.json` 所在目录）。
 
 **方式二：DSH CLI。** `dsh plugin` 把其余参数原样转给 profile 目录里的 pnpm，所以 `add` 后面是 pnpm 的包参数，本地目录写 `file:<路径>`：
