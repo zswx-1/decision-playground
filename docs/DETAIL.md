@@ -25,7 +25,7 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 
 **插件 → 已安装插件 → 打开「决策台」详情页 → 「包含的组件」→ 点组件名「决策台 ›」**，即打开这份设置页。
 
-- 它挂在 Plugins 页的行配置槽位（`plugins.row.config`，键 `dsh-decision-playground#decision-playground`），所以入口是组件那一行右侧的配置控件，而不是「设置 → 内置插件」里的 tab。
+- 它挂在 Plugins 页的行配置槽位（`plugins.row.config`，键 `dsh-decision-Console#decision-playground`），所以入口是组件那一行右侧的配置控件，而不是「设置 → 内置插件」里的 tab。
 - 「包含的组件」里该行显示的名称就是组件标题「决策台」；点开后页面顶部由 Plugins 页画标题、面包屑与开关，下方是本页内容。
 - 插件包自己那一层的详情页（同一详情页上方，`plugins.bundle.config`）不承载本设置页；「设置 → 内置插件」也不承载。
 
@@ -165,7 +165,7 @@ Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `d
 ## 实现要点
 
 - **配置持久化**走官方设置通道：Host 把 `defaultProvider` / `defaultModels` / `timeoutMs` / `providers` 四个字段声明为 `.volatile()`，Client 用 `ctx.configForms.get('decision-playground')` 拿到该条目的表单（`getSnapshot` / `subscribe` / `mutate`），写入由 `@deepseek-ai/dsh-settings` 落到活动 profile 的 patch，并由 config-editor 校验整份 Config。浏览器半不自己拼 RPC：第三方 bundle 无法在构建期把新命名空间加进 `api-remotes` 的装配清单，自造命名空间只会在运行时找不到。
-- **设置页挂载点**：`plugins.row.config`，键为 `<包名>#<行 id>`（本包 `dsh-decision-playground#decision-playground`），由 Plugins 页详情页的「包含的组件」行打开；`view === 'summary'` 时只回一行摘要（该行缺描述时的兜底），`view === 'page'` 时渲染本页。Host 侧仍调用 `settings.configure({ auto: false }, ctx.fiber)`，避免 Plugins 页再为同一份 schema 自动生成一张表单。
+- **设置页挂载点**：`plugins.row.config`，键为 `<包名>#<行 id>`（本包 `dsh-decision-Console#decision-playground`），由 Plugins 页详情页的「包含的组件」行打开；`view === 'summary'` 时只回一行摘要（该行缺描述时的兜底），`view === 'page'` 时渲染本页。Host 侧仍调用 `settings.configure({ auto: false }, ctx.fiber)`，避免 Plugins 页再为同一份 schema 自动生成一张表单。
 - **页面文案**：Client 半在运行时注册字典（`ctx.locale.register`），因此 `locale/*.json` 只保留插件元数据（`meta.title` / `meta.description` / `meta.detail`）；两者键名一致，便于翻译对照。浏览器半读不到包内的 locale JSON，所以不能只写 JSON。
 - **ProviderSpec 与 System One 契约**：见下节表格；请求 `{ model, state, questions }`，响应兼容 `{ answers, usage? }` 与 Clef 的 `{ success, result: { answers, usage } }`（M3 实现，归一化细节见下文「适配层（M3）」）。
 

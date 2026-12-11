@@ -1,5 +1,5 @@
 {
-  "name": "dsh-decision-playground",
+  "name": "dsh-decision-Console",
   "version": "1.4.5",
   "license": "MIT",
   "repository": {
@@ -8,7 +8,7 @@
   },
   "type": "module",
   "displayName": "决策台",
-  "description": "Decision Playground: run noul/choice/score questions against Jev, Clef, or custom System One compatible providers.",
+  "description": "Decision Console: run noul/choice/score questions against Jev, Clef, or custom System One compatible providers.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

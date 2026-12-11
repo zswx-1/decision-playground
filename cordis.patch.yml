@@ -1,6 +1,6 @@
 - insert:
     - id: decision-playground
-      name: 'dsh-decision-playground'
+      name: 'dsh-decision-Console'
       config:
         defaultProvider: jev
         defaultModels:

@@ -17,7 +17,7 @@
  * tool calls the same Host operation, so both callers share one request path.
  */
 window.__ModuleLoader__.load({
-	id: 'dsh-decision-playground',
+	id: 'dsh-decision-Console',
 	factory(require) {
 		const React = require('react');
 		const h = React.createElement;
@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({
 		/** Loader entry id: both the settings namespace and the provider id prefix. */
 		const ENTRY_ID = 'decision-playground';
 		/** Package name the profile installs this bundle under; the prefix of every row key. */
-		const BUNDLE_NAME = 'dsh-decision-playground';
+		const BUNDLE_NAME = 'dsh-decision-Console';
 		/** Plugins-page row configuration key: `<package name>#<row id>`. */
 		const ROW_CONFIG_KEY = BUNDLE_NAME + '#' + ENTRY_ID;
 
@@ -2334,7 +2334,7 @@ window.__ModuleLoader__.load({
 		 * ================================================================== */
 
 		/** Registry id, also the key of both tab slots (body and title). */
-		const PANEL_TAB_ID = 'dsh-decision-playground';
+		const PANEL_TAB_ID = 'dsh-decision-Console';
 		/** Tab type discriminator; `sidebarRight.openTab(kind)` names this. */
 		const PANEL_TAB_KIND = 'decision-playground';
 		/**
