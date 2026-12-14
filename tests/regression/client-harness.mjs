@@ -46,39 +46,69 @@ function hooks() {
   } }
 }
 
-export function setup(initial, { beforeMutate, beforeSet, beforeUnset, run, configured = [] } = {}) {
+export function setup(initial, { beforeMutate, beforeSet, beforeUnset, run, configured = [], queued = false } = {}) {
   const { react, mount } = hooks()
   const slots = new Map()
   const listeners = new Set()
   const mutations = [], descriptions = [], sets = [], unsets = [], refusals = []
   const stored = new Set(configured)
-  let snapshot = { status: 'ready', writable: true, value: initial }
-  function publish(value) {
-    snapshot = { ...snapshot, value }
+  let host = { value: initial, revision: 1 }
+  let snapshot = { status: 'ready', writable: true, value: initial, ...(queued ? { revision: 1 } : {}) }
+  let tail = Promise.resolve()
+  let generation = 0
+  let pendingRevision
+  function accept({ value, revision }) {
+    snapshot = { ...snapshot, value, ...(queued ? { revision } : {}) }
     for (const listener of listeners) listener()
+  }
+  function publish(value) {
+    host = { value, revision: host.revision + 1 }
+    accept(host)
   }
   const form = {
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
-    async mutate(ops) {
+    mutate(ops, expectedRevision) {
       mutations.push(structuredClone(ops))
-      if (beforeMutate && await beforeMutate(ops) === false) return false
-      const value = { ...snapshot.value }
-      for (const { op, path, value: field } of ops) {
-        assert.equal(op, 'set')
-        assert.equal(path.length, 1)
-        value[path[0]] = structuredClone(field)
-      }
-      // Mirror the Host's whole-candidate provider-ID gate, even for writes
-      // that only update defaults. The initial snapshot may contain legacy IDs.
-      const ids = value.providers.map(({ id }) => id)
-      if (ids.some((id) => !/^[a-z][a-z0-9._-]{0,63}$/.test(id)) || new Set(ids).size !== ids.length) {
-        refusals.push(value)
-        return false
-      }
-      publish(value)
-      return true
+      if (!queued) return apply(ops)
+      // DSH 0.3.0-rc.1 config-form.ts: copy at enqueue, fence at dequeue,
+      // and fold only the latest settlement into the synchronous mirror.
+      const ownedOps = structuredClone(ops)
+      const write = ++generation
+      const result = tail.then(async () => {
+        const revision = expectedRevision ?? pendingRevision ?? snapshot.revision
+        const ok = await apply(ownedOps, revision)
+        if (write === generation) {
+          pendingRevision = undefined
+          accept(host)
+        } else if (ok) {
+          pendingRevision = host.revision
+        }
+        return ok
+      })
+      tail = result.then(() => {}, () => {})
+      return result
     }
+  }
+  async function apply(ops, revision) {
+    if (beforeMutate && await beforeMutate(ops) === false) return false
+    if (queued && revision !== host.revision) return false
+    const value = { ...(queued ? host.value : snapshot.value) }
+    for (const { op, path, value: field } of ops) {
+      assert.equal(op, 'set')
+      assert.equal(path.length, 1)
+      value[path[0]] = structuredClone(field)
+    }
+    // Mirror the Host's whole-candidate provider-ID gate, even for writes
+    // that only update defaults. The initial snapshot may contain legacy IDs.
+    const ids = value.providers.map(({ id }) => id)
+    if (ids.some((id) => !/^[a-z][a-z0-9._-]{0,63}$/.test(id)) || new Set(ids).size !== ids.length) {
+      refusals.push(value)
+      return false
+    }
+    if (queued) host = { value, revision: host.revision + 1 }
+    else publish(value)
+      return true
   }
   const credentials = {
     async describe(refs) {
@@ -122,7 +152,7 @@ export function setup(initial, { beforeMutate, beforeSet, beforeUnset, run, conf
     return render
   }
   return { settings: mountSlot('plugins.row.config', { view: 'page' }), panel: () => mountSlot('sidebar.right.pane.tab'),
-    publish, value: () => snapshot.value, mutations, refusals, descriptions, sets, unsets }
+    publish, value: () => snapshot.value, hostValue: () => host.value, form, mutations, refusals, descriptions, sets, unsets }
 }
 
 export function* elements(tree) {

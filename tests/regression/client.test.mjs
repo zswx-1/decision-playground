@@ -458,3 +458,156 @@ test('credential retry closes an editor whose display name was restored to the s
   assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
   assert.match(text(ui.settings()), /globalSaved/)
 })
+
+for (const scenario of ['', ' with an invalid draft', ' after restoring the original reference', ' after clearing the pending account']) {
+  test(`Clef retries only the newer account after token success${scenario}`, async () => {
+    const editName = scenario === ' with an invalid draft'
+    const replaceRef = scenario === ' after restoring the original reference'
+    const clearAccount = scenario === ' after clearing the pending account'
+    const clef = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+    const gate = deferred()
+    const initial = config([clef])
+    let writes = 0
+    const ui = setup(initial, { beforeSet: () => {
+      writes++
+      if (writes <= 2) return false
+      return writes === 4 ? gate.promise : true
+    } })
+    const token = [clef.credentialRef, 'staged-token']
+    const account = [clef.extraCredentialRef, 'staged-account']
+    const failed = () => byId(ui.settings(), 'dp-credential-save-failed')
+    edit(ui.settings, clef.displayName)
+    change(ui.settings, 'dp-secret', token[1])
+    change(ui.settings, 'dp-account', account[1])
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [token, account])
+    assert.match(text(failed()), /TEST_CLEF_TOKEN/)
+    assert.match(text(failed()), /TEST_CLEF_ACCOUNT/)
+    pressId(ui.settings, 'dp-retry-credential-save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [token, account, token, account])
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    change(ui.settings, 'dp-account', clearAccount ? '' : 'newer-account')
+    if (editName) change(ui.settings, 'dp-name', '')
+    const saved = ui.value()
+    if (replaceRef) {
+      assert.match(text(failed()), /TEST_CLEF_ACCOUNT/)
+      assert.doesNotMatch(text(failed()), /TEST_CLEF_TOKEN/)
+      ui.publish({ ...saved, providers: [{ ...saved.providers[0], extraCredentialRef: 'TEST_REPLACEMENT_ACCOUNT' }] })
+    }
+    gate.resolve(false)
+    await nextTurn()
+    if (replaceRef) {
+      assert.match(text(ui.settings()), /credentialRefChanged/)
+      assert.deepEqual(ui.sets, [token, account, token, account])
+      ui.publish(saved)
+    }
+    if (clearAccount) {
+      assert.equal(field(ui.settings, 'dp-account'), '')
+      assert.match(text(failed()), /TEST_CLEF_ACCOUNT/)
+      assert.doesNotMatch(text(failed()), /TEST_CLEF_TOKEN/)
+      assert.equal(byId(ui.settings(), 'dp-retry-credential-save')?.props.disabled, true)
+      assert.deepEqual(ui.sets, [token, account, token, account])
+      change(ui.settings, 'dp-account', 'newer-account')
+    }
+    assert.equal(field(ui.settings, 'dp-account'), 'newer-account')
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    assert.match(text(failed()), /TEST_CLEF_ACCOUNT/)
+    assert.doesNotMatch(text(failed()), /TEST_CLEF_TOKEN/)
+    pressId(ui.settings, 'dp-retry-credential-save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [token, account, token, account, [clef.extraCredentialRef, 'newer-account']])
+    assert.equal(failed(), undefined)
+    assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.value().providers[0].displayName, clef.displayName)
+    if (editName) {
+      assert.equal(field(ui.settings, 'dp-name'), '')
+      assert.equal(field(ui.settings, 'dp-account'), '')
+      assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+    }
+  })
+}
+
+for (const [id, path, value] of [['dp-default-provider', 'defaultProvider', 'beta'], ['dp-timeout', 'timeoutMs', 19000]]) {
+  for (const action of ['open', 'switch', 'close']) {
+    for (const accepted of [false, true]) {
+      test(`global ${path} ${accepted ? 'success stays dismissed' : 'refusal remains visible'} after editor ${action}`, async () => {
+        const gate = deferred()
+        const initial = { ...config([alpha, beta]), timeoutMs: 18000 }
+        const ui = setup(initial, { beforeMutate: () => gate.promise })
+        if (action !== 'open') edit(ui.settings, 'Alpha')
+        change(ui.settings, id, String(value))
+        if (path === 'timeoutMs') byId(ui.settings(), id).props.onBlur({ target: { value: String(value) } })
+        await nextTurn()
+        assert.deepEqual(ui.mutations, [[{ op: 'set', path: [path], value }]])
+        if (action === 'close') press(ui.settings, 'cancel')
+        else {
+          edit(ui.settings, 'Beta')
+          change(ui.settings, 'dp-name', 'Beta draft')
+        }
+        assert.doesNotMatch(text(ui.settings()), /saveRefused|globalSaved/)
+        gate.resolve(accepted)
+        await nextTurn()
+        assert.deepEqual(ui.value(), accepted ? { ...initial, [path]: value } : initial)
+        assert.equal(field(ui.settings, 'dp-name'), action === 'close' ? undefined : 'Beta draft')
+        assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+        if (accepted) assert.doesNotMatch(text(ui.settings()), /saveRefused/)
+        else assert.match(text(ui.settings()), /saveRefused/)
+      })
+    }
+  }
+}
+
+for (const action of ['stay', 'switch']) {
+  test(`provider save refusal preserves credential recovery for the same target (${action})`, async () => {
+    const gate = deferred()
+    let mutations = 0
+    let writes = 0
+    const ui = setup(config([alpha, beta]), {
+      beforeMutate: () => ++mutations === 2 ? gate.promise : true,
+      beforeSet: () => ++writes > 1
+    })
+    const failed = () => byId(ui.settings(), 'dp-credential-save-failed')
+    const retry = 'dp-retry-credential-save'
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-name', 'Saved Alpha')
+    change(ui.settings, 'dp-secret', 'staged-key')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.match(text(failed()), /TEST_ALPHA_KEY/)
+    change(ui.settings, 'dp-name', 'Unsaved Alpha')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 2)
+    if (action === 'switch') {
+      edit(ui.settings, 'Beta')
+      change(ui.settings, 'dp-secret', 'beta-draft')
+    }
+    gate.resolve(false)
+    await nextTurn()
+    assert.equal(ui.value().providers[0].displayName, 'Saved Alpha')
+    assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key']])
+    if (action === 'switch') {
+      assert.equal(field(ui.settings, 'dp-name'), 'Beta')
+      assert.equal(field(ui.settings, 'dp-secret'), 'beta-draft')
+      assert.doesNotMatch(text(ui.settings()), /saveRefused/)
+      assert.equal(failed(), undefined)
+      assert.equal(byId(ui.settings(), retry), undefined)
+    } else {
+      assert.equal(field(ui.settings, 'dp-name'), 'Unsaved Alpha')
+      assert.equal(field(ui.settings, 'dp-secret'), 'staged-key')
+      assert.match(text(ui.settings()), /saveRefused/)
+      assert.match(text(failed()), /TEST_ALPHA_KEY/)
+      pressId(ui.settings, retry)
+      await nextTurn()
+      assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key'], [alpha.credentialRef, 'staged-key']])
+      assert.equal(ui.mutations.length, 2)
+      assert.equal(field(ui.settings, 'dp-name'), 'Unsaved Alpha')
+      assert.equal(field(ui.settings, 'dp-secret'), '')
+      assert.equal(failed(), undefined)
+      assert.equal(byId(ui.settings(), retry), undefined)
+    }
+  })
+}

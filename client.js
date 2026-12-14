@@ -129,7 +129,7 @@ window.__ModuleLoader__.load({
 				invalidModelId: 'Every model needs an id.',
 				globalSaved: 'Saved.',
 				providerDraftUnsaved: 'Your latest provider changes are still unsaved.',
-				credentialInputsUnsaved: 'The retried credentials were saved. Other changes in the editor are still unsaved.',
+				credentialInputsUnsaved: 'The editor still has unsaved credential changes.',
 				credentialSavedDraftUnsaved: 'Credentials saved. Your latest provider changes are still unsaved.',
 				credChecksFailed: 'Credential status is unavailable right now.',
 				tabTitle: 'Decision Playground',
@@ -292,7 +292,7 @@ window.__ModuleLoader__.load({
 				invalidModelId: '每个模型都要有 id。',
 				globalSaved: '已保存。',
 				providerDraftUnsaved: '提供商草稿中的最新改动尚未保存。',
-				credentialInputsUnsaved: '重试的凭据已保存。编辑面板中的其他改动尚未保存。',
+				credentialInputsUnsaved: '编辑面板中还有未保存的凭据改动。',
 				credentialSavedDraftUnsaved: '凭据已保存。提供商草稿中的最新改动尚未保存。',
 				credChecksFailed: '暂时读不到凭据状态。',
 				tabTitle: '决策台',
@@ -915,6 +915,19 @@ window.__ModuleLoader__.load({
 			return snapshot?.status === 'ready' && snapshot.writable === true ? snapshot.value : undefined;
 		}
 
+		// Both UI surfaces receive the same form. Submit only one intent at a time so
+		// ConfigForm publishes its result before the next intent reads or builds ops.
+		const configWrites = new WeakMap();
+		function queueConfigWrite(form, write) {
+			const task = (configWrites.get(form) ?? Promise.resolve()).then(() => {
+				const snapshot = form.getSnapshot();
+				const value = snapshot?.status === 'ready' && snapshot.writable === true ? snapshot.value : undefined;
+				return write(value, (ops) => form.mutate(ops, snapshot.revision));
+			});
+			configWrites.set(form, task.then(() => {}, () => {}));
+			return task;
+		}
+
 		function providerWrite(value, providers, changedIds, fallbackId) {
 			const defaultModels = { ...value.defaultModels };
 			for (const id of changedIds) {
@@ -1021,14 +1034,13 @@ window.__ModuleLoader__.load({
 			 */
 			const [credentialSaveFailures, setCredentialSaveFailures] = useState([]);
 			/**
-			 * Operation generation for the settings page's asynchronous writes:
-			 * `epoch` changes on cancel, row switch, structural change, and every
-			 * sensitive keystroke; `draftId` identifies the open panel. A write
-			 * captures both at start and may only update the UI while they still
-			 * match, so a slow credential call cannot pollute a newer panel (R7 #4).
+			 * Draft identity fences editor updates. Field generations fence credential
+			 * completions independently so one edited input cannot undo another result.
+			 * The epoch and global write sequence keep older success feedback dismissed.
 			 */
 			const [operationGeneration] = useState(() => ({
-				epoch: 0, draftId: 0, active: 0, latestDraft: null
+				epoch: 0, draftId: 0, active: 0, latestDraft: null,
+				globalWrite: 0, credentialEdits: { secret: 0, accountId: 0 }
 			}));
 
 			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
@@ -1116,15 +1128,14 @@ window.__ModuleLoader__.load({
 			}
 
 			/**
-			 * Begin one asynchronous write. The epoch bump invalidates every earlier
-			 * in-flight write, so only this operation may update the UI.
-			 * @returns {{epoch: number, draftId: number}} token to test and end.
+			 * Begin an editor or structural write and capture its draft and input versions.
 			 */
 			function beginOperation() {
 				operationGeneration.active += 1;
 				operationGeneration.epoch += 1;
 				setBusy(true);
-				return { epoch: operationGeneration.epoch, draftId: operationGeneration.draftId };
+				return { draftId: operationGeneration.draftId,
+					credentialEdits: { ...operationGeneration.credentialEdits } };
 			}
 
 			/**
@@ -1134,15 +1145,6 @@ window.__ModuleLoader__.load({
 			function endOperation(token) {
 				operationGeneration.active = Math.max(0, operationGeneration.active - 1);
 				if (operationGeneration.active === 0) setBusy(false);
-			}
-
-			/**
-			 * Whether a write still belongs to the current generation and panel.
-			 * @param {{epoch: number, draftId: number}} token - the operation token.
-			 * @returns {boolean} true while the UI may be updated.
-			 */
-			function isCurrentOperation(token) {
-				return token.epoch === operationGeneration.epoch && token.draftId === operationGeneration.draftId;
 			}
 
 			/** Reset the editor's local state without touching the generation. */
@@ -1173,14 +1175,15 @@ window.__ModuleLoader__.load({
 			}
 
 			/**
-			 * Wrap a sensitive input setter: typing invalidates an in-flight write
-			 * so an old completion cannot clear or overwrite the new value.
+			 * Track edits to a sensitive field so a pending write cannot clear its newer value.
+			 * @param {string} field - staged credential field.
 			 * @param {(value: string) => void} setter - setSecret or setAccountId.
 			 * @returns {(event: object) => void} the change handler.
 			 */
-			function sensitiveInputHandler(setter) {
+			function sensitiveInputHandler(field, setter) {
 				return (event) => {
 					operationGeneration.epoch += 1;
+					operationGeneration.credentialEdits[field] += 1;
 					setter(event.target.value);
 				};
 			}
@@ -1308,40 +1311,41 @@ window.__ModuleLoader__.load({
 			 * @returns {Promise<void>} settles after the write attempt.
 			 */
 			async function saveDraft() {
-				const current = writableConfig(configForm);
-				if (!current || !Array.isArray(current.providers)) {
-					setError(t('saveRefused'));
-					return;
-				}
-				const index = indexOfProvider(current.providers, openIdentity);
-				if (!draft.isNew && index === -1) {
-					setError(t('providerChanged'));
-					return;
-				}
-				const problem = validateDraft(draft, current.providers);
-				if (problem !== undefined) {
-					setError(problem);
-					return;
-				}
 				const stored = storedProvider(draft);
-
-				const nextProviders = current.providers.slice();
-				if (draft.isNew) nextProviders.push(stored);
-				else nextProviders[index] = stored;
-				// The Host's write gate refuses a repeated id; catch it here first so
-				// the repair view stays the place to resolve it.
-				if (duplicateProviderIds(nextProviders).length > 0) {
-					setError(t('duplicateId'));
-					return;
-				}
-
 				const identity = providerIdentity(stored);
 				const token = beginOperation();
 				setError(null);
 				setNotice(null);
-				setCredentialSaveFailures([]);
 				try {
-					const ok = await configForm.mutate(providerWrite(current, nextProviders, [stored.id], stored.id));
+					const ok = await queueConfigWrite(configForm, (current, mutate) => {
+						if (token.draftId !== operationGeneration.draftId) return null;
+						if (!current || !Array.isArray(current.providers)) {
+							setError(t('saveRefused'));
+							return null;
+						}
+						const index = indexOfProvider(current.providers, openIdentity);
+						if (!draft.isNew && index === -1) {
+							setError(t('providerChanged'));
+							return null;
+						}
+						const problem = validateDraft(draft, current.providers);
+						if (problem !== undefined) {
+							setError(problem);
+							return null;
+						}
+
+						const nextProviders = current.providers.slice();
+						if (draft.isNew) nextProviders.push(stored);
+						else nextProviders[index] = stored;
+						// The Host's write gate refuses a repeated id; catch it here first so
+						// the repair view stays the place to resolve it.
+						if (duplicateProviderIds(nextProviders).length > 0) {
+							setError(t('duplicateId'));
+							return null;
+						}
+						return mutate(providerWrite(current, nextProviders, [stored.id], stored.id));
+					});
+					if (ok === null) return;
 					if (token.draftId !== operationGeneration.draftId) return;
 					if (!ok) {
 						setError(t('saveRefused'));
@@ -1358,11 +1362,14 @@ window.__ModuleLoader__.load({
 					}
 					await saveCredentials(token, identity, items);
 				} catch (writeError) {
-					if (isCurrentOperation(token)) setError(t('saveRefused'));
+					if (token.draftId === operationGeneration.draftId) setError(t('saveRefused'));
 				} finally {
 					endOperation(token);
 				}
 			}
+
+			const stagedCredential = (field) => field === 'accountId' ? accountId : secret;
+			const canRetryCredentials = credentialSaveFailures.some(({ field }) => stagedCredential(field) !== '');
 
 			/** Write staged values while both the editor generation and the saved row still match. */
 			async function saveCredentials(token, identity, items) {
@@ -1372,32 +1379,43 @@ window.__ModuleLoader__.load({
 					const rows = writableConfig(configForm)?.providers;
 					return Array.isArray(rows) && indexOfProvider(rows, identity) !== -1;
 				}
+				const sameDraft = () => token.draftId === operationGeneration.draftId;
+				const unchanged = (field) => token.credentialEdits[field] === operationGeneration.credentialEdits[field];
 				for (const item of items) {
-					if (!isCurrentOperation(token)) return;
+					if (!sameDraft()) return;
 					if (!targetStillCurrent()) {
 						setError(t('credentialRefChanged'));
 						return;
 					}
-					const staged = item.field === 'accountId' ? accountId : secret;
-					try {
-						if (staged === '' || (await writeCredential(item.ref, staged))?.ok !== true) failures.push(item);
-						else if (isCurrentOperation(token)) {
-							writtenFields.add(item.field);
-							if (item.field === 'accountId') setAccountId('');
-							else setSecret('');
+					const staged = stagedCredential(item.field);
+					let written = false;
+					if (unchanged(item.field) && staged !== '') {
+						try {
+							written = (await writeCredential(item.ref, staged))?.ok === true;
+						} catch {
+							// Keep this field available for retry after a transport failure.
 						}
-					} catch {
+					}
+					if (!sameDraft()) return;
+					if (written && unchanged(item.field)) {
+						writtenFields.add(item.field);
+						// Publish this success before a later field can encounter target drift.
+						setCredentialSaveFailures((pending) => pending.filter((entry) => entry.field !== item.field || entry.ref !== item.ref));
+						if (item.field === 'accountId') setAccountId('');
+						else setSecret('');
+					} else {
 						failures.push(item);
 					}
 				}
-				if (!isCurrentOperation(token)) return;
+				if (!sameDraft()) return;
 				if (!targetStillCurrent()) {
 					setError(t(items.length > 0 ? 'credentialRefChanged' : 'providerChanged'));
 					return;
 				}
 				setCredentialSaveFailures(failures);
 				if (failures.length > 0) return;
-				const hasOtherCredentialInput = (secret !== '' && !writtenFields.has('secret'))
+				const hasOtherCredentialInput = !unchanged('secret') || !unchanged('accountId')
+					|| (secret !== '' && !writtenFields.has('secret'))
 					|| (accountId !== '' && !writtenFields.has('accountId'));
 				if (hasOtherCredentialInput) {
 					setNotice(t('credentialInputsUnsaved'));
@@ -1414,7 +1432,7 @@ window.__ModuleLoader__.load({
 
 			/** Retry only the failed credentials against the saved row, without saving the draft. */
 			async function retryCredentialSave() {
-				if (credentialSaveFailures.length === 0) return;
+				if (!canRetryCredentials) return;
 				const token = beginOperation();
 				setError(null);
 				setNotice(null);
@@ -1493,22 +1511,25 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				try {
-					const current = writableConfig(configForm);
-					const currentIndex = Array.isArray(current?.providers) ? indexOfProvider(current.providers, providerIdentity(provider)) : -1;
-					if (currentIndex === -1) {
-						setError(t('providerChanged'));
-						return;
-					}
-					const remaining = removeProviderAt(current.providers, currentIndex);
-					const defaultAfterDelete = current.defaultProvider && current.defaultProvider === provider.id
-						? (remaining[0]?.id ?? '') : (current.defaultProvider ?? '');
-					const ok = await configForm.mutate(providerWrite(current, remaining, [provider.id], defaultAfterDelete));
-					if (!ok) {
-						// Nothing was written, so a cleanup queue from an earlier delete
-						// is still valid: leave it untouched.
-						setError(t('saveRefused'));
-						return;
-					}
+					const remaining = await queueConfigWrite(configForm, async (current, mutate) => {
+						const currentIndex = Array.isArray(current?.providers) ? indexOfProvider(current.providers, providerIdentity(provider)) : -1;
+						if (currentIndex === -1) {
+							setError(t('providerChanged'));
+							return;
+						}
+						const remaining = removeProviderAt(current.providers, currentIndex);
+						const defaultAfterDelete = current.defaultProvider && current.defaultProvider === provider.id
+							? (remaining[0]?.id ?? '') : (current.defaultProvider ?? '');
+						const ok = await mutate(providerWrite(current, remaining, [provider.id], defaultAfterDelete));
+						if (!ok) {
+							// Nothing was written, so a cleanup queue from an earlier delete
+							// is still valid: leave it untouched.
+							setError(t('saveRefused'));
+							return;
+						}
+						return remaining;
+					});
+					if (remaining === undefined) return;
 					// Keep the existing recovery notice when a local deletion closes the editor.
 					const editorClosed = discardEditorForStructure();
 					const rowRefs = credentialRefsOf(provider);
@@ -1577,45 +1598,49 @@ window.__ModuleLoader__.load({
 			 * @returns {Promise<void>} settles after the write attempt.
 			 */
 			async function applyDuplicateRepair() {
-				const current = writableConfig(configForm);
-				if (!Array.isArray(current?.providers) || JSON.stringify(current.providers.map(providerIdentity)) !== repairIdentity) {
-					setRepairChoices({});
-					setError(t('repairChanged'));
-					return;
-				}
-				const remove = new Set(invalidIndexes);
-				for (const id of duplicateIds) {
-					const indexes = [];
-					providers.forEach((provider, index) => {
-						if (provider !== null && typeof provider === 'object' && provider.id === id) indexes.push(index);
-					});
-					const chosen = repairChoices[id];
-					if (chosen?.identity !== repairIdentity || !indexes.includes(chosen.index)) {
-						setError(t('duplicateUnresolved'));
-						return;
-					}
-					for (const index of indexes) if (index !== chosen.index) remove.add(index);
-				}
-				const nextProviders = current.providers.filter((_, index) => !remove.has(index));
-				// Defense in depth: never send a candidate the Host gate would refuse.
-				if (duplicateProviderIds(nextProviders).length > 0) {
-					setError(t('duplicateUnresolved'));
-					return;
-				}
 				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				try {
-					const changedIds = new Set([...duplicateIds, ...invalidIndexes.map((index) => current.providers[index].id)]);
-					const defaultAfterRepair = current.defaultProvider && changedIds.has(current.defaultProvider)
-						? (nextProviders[0]?.id ?? '') : (current.defaultProvider ?? '');
-					const ok = await configForm.mutate(providerWrite(current, nextProviders, changedIds, defaultAfterRepair));
-					if (!ok) {
-						// Nothing was written, so an existing cleanup queue stays
-						// exactly as it was.
-						setError(t('saveRefused'));
-						return;
-					}
+					const committed = await queueConfigWrite(configForm, async (current, mutate) => {
+						if (!Array.isArray(current?.providers) || JSON.stringify(current.providers.map(providerIdentity)) !== repairIdentity) {
+							setRepairChoices({});
+							setError(t('repairChanged'));
+							return;
+						}
+						const remove = new Set(invalidIndexes);
+						for (const id of duplicateIds) {
+							const indexes = [];
+							providers.forEach((provider, index) => {
+								if (provider !== null && typeof provider === 'object' && provider.id === id) indexes.push(index);
+							});
+							const chosen = repairChoices[id];
+							if (chosen?.identity !== repairIdentity || !indexes.includes(chosen.index)) {
+								setError(t('duplicateUnresolved'));
+								return;
+							}
+							for (const index of indexes) if (index !== chosen.index) remove.add(index);
+						}
+						const nextProviders = current.providers.filter((_, index) => !remove.has(index));
+						// Defense in depth: never send a candidate the Host gate would refuse.
+						if (duplicateProviderIds(nextProviders).length > 0) {
+							setError(t('duplicateUnresolved'));
+							return;
+						}
+						const changedIds = new Set([...duplicateIds, ...invalidIndexes.map((index) => current.providers[index].id)]);
+						const defaultAfterRepair = current.defaultProvider && changedIds.has(current.defaultProvider)
+							? (nextProviders[0]?.id ?? '') : (current.defaultProvider ?? '');
+						const ok = await mutate(providerWrite(current, nextProviders, changedIds, defaultAfterRepair));
+						if (!ok) {
+							// Nothing was written, so an existing cleanup queue stays
+							// exactly as it was.
+							setError(t('saveRefused'));
+							return;
+						}
+						return { current, remove, nextProviders };
+					});
+					if (committed === undefined) return;
+					const { current, remove, nextProviders } = committed;
 					// A local repair closes any open editor and its staged inputs.
 					const editorClosed = discardEditorForStructure();
 					const inUse = credentialRefsInUse(nextProviders);
@@ -1690,20 +1715,22 @@ window.__ModuleLoader__.load({
 			 * @returns {Promise<boolean>} true when the Host accepted the write.
 			 */
 			async function commitGlobal(field, fieldValue) {
-				const draftId = operationGeneration.draftId;
+				const sequence = ++operationGeneration.globalWrite;
+				const { draftId, epoch } = operationGeneration;
 				setGlobalFeedback(null);
+				let ok = false;
 				try {
-					const ok = await configForm.mutate([{ op: 'set', path: [field], value: fieldValue }]);
-					if (!ok) {
-						if (draftId === operationGeneration.draftId) setGlobalFeedback({ draftId, error: true });
-						return false;
-					}
-					if (draftId === operationGeneration.draftId) setGlobalFeedback({ draftId, error: false });
-					return true;
-				} catch (globalError) {
-					if (draftId === operationGeneration.draftId) setGlobalFeedback({ draftId, error: true });
-					return false;
+					ok = await queueConfigWrite(configForm, (current, mutate) => {
+						if (!current || (field === 'defaultProvider' && !dedupeProvidersById(current.providers).some((row) => row.id === fieldValue))) return false;
+						return mutate([{ op: 'set', path: [field], value: fieldValue }]);
+					});
+				} catch {
+					// Transport rejection is also a failed global save.
 				}
+				if (sequence === operationGeneration.globalWrite && (!ok || (epoch === operationGeneration.epoch && draftId === operationGeneration.draftId))) {
+					setGlobalFeedback({ draftId, error: !ok });
+				}
+				return ok;
 			}
 
 			/** @param {object} spec - the draft. @param {number} index - model row. @param {string} key - field. @param {string} text - new value. */
@@ -2012,7 +2039,7 @@ window.__ModuleLoader__.load({
 						id: 'dp-retry-credential-save',
 						type: 'button',
 						className: 'dp-btn',
-						disabled: busy || !writable,
+						disabled: busy || !writable || !canRetryCredentials,
 						onClick: () => { void retryCredentialSave(); }
 					}, t('retryCredentialSave'))
 				);
@@ -2094,7 +2121,7 @@ window.__ModuleLoader__.load({
 							type: 'password',
 							placeholder: t('apiKeyPlaceholder'),
 							value: secret,
-							onChange: sensitiveInputHandler(setSecret),
+							onChange: sensitiveInputHandler('secret', setSecret),
 							ref: draftRefs.credentialRef,
 							info: credentials[draftRefs.credentialRef],
 							storedLabel: t('apiKeySaved')
@@ -2105,7 +2132,7 @@ window.__ModuleLoader__.load({
 							type: 'password',
 							placeholder: t('accountIdPlaceholder'),
 							value: accountId,
-							onChange: sensitiveInputHandler(setAccountId),
+							onChange: sensitiveInputHandler('accountId', setAccountId),
 							ref: draftRefs.extraCredentialRef,
 							info: credentials[draftRefs.extraCredentialRef],
 							storedLabel: t('credStored')
@@ -2153,7 +2180,7 @@ window.__ModuleLoader__.load({
 						type: 'password',
 						placeholder: t('apiKeyPlaceholder'),
 						value: secret,
-						onChange: sensitiveInputHandler(setSecret),
+						onChange: sensitiveInputHandler('secret', setSecret),
 						ref: draftRefs.credentialRef,
 						info: credentials[draftRefs.credentialRef],
 						storedLabel: t('apiKeySaved')
@@ -2164,7 +2191,7 @@ window.__ModuleLoader__.load({
 						type: 'password',
 						placeholder: t('accountIdPlaceholder'),
 						value: accountId,
-						onChange: sensitiveInputHandler(setAccountId),
+						onChange: sensitiveInputHandler('accountId', setAccountId),
 						ref: draftRefs.extraCredentialRef,
 						info: credentials[draftRefs.extraCredentialRef],
 						storedLabel: t('credStored')
@@ -2294,7 +2321,7 @@ window.__ModuleLoader__.load({
 					h('div', { className: 'dp-hint' }, t('description'))
 				),
 				globalRow,
-				globalFeedback?.draftId === operationGeneration.draftId
+				globalFeedback && (globalFeedback.error || globalFeedback.draftId === operationGeneration.draftId)
 					? h('div', { className: globalFeedback.error ? 'dp-error' : 'dp-ok' }, t(globalFeedback.error ? 'saveRefused' : 'globalSaved')) : null,
 				h('div', { className: 'dp-section' },
 					h('div', { className: 'dp-section-label' }, t('providersTitle')),
@@ -2929,19 +2956,19 @@ window.__ModuleLoader__.load({
 					const response = await bridge.run(payload.value, controller.signal);
 					if (response !== null && typeof response === 'object' && response.ok === true) {
 						setLastRun({ questions: requestQuestions, value: response.value });
-						const current = writableConfig(configForm);
-						const currentProvider = dedupeProvidersById(current?.providers).find((row) => row.id === activeProviderId);
-						const latestModel = current?.defaultModels?.[activeProviderId];
-						if (!controller.signal.aborted && currentProvider !== undefined
-							&& providerIdentity(currentProvider) === requestProviderIdentity
-							&& modelEntriesOf(currentProvider).some((model) => model.id === activeModelId)
-							&& latestModel === defaultModels[activeProviderId]) {
-							const nextModels = { ...current.defaultModels, [activeProviderId]: activeModelId };
-							try {
-								await configForm.mutate([{ op: 'set', path: ['defaultModels'], value: nextModels }]);
-							} catch (writeError) {
-								/* Remembering the selection is best effort; the run already succeeded. */
-							}
+						try {
+							await queueConfigWrite(configForm, (current, mutate) => {
+								const currentProvider = dedupeProvidersById(current?.providers).find((row) => row.id === activeProviderId);
+								const latestModel = current?.defaultModels?.[activeProviderId];
+								if (!controller.signal.aborted && currentProvider !== undefined
+									&& providerIdentity(currentProvider) === requestProviderIdentity
+									&& modelEntriesOf(currentProvider).some((model) => model.id === activeModelId)
+									&& latestModel === defaultModels[activeProviderId]) {
+									return mutate([{ op: 'set', path: ['defaultModels'], value: { ...current.defaultModels, [activeProviderId]: activeModelId } }]);
+								}
+							});
+						} catch {
+							/* Remembering the selection is best effort; the run already succeeded. */
 						}
 					} else {
 						const failure = response !== null && typeof response === 'object' && response.error !== undefined
