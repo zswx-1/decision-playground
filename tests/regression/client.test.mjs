@@ -689,32 +689,73 @@ for (const retry of [false, true]) {
   })
 }
 
-test('Clef partial retry retains the earlier failure of an empty Account', async () => {
-  let writes = 0
-  const ui = setup(config([clefForRetry]), { beforeSet: () => ++writes > 2 })
-  const retryId = 'dp-retry-credential-save'
-  const failed = () => text(byId(ui.settings(), 'dp-credential-save-failed'))
-  submitClefCredentials(ui)
-  await nextTurn()
-  assert.deepEqual(ui.sets, [clefToken, clefAccount])
-  assert.match(failed(), /TEST_CLEF_TOKEN.*TEST_CLEF_ACCOUNT/)
-  change(ui.settings, 'dp-account', '')
-  pressId(ui.settings, retryId)
-  await nextTurn()
-  assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken])
-  assert.equal(field(ui.settings, 'dp-secret'), '')
-  assert.equal(field(ui.settings, 'dp-account'), '')
-  assert.match(failed(), /TEST_CLEF_ACCOUNT/)
-  assert.doesNotMatch(failed(), /TEST_CLEF_TOKEN/)
-  assert.equal(byId(ui.settings(), retryId)?.props.disabled, true)
-  change(ui.settings, 'dp-account', 'new-account')
-  pressId(ui.settings, retryId)
-  await nextTurn()
-  assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken, [clefForRetry.extraCredentialRef, 'new-account']])
-  assert.deepEqual(ui.unsets, [])
-  assert.equal(byId(ui.settings(), retryId), undefined)
-  assert.equal(failed(), '')
-})
+for (const action of ['save', 'retry']) {
+  test(`Clef partial ${action} retains the earlier failure of an empty Account`, async () => {
+    let writes = 0
+    const ui = setup(config([clefForRetry]), { beforeSet: () => ++writes > 2 })
+    const retryId = 'dp-retry-credential-save'
+    const failed = () => text(byId(ui.settings(), 'dp-credential-save-failed'))
+    submitClefCredentials(ui)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount])
+    assert.match(failed(), /TEST_CLEF_TOKEN.*TEST_CLEF_ACCOUNT/)
+    change(ui.settings, 'dp-account', '')
+    if (action === 'save') press(ui.settings, 'save')
+    else pressId(ui.settings, retryId)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken])
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    assert.equal(field(ui.settings, 'dp-account'), '')
+    assert.match(failed(), /TEST_CLEF_ACCOUNT/)
+    assert.doesNotMatch(failed(), /TEST_CLEF_TOKEN/)
+    assert.equal(byId(ui.settings(), retryId)?.props.disabled, true)
+    change(ui.settings, 'dp-account', 'new-account')
+    const saved = ui.value()
+    ui.publish({ ...saved, providers: [{ ...saved.providers[0], extraCredentialRef: 'TEST_REPLACEMENT_ACCOUNT' }] })
+    pressId(ui.settings, retryId)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken])
+    assert.match(text(ui.settings()), /credentialRefChanged/)
+    ui.publish(saved)
+    assert.equal(field(ui.settings, 'dp-account'), 'new-account')
+    pressId(ui.settings, retryId)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken, [clefForRetry.extraCredentialRef, 'new-account']])
+    assert.equal(ui.mutations.length, action === 'save' ? 2 : 1)
+    assert.deepEqual(ui.unsets, [])
+    assert.equal(byId(ui.settings(), retryId), undefined)
+    assert.equal(failed(), '')
+  })
+}
+
+for (const tokenFailed of [false, true]) {
+  test(`Clef save without credential inputs keeps ${tokenFailed ? 'both failures' : 'the sole failure'}`, async () => {
+    let writes = 0
+    const ui = setup(config([clefForRetry]), { beforeSet: () => {
+      writes++
+      return writes > 2 || (writes === 1 && !tokenFailed)
+    } })
+    const retryId = 'dp-retry-credential-save'
+    const failed = () => text(byId(ui.settings(), 'dp-credential-save-failed'))
+    submitClefCredentials(ui)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount])
+    if (tokenFailed) change(ui.settings, 'dp-secret', '')
+    change(ui.settings, 'dp-account', '')
+    assert.equal(byId(ui.settings(), retryId)?.props.disabled, true)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount])
+    assert.equal(ui.mutations.length, 2)
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    assert.equal(field(ui.settings, 'dp-account'), '')
+    assert.match(failed(), /TEST_CLEF_ACCOUNT/)
+    assert.equal(failed().includes(clefToken[0]), tokenFailed)
+    assert.equal(byId(ui.settings(), retryId)?.props.disabled, true)
+    assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+    assert.deepEqual(ui.unsets, [])
+  })
+}
 
 for (const [id, path, value] of [['dp-default-provider', 'defaultProvider', 'beta'], ['dp-timeout', 'timeoutMs', 19000]]) {
   for (const action of ['open', 'switch', 'close']) {

@@ -70,19 +70,62 @@ for (const accepted of [true, false]) {
     assert.equal(ui.hostValue().timeoutMs, accepted ? 41000 : 30000)
     assert.equal(timeoutValue(ui), '52000')
     assert.equal(ui.mutations.length, 1)
+    assert.doesNotMatch(text(ui.settings()), /globalSaved/)
   })
 }
 
-test('restoring the original timeout while a different value is pending persists the original', async () => {
+test('editing a draft after timeout saves hides the previous success', async () => {
+  const ui = setup(timeoutSettings, { queued: true })
+  enterTimeout(ui, '41000')
+  await nextTurn()
+  const saved = text(ui.settings())
+  assert.match(saved, /globalSaved/)
+  focusTimeout(ui)
+  change(ui.settings, 'dp-timeout', '52000')
+  await nextTurn()
+  assert.equal(timeoutValue(ui), '52000')
+  assert.equal(ui.hostValue().timeoutMs, 41000)
+  assert.deepEqual(ui.mutations.map(([op]) => op.value), [41000])
+  assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+})
+
+for (const accepted of [true, false]) {
+  test(`blurring the original timeout during a pending write ${accepted ? 'restores it after success' : 'does not write it after refusal'}`, async () => {
+    const first = deferred()
+    let started = 0
+    const ui = setup(timeoutSettings, { queued: true, beforeMutate: () => {
+      if (++started === 1) return first.promise
+    } })
+    enterTimeout(ui, '41000')
+    await nextTurn()
+    enterTimeout(ui, '30000')
+    first.resolve(accepted)
+    await nextTurn()
+    assert.equal(timeoutValue(ui), '30000')
+    assert.equal(ui.hostValue().timeoutMs, 30000)
+    const feedback = text(ui.settings())
+    assert.deepEqual({ writes: ui.mutations.map(([op]) => op.value), saved: /globalSaved/.test(feedback) },
+      { writes: accepted ? [41000, 30000] : [41000], saved: accepted })
+  })
+}
+
+test('typing the original timeout without blur leaves it as a draft when the pending write commits', async () => {
   const gate = deferred()
   const ui = setup(timeoutSettings, { queued: true, beforeMutate: () => gate.promise })
   enterTimeout(ui, '41000')
   await nextTurn()
-  enterTimeout(ui, '30000')
+  focusTimeout(ui)
+  change(ui.settings, 'dp-timeout', '30000')
   gate.resolve(true)
   await nextTurn()
   assert.equal(timeoutValue(ui), '30000')
+  assert.equal(ui.hostValue().timeoutMs, 41000)
+  assert.deepEqual(ui.mutations.map(([op]) => op.value), [41000])
+  assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+  blurTimeout(ui)
+  await nextTurn()
   assert.equal(ui.hostValue().timeoutMs, 30000)
+  assert.deepEqual(ui.mutations.map(([op]) => op.value), [41000, 30000])
 })
 
 test('timeout with an external revision conflict displays the latest Host value', async () => {
@@ -108,6 +151,50 @@ test('timeout rejects nonpositive input and commits the minimum positive value',
   enterTimeout(ui, '1')
   await nextTurn()
   assert.equal(ui.hostValue().timeoutMs, 1)
+  assert.deepEqual(ui.mutations.map(([op]) => op.value), [1])
+})
+
+test('timeout rounds fractional input and accepts the largest supported integer', async () => {
+  const ui = setup(timeoutSettings, { queued: true })
+  enterTimeout(ui, '41000.6')
+  await nextTurn()
+  assert.equal(timeoutValue(ui), '41001')
+  assert.equal(ui.hostValue().timeoutMs, 41001)
+  enterTimeout(ui, '2147483647')
+  await nextTurn()
+  assert.equal(timeoutValue(ui), '2147483647')
+  assert.equal(ui.hostValue().timeoutMs, 2147483647)
+  assert.deepEqual(ui.mutations.map(([op]) => op.value), [41001, 2147483647])
+})
+
+test('timeout above the upper limit does not write or replace the saved value', async () => {
+  const ui = setup(timeoutSettings, { queued: true })
+  enterTimeout(ui, '2147483648')
+  await nextTurn()
+  assert.equal(ui.hostValue().timeoutMs, 30000)
+  assert.equal(timeoutValue(ui), '30000')
+  assert.deepEqual(ui.mutations, [])
+})
+
+test('a stored timeout above the upper limit shows the fallback until explicitly corrected', async () => {
+  const ui = setup({ ...timeoutSettings, timeoutMs: 2147483648 }, { queued: true })
+  assert.equal(timeoutValue(ui), '30000')
+  focusTimeout(ui)
+  blurTimeout(ui)
+  await nextTurn()
+  assert.equal(ui.hostValue().timeoutMs, 2147483648)
+  assert.deepEqual(ui.mutations, [])
+  assert.equal(timeoutValue(ui), '30000')
+
+  focusTimeout(ui)
+  change(ui.settings, 'dp-timeout', '41000')
+  change(ui.settings, 'dp-timeout', '30000')
+  blurTimeout(ui)
+  await nextTurn()
+  assert.equal(ui.hostValue().timeoutMs, 30000)
+  assert.equal(timeoutValue(ui), '30000')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value), [30000])
+  assert.match(text(ui.settings()), /globalSaved/)
 })
 
 for (const rejected of ['timeoutMs', 'defaultProvider']) {

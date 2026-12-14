@@ -3,7 +3,7 @@ import { getEventListeners } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
 import {
-  createDecisionBridge, createDecisionOperation, createDecisionTool,
+  Config, createDecisionBridge, createDecisionOperation, createDecisionRunner, createDecisionTool,
   DECISION_RPC_ENDPOINT, MAX_RESPONSE_BYTES, runDecision
 } from "../../index.js";
 
@@ -14,7 +14,7 @@ const payload = { answers: { ready: { type: "noul", noul: 0.5 } } };
 const provider = {
   id: "fixture", kind: "system-one", displayName: "Fixture",
   baseUrl: "https://fixture.invalid", endpoint: "/decision",
-  credentialRef: "FIXTURE_KEY", models: [{ id: "fixture-model" }]
+  credentialRef: "FIXTURE_KEY", models: [{ id: "fixture-model", label: "Fixture model" }]
 };
 
 const ok = () => Response.json(payload);
@@ -28,6 +28,27 @@ const truncated = (status, headers) => new Response(new ReadableStream({
 const pendingBody = (status, headers) => new Response(new ReadableStream(), { status, headers });
 const operationFor = (opts) => createDecisionOperation((req, overrides) => runDecision(req, { ...opts, ...overrides }));
 const bridgeFor = (opts) => createDecisionBridge(operationFor(opts));
+
+test("configured and direct request timeouts stay within the Node timer range", async (t) => {
+  const delays = [];
+  t.mock.method(globalThis, "setTimeout", (_callback, delay) => { delays.push(delay); });
+  const check = async (run, expected) => {
+    const result = await run();
+    assert.equal(result.attempts, 1);
+    assert.equal(result.status, 200);
+    assert.deepEqual(delays.splice(0), [expected]);
+  };
+  const max = 2_147_483_647;
+  for (const [timeoutMs, expected] of [[max, max], [max + 1, 30_000], [1.5, 1.5]]) {
+    const config = Config({ providers: [provider], defaultProvider: provider.id, timeoutMs });
+    assert.equal(config.timeoutMs.get(), timeoutMs);
+    const runner = createDecisionRunner({}, config);
+    await check(() => runner(request, { fetch: async () => ok(), resolveCredential: () => "offline-test-value" }), expected);
+    await check(() => runDecision(request, options(async () => ok(), { timeoutMs })), expected);
+  }
+  const runner = createDecisionRunner({}, Config({ providers: [provider], defaultProvider: provider.id, timeoutMs: max }));
+  await check(() => runner(request, { fetch: async () => ok(), resolveCredential: () => "offline-test-value", timeoutMs: max + 1 }), 30_000);
+});
 
 for (const [status, code] of [[401, "invalid-credential"], [403, "invalid-credential"], [422, "bad-request"]]) {
   test(`truncated HTTP ${status} retains its non-retryable classification`, async () => {

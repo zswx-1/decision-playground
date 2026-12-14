@@ -27,6 +27,9 @@ window.__ModuleLoader__.load({
 		const NS = 'settings.decisionPlayground';
 		/** Loader entry id: both the settings namespace and the provider id prefix. */
 		const ENTRY_ID = 'decision-playground';
+		const MAX_TIMEOUT_MS = 2147483647;
+		const DEFAULT_TIMEOUT_MS = 30000;
+		const isValidTimeout = (value) => typeof value === 'number' && value >= 1 && value <= MAX_TIMEOUT_MS;
 		/** Package name the profile installs this bundle under; the prefix of every row key. */
 		const BUNDLE_NAME = 'dsh-decision-console';
 		/** Plugins-page row configuration key: `<package name>#<row id>`. */
@@ -1056,13 +1059,19 @@ window.__ModuleLoader__.load({
 			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
 			const openRow = indexOfProvider(providers, openIdentity);
 			const writable = snapshot === undefined ? false : snapshot.writable === true;
-			const timeoutMs = value !== undefined && typeof value.timeoutMs === 'number' ? value.timeoutMs : 30000;
+			const storedTimeout = value?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+			const timeoutMs = isValidTimeout(storedTimeout) ? storedTimeout : DEFAULT_TIMEOUT_MS;
 			const [timeoutInput, setTimeoutInput] = useState(() => String(timeoutMs));
-			const [timeoutEdit] = useState(() => ({ dirty: false, pending: null }));
+			const [timeoutEdit] = useState(() => ({ dirty: false, pending: null, generation: 0 }));
+
+			function readStoredTimeout() {
+				const live = configForm.getSnapshot();
+				return live?.status === 'ready' ? (live.value?.timeoutMs ?? DEFAULT_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS;
+			}
 
 			function readSavedTimeout() {
-				const live = configForm.getSnapshot();
-				return live?.status === 'ready' && typeof live.value?.timeoutMs === 'number' ? live.value.timeoutMs : 30000;
+				const stored = readStoredTimeout();
+				return isValidTimeout(stored) ? stored : DEFAULT_TIMEOUT_MS;
 			}
 
 			useEffect(() => {
@@ -1370,15 +1379,7 @@ window.__ModuleLoader__.load({
 					setOpenIdentity(identity);
 					changeDraft({ ...operationGeneration.latestDraft, id: stored.id, isNew: false,
 						credentialRef: stored.credentialRef, extraCredentialRef: stored.extraCredentialRef });
-					const items = [];
-					if (secret !== '') items.push({ ref: stored.credentialRef, field: 'secret' });
-					if (accountId !== '' && stored.extraCredentialRef !== undefined) {
-						items.push({ ref: stored.extraCredentialRef, field: 'accountId' });
-					}
-					// A successful config save supersedes failures for discarded staged values or old references.
-					setCredentialSaveFailures((pending) => pending.filter((entry) =>
-						items.some((item) => item.field === entry.field && item.ref === entry.ref)));
-					await saveCredentials(token, identity, items);
+					await saveCredentials(token, identity);
 				} catch (writeError) {
 					if (token.draftId === operationGeneration.draftId) setError(t('saveRefused'));
 				} finally {
@@ -1390,28 +1391,38 @@ window.__ModuleLoader__.load({
 			const canRetryCredentials = credentialSaveFailures.some(({ field }) => stagedCredential(field) !== '');
 
 			/** Write staged values while both the editor generation and the saved row still match. */
-			async function saveCredentials(token, identity, items, retry = false) {
-				let hasPendingFailure = false;
+			async function saveCredentials(token, identity, retry = false) {
 				const attemptedFields = new Set();
 				const clearedFields = new Set();
-				function targetStillCurrent() {
+				function currentTarget() {
 					const rows = writableConfig(configForm)?.providers;
-					return Array.isArray(rows) && indexOfProvider(rows, identity) !== -1;
+					return Array.isArray(rows) ? rows[indexOfProvider(rows, identity)] : undefined;
 				}
 				const sameDraft = () => token.draftId === operationGeneration.draftId;
 				const unchanged = (field) => token.credentialEdits[field] === operationGeneration.credentialEdits[field];
+				const target = currentTarget();
+				if (target === undefined) {
+					setError(t(retry || secret !== '' || accountId !== '' ? 'credentialRefChanged' : 'providerChanged'));
+					return;
+				}
+				const refs = credentialRefsOf(target);
+				const fields = [
+					{ field: 'secret', ref: refs.credentialRef },
+					{ field: 'accountId', ref: refs.extraCredentialRef }
+				].filter(({ ref }) => ref !== undefined);
+				const matches = (entry, item) => entry.field === item.field && entry.ref === item.ref;
+				// The still-valid failures own both the retry list and the completion decision.
+				let pending = credentialSaveFailures.filter((entry) => fields.some((item) => matches(entry, item)));
+				setCredentialSaveFailures(pending);
+				const items = retry ? pending : fields.filter(({ field }) => stagedCredential(field) !== '');
 				for (const item of items) {
 					if (!sameDraft()) return;
-					if (!targetStillCurrent()) {
+					if (currentTarget() === undefined) {
 						setError(t('credentialRefChanged'));
 						return;
 					}
 					const staged = stagedCredential(item.field);
-					if (!unchanged(item.field) || staged === '') {
-						// Retry items already represent failed requests. A skip leaves that result intact.
-						if (retry) hasPendingFailure = true;
-						continue;
-					}
+					if (!unchanged(item.field) || staged === '') continue;
 					attemptedFields.add(item.field);
 					let written = false;
 					try {
@@ -1421,19 +1432,17 @@ window.__ModuleLoader__.load({
 					}
 					if (!sameDraft()) return;
 					// Publish each actual result before another field can wait or encounter target drift.
-					setCredentialSaveFailures((pending) => {
-						const others = pending.filter((entry) => entry.field !== item.field || entry.ref !== item.ref);
-						return written ? others : [...others, item];
-					});
-					if (!written) hasPendingFailure = true;
-					else if (latestCredentials[item.field] === staged) {
+					const others = pending.filter((entry) => !matches(entry, item));
+					pending = written ? others : [...others, item];
+					setCredentialSaveFailures(pending);
+					if (written && latestCredentials[item.field] === staged) {
 						clearedFields.add(item.field);
 						if (item.field === 'accountId') setAccountId('');
 						else setSecret('');
 					}
 				}
 				if (!sameDraft()) return;
-				if (!targetStillCurrent()) {
+				if (currentTarget() === undefined) {
 					setError(t(items.length > 0 ? 'credentialRefChanged' : 'providerChanged'));
 					return;
 				}
@@ -1445,7 +1454,7 @@ window.__ModuleLoader__.load({
 					setNotice('credentialInputsUnsaved');
 					return;
 				}
-				if (hasPendingFailure) return;
+				if (pending.length > 0) return;
 				const latest = operationGeneration.latestDraft;
 				if (validateDraft(latest, []) !== undefined || providerIdentity(storedProvider(latest)) !== identity) {
 					setNotice(t(items.length > 0 ? 'credentialSavedDraftUnsaved' : 'providerDraftUnsaved'));
@@ -1462,7 +1471,7 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				try {
-					await saveCredentials(token, openIdentity, credentialSaveFailures, true);
+					await saveCredentials(token, openIdentity, true);
 				} finally {
 					endOperation(token);
 				}
@@ -1737,23 +1746,27 @@ window.__ModuleLoader__.load({
 			 * Commit one global field through the same ordered form queue.
 			 * @param {string} field - configuration field name.
 			 * @param {unknown} fieldValue - the value to store.
-			 * @returns {Promise<boolean>} true when the Host accepted the write.
+			 * @returns {Promise<boolean|null>} null for an unchanged timeout, otherwise whether the Host accepted the write.
 			 */
 			async function commitGlobal(field, fieldValue) {
 				const sequence = ++operationGeneration.globalWrites[field];
 				const { draftId, epoch } = operationGeneration;
+				const timeoutGeneration = timeoutEdit.generation;
 				setGlobalFeedback((feedback) => ({ ...feedback, [field]: null }));
 				let ok = false;
 				try {
 					ok = await queueConfigWrite(configForm, (current, mutate) => {
 						if (!current || (field === 'defaultProvider' && !dedupeProvidersById(current.providers).some((row) => row.id === fieldValue))) return false;
+						if (field === 'timeoutMs' && fieldValue === (current.timeoutMs ?? DEFAULT_TIMEOUT_MS)) return null;
 						return mutate([{ op: 'set', path: [field], value: fieldValue }]);
 					});
 				} catch {
 					// Transport rejection is also a failed global save.
 				}
-				if (sequence === operationGeneration.globalWrites[field] && (!ok || (epoch === operationGeneration.epoch && draftId === operationGeneration.draftId))) {
-					setGlobalFeedback((feedback) => ({ ...feedback, [field]: { draftId, error: !ok } }));
+				const currentEdit = field !== 'timeoutMs' || timeoutGeneration === timeoutEdit.generation;
+				if (ok !== null && sequence === operationGeneration.globalWrites[field]
+					&& (!ok || (currentEdit && epoch === operationGeneration.epoch && draftId === operationGeneration.draftId))) {
+					setGlobalFeedback((feedback) => ({ ...feedback, [field]: { draftId, error: !ok, fieldValue, timeoutGeneration } }));
 				}
 				return ok;
 			}
@@ -1806,19 +1819,25 @@ window.__ModuleLoader__.load({
 							className: 'dp-input',
 							type: 'number',
 							min: 1,
+							max: MAX_TIMEOUT_MS,
 							step: 1000,
 							value: timeoutInput,
 							disabled: busy || !writable,
 							onChange: (event) => {
 								timeoutEdit.dirty = true;
+								timeoutEdit.generation += 1;
 								setTimeoutInput(event.target.value);
 							},
 							onBlur: (event) => {
 								if (!timeoutEdit.dirty) return;
 								timeoutEdit.dirty = false;
-								const baseline = timeoutEdit.pending?.value ?? readSavedTimeout();
+								const baseline = timeoutEdit.pending?.value ?? readStoredTimeout();
 								const next = Number(event.target.value);
-								const rounded = Number.isFinite(next) && next >= 1 ? Math.round(next) : baseline;
+								if (!isValidTimeout(next)) {
+									setTimeoutInput(String(timeoutEdit.pending?.value ?? readSavedTimeout()));
+									return;
+								}
+								const rounded = Math.round(next);
 								setTimeoutInput(String(rounded));
 								if (rounded === baseline) return;
 								const pending = { value: rounded };
@@ -2350,7 +2369,8 @@ window.__ModuleLoader__.load({
 					h('div', { className: 'dp-hint' }, t('description'))
 				),
 				globalRow,
-				Object.entries(globalFeedback).map(([field, feedback]) => feedback && (feedback.error || feedback.draftId === operationGeneration.draftId)
+				Object.entries(globalFeedback).map(([field, feedback]) => feedback && (feedback.error || (feedback.draftId === operationGeneration.draftId
+					&& (field !== 'timeoutMs' || (feedback.timeoutGeneration === timeoutEdit.generation && feedback.fieldValue === storedTimeout))))
 					? h('div', { key: field, className: feedback.error ? 'dp-error' : 'dp-ok' },
 						t(field) + ' · ', t(feedback.error ? 'saveRefused' : 'globalSaved')) : null),
 				h('div', { className: 'dp-section' },

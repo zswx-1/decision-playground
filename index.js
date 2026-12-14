@@ -557,6 +557,9 @@ export const QUESTION_ID_PATTERN = /^[A-Za-z0-9_.-]{1,100}$/;
 /** Timeout used when the configuration leaves `timeoutMs` empty or invalid. */
 export const DEFAULT_TIMEOUT_MS = 30000;
 
+/** Largest delay that Node accepts without resetting the timer to 1 ms. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 /**
  * Retry semantics, one row per provider `retryPolicy`:
  *
@@ -1516,7 +1519,12 @@ export async function runDecision(request, options = {}) {
 	const url = resolveProviderUrl(spec, { model, accountId });
 	const body = buildRequestBody({ model, state: request.state, questions: request.questions });
 	const headers = buildRequestHeaders(spec, key);
-	const timeoutMs = Number.isFinite(settings.timeoutMs) && settings.timeoutMs > 0 ? settings.timeoutMs : DEFAULT_TIMEOUT_MS;
+	// Check the effective value here so old stored settings and direct overrides
+	// both get the same fallback before reaching the Node timer.
+	const configuredTimeoutMs = settings.timeoutMs;
+	const timeoutMs = Number.isFinite(configuredTimeoutMs) && configuredTimeoutMs >= 1 && configuredTimeoutMs <= MAX_TIMEOUT_MS
+		? configuredTimeoutMs
+		: DEFAULT_TIMEOUT_MS;
 	const fetchImpl = typeof settings.fetch === "function" ? settings.fetch : globalThis.fetch;
 	if (typeof fetchImpl !== "function") {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No fetch implementation is available");
