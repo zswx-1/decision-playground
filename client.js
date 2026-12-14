@@ -998,12 +998,12 @@ window.__ModuleLoader__.load({
 			const snapshot = useSnapshot(configForm);
 			const [openIdentity, setOpenIdentity] = useState(null);
 			const [draft, setDraft] = useState(null);
-			const [secret, setSecret] = useState('');
-			const [accountId, setAccountId] = useState('');
+			const [secret, renderSecret] = useState('');
+			const [accountId, renderAccountId] = useState('');
 			const [busy, setBusy] = useState(false);
 			const [error, setError] = useState(null);
 			const [notice, setNotice] = useState(null);
-			const [globalFeedback, setGlobalFeedback] = useState(null);
+			const [globalFeedback, setGlobalFeedback] = useState({});
 			const [credentials, setCredentials] = useState({});
 			const [credentialError, setCredentialError] = useState(null);
 			const [credentialTick, setCredentialTick] = useState(0);
@@ -1040,8 +1040,17 @@ window.__ModuleLoader__.load({
 			 */
 			const [operationGeneration] = useState(() => ({
 				epoch: 0, draftId: 0, active: 0, latestDraft: null,
-				globalWrite: 0, credentialEdits: { secret: 0, accountId: 0 }
+				globalWrites: { timeoutMs: 0, defaultProvider: 0 }, credentialEdits: { secret: 0, accountId: 0 }
 			}));
+			const [latestCredentials] = useState(() => ({ secret: '', accountId: '' }));
+			function setSecret(next) {
+				latestCredentials.secret = next;
+				renderSecret(next);
+			}
+			function setAccountId(next) {
+				latestCredentials.accountId = next;
+				renderAccountId(next);
+			}
 
 			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
 			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
@@ -1049,10 +1058,16 @@ window.__ModuleLoader__.load({
 			const writable = snapshot === undefined ? false : snapshot.writable === true;
 			const timeoutMs = value !== undefined && typeof value.timeoutMs === 'number' ? value.timeoutMs : 30000;
 			const [timeoutInput, setTimeoutInput] = useState(() => String(timeoutMs));
+			const [timeoutEdit] = useState(() => ({ dirty: false, pending: null }));
+
+			function readSavedTimeout() {
+				const live = configForm.getSnapshot();
+				return live?.status === 'ready' && typeof live.value?.timeoutMs === 'number' ? live.value.timeoutMs : 30000;
+			}
 
 			useEffect(() => {
-				setTimeoutInput(String(timeoutMs));
-			}, [timeoutMs]);
+				if (!timeoutEdit.dirty && timeoutEdit.pending === null) setTimeoutInput(String(readSavedTimeout()));
+			}, [configForm, timeoutMs]);
 
 			// Every provider row shows its credential state, so the page reads all references
 			// at once plus the draft's own references while a panel is open. The state is
@@ -1360,6 +1375,9 @@ window.__ModuleLoader__.load({
 					if (accountId !== '' && stored.extraCredentialRef !== undefined) {
 						items.push({ ref: stored.extraCredentialRef, field: 'accountId' });
 					}
+					// A successful config save supersedes failures for discarded staged values or old references.
+					setCredentialSaveFailures((pending) => pending.filter((entry) =>
+						items.some((item) => item.field === entry.field && item.ref === entry.ref)));
 					await saveCredentials(token, identity, items);
 				} catch (writeError) {
 					if (token.draftId === operationGeneration.draftId) setError(t('saveRefused'));
@@ -1372,9 +1390,10 @@ window.__ModuleLoader__.load({
 			const canRetryCredentials = credentialSaveFailures.some(({ field }) => stagedCredential(field) !== '');
 
 			/** Write staged values while both the editor generation and the saved row still match. */
-			async function saveCredentials(token, identity, items) {
-				const failures = [];
-				const writtenFields = new Set();
+			async function saveCredentials(token, identity, items, retry = false) {
+				let hasPendingFailure = false;
+				const attemptedFields = new Set();
+				const clearedFields = new Set();
 				function targetStillCurrent() {
 					const rows = writableConfig(configForm)?.providers;
 					return Array.isArray(rows) && indexOfProvider(rows, identity) !== -1;
@@ -1388,23 +1407,29 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					const staged = stagedCredential(item.field);
+					if (!unchanged(item.field) || staged === '') {
+						// Retry items already represent failed requests. A skip leaves that result intact.
+						if (retry) hasPendingFailure = true;
+						continue;
+					}
+					attemptedFields.add(item.field);
 					let written = false;
-					if (unchanged(item.field) && staged !== '') {
-						try {
-							written = (await writeCredential(item.ref, staged))?.ok === true;
-						} catch {
-							// Keep this field available for retry after a transport failure.
-						}
+					try {
+						written = (await writeCredential(item.ref, staged))?.ok === true;
+					} catch {
+						// Keep this field available for retry after a transport failure.
 					}
 					if (!sameDraft()) return;
-					if (written && unchanged(item.field)) {
-						writtenFields.add(item.field);
-						// Publish this success before a later field can encounter target drift.
-						setCredentialSaveFailures((pending) => pending.filter((entry) => entry.field !== item.field || entry.ref !== item.ref));
+					// Publish each actual result before another field can wait or encounter target drift.
+					setCredentialSaveFailures((pending) => {
+						const others = pending.filter((entry) => entry.field !== item.field || entry.ref !== item.ref);
+						return written ? others : [...others, item];
+					});
+					if (!written) hasPendingFailure = true;
+					else if (latestCredentials[item.field] === staged) {
+						clearedFields.add(item.field);
 						if (item.field === 'accountId') setAccountId('');
 						else setSecret('');
-					} else {
-						failures.push(item);
 					}
 				}
 				if (!sameDraft()) return;
@@ -1412,15 +1437,15 @@ window.__ModuleLoader__.load({
 					setError(t(items.length > 0 ? 'credentialRefChanged' : 'providerChanged'));
 					return;
 				}
-				setCredentialSaveFailures(failures);
-				if (failures.length > 0) return;
-				const hasOtherCredentialInput = !unchanged('secret') || !unchanged('accountId')
-					|| (secret !== '' && !writtenFields.has('secret'))
-					|| (accountId !== '' && !writtenFields.has('accountId'));
+				const hasOtherCredentialInput = ['secret', 'accountId'].some((field) => {
+					if (clearedFields.has(field)) return latestCredentials[field] !== '';
+					return !unchanged(field) || (latestCredentials[field] !== '' && !attemptedFields.has(field));
+				});
 				if (hasOtherCredentialInput) {
-					setNotice(t('credentialInputsUnsaved'));
+					setNotice('credentialInputsUnsaved');
 					return;
 				}
+				if (hasPendingFailure) return;
 				const latest = operationGeneration.latestDraft;
 				if (validateDraft(latest, []) !== undefined || providerIdentity(storedProvider(latest)) !== identity) {
 					setNotice(t(items.length > 0 ? 'credentialSavedDraftUnsaved' : 'providerDraftUnsaved'));
@@ -1437,7 +1462,7 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				try {
-					await saveCredentials(token, openIdentity, credentialSaveFailures);
+					await saveCredentials(token, openIdentity, credentialSaveFailures, true);
 				} finally {
 					endOperation(token);
 				}
@@ -1715,9 +1740,9 @@ window.__ModuleLoader__.load({
 			 * @returns {Promise<boolean>} true when the Host accepted the write.
 			 */
 			async function commitGlobal(field, fieldValue) {
-				const sequence = ++operationGeneration.globalWrite;
+				const sequence = ++operationGeneration.globalWrites[field];
 				const { draftId, epoch } = operationGeneration;
-				setGlobalFeedback(null);
+				setGlobalFeedback((feedback) => ({ ...feedback, [field]: null }));
 				let ok = false;
 				try {
 					ok = await queueConfigWrite(configForm, (current, mutate) => {
@@ -1727,8 +1752,8 @@ window.__ModuleLoader__.load({
 				} catch {
 					// Transport rejection is also a failed global save.
 				}
-				if (sequence === operationGeneration.globalWrite && (!ok || (epoch === operationGeneration.epoch && draftId === operationGeneration.draftId))) {
-					setGlobalFeedback({ draftId, error: !ok });
+				if (sequence === operationGeneration.globalWrites[field] && (!ok || (epoch === operationGeneration.epoch && draftId === operationGeneration.draftId))) {
+					setGlobalFeedback((feedback) => ({ ...feedback, [field]: { draftId, error: !ok } }));
 				}
 				return ok;
 			}
@@ -1784,20 +1809,24 @@ window.__ModuleLoader__.load({
 							step: 1000,
 							value: timeoutInput,
 							disabled: busy || !writable,
-							onChange: (event) => setTimeoutInput(event.target.value),
+							onChange: (event) => {
+								timeoutEdit.dirty = true;
+								setTimeoutInput(event.target.value);
+							},
 							onBlur: (event) => {
+								if (!timeoutEdit.dirty) return;
+								timeoutEdit.dirty = false;
+								const baseline = timeoutEdit.pending?.value ?? readSavedTimeout();
 								const next = Number(event.target.value);
-								if (!Number.isFinite(next) || next < 1) {
-									setTimeoutInput(String(timeoutMs));
-									return;
-								}
-								const rounded = Math.round(next);
-								if (rounded === timeoutMs) {
-									setTimeoutInput(String(timeoutMs));
-									return;
-								}
-								void commitGlobal('timeoutMs', rounded).then((ok) => {
-									if (!ok) setTimeoutInput(String(timeoutMs));
+								const rounded = Number.isFinite(next) && next >= 1 ? Math.round(next) : baseline;
+								setTimeoutInput(String(rounded));
+								if (rounded === baseline) return;
+								const pending = { value: rounded };
+								timeoutEdit.pending = pending;
+								void commitGlobal('timeoutMs', rounded).then(() => {
+									if (timeoutEdit.pending !== pending) return;
+									timeoutEdit.pending = null;
+									if (!timeoutEdit.dirty) setTimeoutInput(String(readSavedTimeout()));
 								});
 							}
 						})
@@ -2321,8 +2350,9 @@ window.__ModuleLoader__.load({
 					h('div', { className: 'dp-hint' }, t('description'))
 				),
 				globalRow,
-				globalFeedback && (globalFeedback.error || globalFeedback.draftId === operationGeneration.draftId)
-					? h('div', { className: globalFeedback.error ? 'dp-error' : 'dp-ok' }, t(globalFeedback.error ? 'saveRefused' : 'globalSaved')) : null,
+				Object.entries(globalFeedback).map(([field, feedback]) => feedback && (feedback.error || feedback.draftId === operationGeneration.draftId)
+					? h('div', { key: field, className: feedback.error ? 'dp-error' : 'dp-ok' },
+						t(field) + ' · ', t(feedback.error ? 'saveRefused' : 'globalSaved')) : null),
 				h('div', { className: 'dp-section' },
 					h('div', { className: 'dp-section-label' }, t('providersTitle')),
 					duplicateNotice,
@@ -2368,7 +2398,9 @@ window.__ModuleLoader__.load({
 						onClick: () => { void retryCredentialCleanup(); }
 					}, t('retryCredentialCleanup'))
 				),
-				notice !== null && error === null && credentialSaveFailures.length === 0 ? h('div', { className: 'dp-ok' }, notice) : null,
+				notice === 'credentialInputsUnsaved' ? h('div', { className: 'dp-hint' }, t(notice)) : null,
+				notice !== null && notice !== 'credentialInputsUnsaved' && error === null && credentialSaveFailures.length === 0
+					? h('div', { className: 'dp-ok' }, notice) : null,
 				error !== null && draft === null ? h('div', { className: 'dp-error' }, error) : null,
 				h('div', { className: 'dp-add' },
 					h('div', { className: 'dp-footer' },

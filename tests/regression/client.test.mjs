@@ -530,6 +530,192 @@ for (const scenario of ['', ' with an invalid draft', ' after restoring the orig
   })
 }
 
+for (const { scenario, beforeAccount, finalValue } of [
+  { scenario: 'edited while pending', finalValue: 'newer-account' },
+  { scenario: 'edited then restored while pending', finalValue: 'staged-account' },
+  { scenario: 'cleared while pending', finalValue: '' },
+  { scenario: 'edited before dispatch', beforeAccount: true, finalValue: 'newer-account' }
+]) {
+  for (const retry of [false, true]) {
+    const restored = finalValue === 'staged-account'
+    test(`Clef ${retry ? 'retry' : 'save'} ${restored ? 'does not resend' : 'keeps the unsaved value of'} Account ${scenario}`, async () => {
+      const clef = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+      const gate = deferred()
+      const token = [clef.credentialRef, 'staged-token']
+      const account = [clef.extraCredentialRef, 'staged-account']
+      const firstWrites = retry ? [token, account] : []
+      let writes = 0
+      const ui = setup(config([clef]), { beforeSet: () => {
+        writes++
+        if (writes <= firstWrites.length) return false
+        return writes === firstWrites.length + (beforeAccount ? 1 : 2) ? gate.promise : true
+      } })
+      edit(ui.settings, clef.displayName)
+      change(ui.settings, 'dp-secret', token[1])
+      change(ui.settings, 'dp-account', account[1])
+      press(ui.settings, 'save')
+      await nextTurn()
+      if (retry) {
+        assert.deepEqual(ui.sets, firstWrites)
+        assert.match(text(byId(ui.settings(), 'dp-credential-save-failed')), /TEST_CLEF_TOKEN.*TEST_CLEF_ACCOUNT/)
+        pressId(ui.settings, 'dp-retry-credential-save')
+        await nextTurn()
+      }
+      const expectedWrites = beforeAccount ? [...firstWrites, token] : [...firstWrites, token, account]
+      assert.deepEqual(ui.sets, expectedWrites)
+      change(ui.settings, 'dp-account', 'intermediate-account')
+      change(ui.settings, 'dp-account', finalValue)
+      if (restored) change(ui.settings, 'dp-name', 'Later Clef')
+      gate.resolve(true)
+      await nextTurn()
+      assert.deepEqual(ui.sets, expectedWrites)
+      assert.equal(ui.mutations.length, 1)
+      assert.equal(field(ui.settings, 'dp-secret'), '')
+      if (!restored) assert.equal(field(ui.settings, 'dp-account'), finalValue)
+      const tree = ui.settings()
+      const failed = byId(tree, 'dp-credential-save-failed')
+      if (!restored) assert.match(text(tree), /credentialInputsUnsaved/)
+      assert.doesNotMatch(text(tree), /globalSaved/)
+      assert.deepEqual(ui.unsets, [])
+      if (retry && beforeAccount) {
+        assert.match(text(failed), /TEST_CLEF_ACCOUNT/)
+        assert.doesNotMatch(text(failed), /TEST_CLEF_TOKEN/)
+        pressId(ui.settings, 'dp-retry-credential-save')
+        await nextTurn()
+        assert.deepEqual(ui.sets, [...expectedWrites, [clef.extraCredentialRef, finalValue]])
+        assert.equal(ui.mutations.length, 1)
+      }
+      assert.equal(text(byId(ui.settings(), 'dp-credential-save-failed')), '')
+      assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+      if (restored) {
+        assert.equal(field(ui.settings, 'dp-name'), 'Later Clef')
+        press(ui.settings, 'save')
+        await nextTurn()
+        assert.equal(ui.value().providers[0].displayName, 'Later Clef')
+        assert.deepEqual(ui.sets, expectedWrites)
+      }
+    })
+  }
+}
+
+test('Clef save records the rejected Token before Account settles and can retry it after target drift', async () => {
+  const clef = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+  const gate = deferred()
+  const token = [clef.credentialRef, 'staged-token']
+  const account = [clef.extraCredentialRef, 'staged-account']
+  let writes = 0
+  const ui = setup(config([clef]), { beforeSet: () => {
+    writes++
+    if (writes === 1) return false
+    return writes === 2 ? gate.promise : true
+  } })
+  const failureText = () => text(byId(ui.settings(), 'dp-credential-save-failed'))
+  edit(ui.settings, clef.displayName)
+  change(ui.settings, 'dp-secret', token[1])
+  change(ui.settings, 'dp-account', account[1])
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.sets, [token, account])
+  const whileAccountPending = failureText()
+  const saved = ui.value()
+  ui.publish({ ...saved, providers: [{ ...saved.providers[0], extraCredentialRef: 'TEST_REPLACEMENT_ACCOUNT' }] })
+  gate.resolve(true)
+  await nextTurn()
+  assert.match(text(ui.settings()), /credentialRefChanged/)
+  const driftedRetry = byId(ui.settings(), 'dp-retry-credential-save')
+  if (driftedRetry && !driftedRetry.props.disabled) {
+    click(driftedRetry)
+    await nextTurn()
+  }
+  assert.deepEqual(ui.sets, [token, account])
+  ui.publish(saved)
+  assert.equal(field(ui.settings, 'dp-secret'), token[1])
+  assert.equal(field(ui.settings, 'dp-account'), '')
+  assert.match(failureText(), /TEST_CLEF_TOKEN/, 'Token failure must survive target drift')
+  assert.doesNotMatch(failureText(), /TEST_CLEF_ACCOUNT/)
+  pressId(ui.settings, 'dp-retry-credential-save')
+  await nextTurn()
+  assert.deepEqual(ui.sets, [token, account, token])
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+  assert.equal(failureText(), '')
+  assert.match(whileAccountPending, /TEST_CLEF_TOKEN/, 'Token rejection must appear while Account is pending')
+  assert.doesNotMatch(whileAccountPending, /TEST_CLEF_ACCOUNT/)
+})
+
+const clefForRetry = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+const clefToken = [clefForRetry.credentialRef, 'staged-token']
+const clefAccount = [clefForRetry.extraCredentialRef, 'staged-account']
+
+function submitClefCredentials(ui) {
+  edit(ui.settings, clefForRetry.displayName)
+  change(ui.settings, 'dp-secret', clefToken[1])
+  change(ui.settings, 'dp-account', clefAccount[1])
+  press(ui.settings, 'save')
+}
+
+for (const retry of [false, true]) {
+  test(`Clef ${retry ? 'retry' : 'save'} preserves a new Token entered while Account is pending`, async () => {
+    const gate = deferred()
+    const initialWrites = retry ? [clefToken, clefAccount] : []
+    let writes = 0
+    const ui = setup(config([clefForRetry]), { beforeSet: () => {
+      writes++
+      if (writes <= initialWrites.length) return false
+      return writes === initialWrites.length + 2 ? gate.promise : true
+    } })
+    submitClefCredentials(ui)
+    await nextTurn()
+    if (retry) {
+      assert.deepEqual(ui.sets, initialWrites)
+      pressId(ui.settings, 'dp-retry-credential-save')
+      await nextTurn()
+    }
+    const expected = [...initialWrites, clefToken, clefAccount]
+    assert.deepEqual(ui.sets, expected)
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    change(ui.settings, 'dp-secret', 'new-token')
+    gate.resolve(true)
+    await nextTurn()
+    assert.deepEqual(ui.sets, expected)
+    assert.equal(field(ui.settings, 'dp-secret'), 'new-token')
+    assert.equal(field(ui.settings, 'dp-account'), '')
+    assert.match(text(ui.settings()), /credentialInputsUnsaved/)
+    assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+    assert.equal(byId(ui.settings(), 'dp-credential-save-failed'), undefined)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [...expected, [clefForRetry.credentialRef, 'new-token']])
+  })
+}
+
+test('Clef partial retry retains the earlier failure of an empty Account', async () => {
+  let writes = 0
+  const ui = setup(config([clefForRetry]), { beforeSet: () => ++writes > 2 })
+  const retryId = 'dp-retry-credential-save'
+  const failed = () => text(byId(ui.settings(), 'dp-credential-save-failed'))
+  submitClefCredentials(ui)
+  await nextTurn()
+  assert.deepEqual(ui.sets, [clefToken, clefAccount])
+  assert.match(failed(), /TEST_CLEF_TOKEN.*TEST_CLEF_ACCOUNT/)
+  change(ui.settings, 'dp-account', '')
+  pressId(ui.settings, retryId)
+  await nextTurn()
+  assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken])
+  assert.equal(field(ui.settings, 'dp-secret'), '')
+  assert.equal(field(ui.settings, 'dp-account'), '')
+  assert.match(failed(), /TEST_CLEF_ACCOUNT/)
+  assert.doesNotMatch(failed(), /TEST_CLEF_TOKEN/)
+  assert.equal(byId(ui.settings(), retryId)?.props.disabled, true)
+  change(ui.settings, 'dp-account', 'new-account')
+  pressId(ui.settings, retryId)
+  await nextTurn()
+  assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken, [clefForRetry.extraCredentialRef, 'new-account']])
+  assert.deepEqual(ui.unsets, [])
+  assert.equal(byId(ui.settings(), retryId), undefined)
+  assert.equal(failed(), '')
+})
+
 for (const [id, path, value] of [['dp-default-provider', 'defaultProvider', 'beta'], ['dp-timeout', 'timeoutMs', 19000]]) {
   for (const action of ['open', 'switch', 'close']) {
     for (const accepted of [false, true]) {
