@@ -80,9 +80,9 @@ window.__ModuleLoader__.load({
 				dedupeDelete: 'Will be deleted',
 				dedupeUndecided: 'Choose one to keep',
 				dedupeApply: 'Apply repair',
-				dedupeUndo: 'Undo',
+				dedupeUndo: 'Reset row choices',
 				duplicateUnresolved: 'Choose one row to keep in every duplicate group before applying the repair.',
-				duplicateRepaired: 'Duplicate provider IDs repaired.',
+				duplicateRepaired: 'Provider ID repair applied.',
 				displayName: 'Display name',
 				baseUrl: 'API address',
 				protocol: 'API protocol',
@@ -109,8 +109,12 @@ window.__ModuleLoader__.load({
 				saveRefused: 'The Host refused the change. Reload the page and try again.',
 				secretFailed: 'The configuration was saved, but the credential write failed.',
 				credentialSaveFailed: 'The configuration was saved, but these credentials could not be written. The editor stays open with the staged values; retry below.',
-				credentialRefChanged: 'The credential reference for this row changed in the saved configuration. Re-enter the value; the old reference was not written.',
+				credentialRefChanged: 'The provider row or its credential reference changed. Check the saved row before entering credentials again.',
 				editorClosedByStructure: 'The provider structure changed, so the editor was closed and its staged input was discarded.',
+				providerChanged: 'This provider changed or was removed. Close the editor and reopen the current row before saving.',
+				repairChanged: 'The provider list changed. Review the current rows and choose again before applying the repair.',
+				invalidRowsTitle: 'Invalid provider IDs',
+				invalidRowsHint: 'Applying the repair deletes the invalid rows listed here and leaves their credentials in the credential center.',
 				retryCredentialSave: 'Retry credential write',
 				credentialCleanupFailed: 'The provider was removed, but these saved credentials could not be cleared. Deleting configuration and clearing credentials are not atomic; retry below, or clear them in the credential center.',
 				credentialRetainedBadge: 'Retained',
@@ -124,6 +128,9 @@ window.__ModuleLoader__.load({
 				invalidEndpoint: 'Endpoint must start with /.',
 				invalidModelId: 'Every model needs an id.',
 				globalSaved: 'Saved.',
+				providerDraftUnsaved: 'Your latest provider changes are still unsaved.',
+				credentialInputsUnsaved: 'The retried credentials were saved. Other changes in the editor are still unsaved.',
+				credentialSavedDraftUnsaved: 'Credentials saved. Your latest provider changes are still unsaved.',
 				credChecksFailed: 'Credential status is unavailable right now.',
 				tabTitle: 'Decision Playground',
 				tabGuide: 'Compose state and questions, then run them against a provider.',
@@ -236,9 +243,9 @@ window.__ModuleLoader__.load({
 				dedupeDelete: '将被删除',
 				dedupeUndecided: '请选择一行保留',
 				dedupeApply: '应用修复',
-				dedupeUndo: '撤销',
+				dedupeUndo: '重置保留选择',
 				duplicateUnresolved: '请先在每个重复分组里选择一行保留，再应用修复。',
-				duplicateRepaired: '重复的提供商 ID 已修复。',
+				duplicateRepaired: '已完成提供商 ID 修复。',
 				displayName: '显示名称',
 				baseUrl: 'API 地址',
 				protocol: 'API 协议',
@@ -265,8 +272,12 @@ window.__ModuleLoader__.load({
 				saveRefused: 'Host 拒绝了这次修改。刷新页面后重试。',
 				secretFailed: '配置已保存，但凭据写入失败。',
 				credentialSaveFailed: '配置已保存，但以下凭据无法写入。编辑面板已保留暂存的输入值；请在下方重试写入。',
-				credentialRefChanged: '这行在已保存配置中的凭据引用已经变化。请重新输入；旧引用未被写入。',
+				credentialRefChanged: '已保存的提供商行或凭据引用已变化。请先确认该行，再重新输入凭据。',
 				editorClosedByStructure: '提供商结构已变化，编辑已关闭，暂存的输入值已丢弃。',
+				providerChanged: '这行提供商已更改或删除。请关闭编辑面板，重新打开当前行后再保存。',
+				repairChanged: '提供商列表已变化。请检查当前列表并重新选择，再应用修复。',
+				invalidRowsTitle: '无效的提供商 ID',
+				invalidRowsHint: '应用修复会删除下列无效行，其凭据保留在凭据中心。',
 				retryCredentialSave: '重试凭据写入',
 				credentialCleanupFailed: '提供商配置已删除，但以下已保存凭据未能清除。配置删除与凭据清除非原子；可在下方重试清除，或到凭据中心手动清除。',
 				credentialRetainedBadge: '保留',
@@ -280,6 +291,9 @@ window.__ModuleLoader__.load({
 				invalidEndpoint: '端点路径必须以 / 开头。',
 				invalidModelId: '每个模型都要有 id。',
 				globalSaved: '已保存。',
+				providerDraftUnsaved: '提供商草稿中的最新改动尚未保存。',
+				credentialInputsUnsaved: '重试的凭据已保存。编辑面板中的其他改动尚未保存。',
+				credentialSavedDraftUnsaved: '凭据已保存。提供商草稿中的最新改动尚未保存。',
 				credChecksFailed: '暂时读不到凭据状态。',
 				tabTitle: '决策台',
 				tabGuide: '把状态与问题交给提供商，按题型取回结构化答案。',
@@ -879,19 +893,42 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Replace one provider row by its stored index. Row identity is the
-		 * index, not the id: two stored rows may share an id (R4 #5).
-		 * @param {object[]} providers - current providers.
-		 * @param {number|null} index - stored index of the row being saved.
-		 * @param {object} spec - provider to store.
-		 * @returns {object[]} new list.
+		 * Match an unchanged row across cloned or reordered configuration snapshots.
+		 * Ambiguous rows cannot be safely edited; their owner is the repair view.
 		 */
-		function putProviderAt(providers, index, spec) {
-			const list = Array.isArray(providers) ? providers : [];
-			if (index === null || index === undefined || index < 0 || index >= list.length) return list.concat([spec]);
-			const next = list.slice();
-			next[index] = spec;
-			return next;
+		function providerIdentity(spec) {
+			return JSON.stringify(draftOf(spec));
+		}
+
+		function indexOfProvider(providers, identity) {
+			let found = -1;
+			for (const [index, provider] of providers.entries()) {
+				if (providerIdentity(provider) !== identity) continue;
+				if (found !== -1) return -1;
+				found = index;
+			}
+			return found;
+		}
+
+		function writableConfig(form) {
+			const snapshot = form.getSnapshot();
+			return snapshot?.status === 'ready' && snapshot.writable === true ? snapshot.value : undefined;
+		}
+
+		function providerWrite(value, providers, changedIds, fallbackId) {
+			const defaultModels = { ...value.defaultModels };
+			for (const id of changedIds) {
+				const provider = providers.find((row) => row.id === id);
+				const model = modelIdFor(provider, defaultModels, '');
+				if (model === '') delete defaultModels[id];
+				else defaultModels[id] = model;
+			}
+			const defaultProvider = providers.some((row) => row.id === value.defaultProvider) ? value.defaultProvider : fallbackId;
+			return [
+				{ op: 'set', path: ['providers'], value: providers },
+				{ op: 'set', path: ['defaultModels'], value: defaultModels },
+				{ op: 'set', path: ['defaultProvider'], value: defaultProvider }
+			];
 		}
 
 		/**
@@ -946,19 +983,14 @@ window.__ModuleLoader__.load({
 			// Destinations never switch, so this early return is stable per instance.
 			if (view === 'summary') return h('span', null, t('summary'));
 			const snapshot = useSnapshot(configForm);
-			/**
-			 * Stored index of the open existing row, or null when no existing row
-			 * editor is open. Row identity is the index, not the provider id: a
-			 * hand-edited profile can store two rows with the same id, and the
-			 * editor/delete actions must target the clicked row only (R4 #5).
-			 */
-			const [openRow, setOpenRow] = useState(null);
+			const [openIdentity, setOpenIdentity] = useState(null);
 			const [draft, setDraft] = useState(null);
 			const [secret, setSecret] = useState('');
 			const [accountId, setAccountId] = useState('');
 			const [busy, setBusy] = useState(false);
 			const [error, setError] = useState(null);
 			const [notice, setNotice] = useState(null);
+			const [globalFeedback, setGlobalFeedback] = useState(null);
 			const [credentials, setCredentials] = useState({});
 			const [credentialError, setCredentialError] = useState(null);
 			const [credentialTick, setCredentialTick] = useState(0);
@@ -995,11 +1027,13 @@ window.__ModuleLoader__.load({
 			 * captures both at start and may only update the UI while they still
 			 * match, so a slow credential call cannot pollute a newer panel (R7 #4).
 			 */
-			const [operationGeneration] = useState(() => ({ epoch: 0, draftId: 0, active: 0, editorOpen: false }));
+			const [operationGeneration] = useState(() => ({
+				epoch: 0, draftId: 0, active: 0, latestDraft: null
+			}));
 
 			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
 			const providers = value !== undefined && Array.isArray(value.providers) ? value.providers : [];
-			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
+			const openRow = indexOfProvider(providers, openIdentity);
 			const writable = snapshot === undefined ? false : snapshot.writable === true;
 			const timeoutMs = value !== undefined && typeof value.timeoutMs === 'number' ? value.timeoutMs : 30000;
 			const [timeoutInput, setTimeoutInput] = useState(() => String(timeoutMs));
@@ -1026,6 +1060,7 @@ window.__ModuleLoader__.load({
 			useEffect(() => {
 				if (allRefs.length === 0) {
 					setCredentials({});
+					setCredentialError(null);
 					return undefined;
 				}
 				let cancelled = false;
@@ -1034,15 +1069,20 @@ window.__ModuleLoader__.load({
 					// only argument (`describeRequestSchema` wraps it into `{ refs }` on the Host,
 					// bounded at 64 names). It answers `{ [ref]: { configured, source?, writable, masked? } }`
 					// and never a value.
-					.then(() => remote.credentials.describe(allRefs.slice(0, 64)))
-					.then((response) => {
-						if (cancelled) return;
-						if (response.ok) {
-							setCredentials(response.value !== null && typeof response.value === 'object' ? response.value : {});
-							setCredentialError(null);
-						} else {
-							setCredentialError(response.error === undefined ? t('credChecksFailed') : response.error.message);
+					.then(async () => {
+						const described = {};
+						for (let offset = 0; offset < allRefs.length && !cancelled; offset += 64) {
+							const response = await remote.credentials.describe(allRefs.slice(offset, offset + 64));
+							if (cancelled) return;
+							if (!response.ok) {
+								setCredentialError(response.error?.message ?? t('credChecksFailed'));
+								return;
+							}
+							Object.assign(described, response.value);
 						}
+						if (cancelled) return;
+						setCredentials(described);
+						setCredentialError(null);
 					})
 					.catch(() => {
 						if (!cancelled) setCredentialError(t('credChecksFailed'));
@@ -1055,17 +1095,15 @@ window.__ModuleLoader__.load({
 			/**
 			 * Open one provider's editor panel, or close the open one.
 			 * @param {object} provider - the provider to edit.
-			 * @param {number} index - its stored index (the row identity).
 			 */
-			function openEditor(provider, index) {
+			function openEditor(provider) {
 				operationGeneration.draftId += 1;
 				operationGeneration.epoch += 1;
 				setError(null);
 				setNotice(null);
 				resetEditorState();
-				operationGeneration.editorOpen = true;
-				setDraft(draftOf(provider));
-				setOpenRow(index);
+				changeDraft(draftOf(provider));
+				setOpenIdentity(providerIdentity(provider));
 			}
 
 			/** Close the editor without writing anything. */
@@ -1074,6 +1112,7 @@ window.__ModuleLoader__.load({
 				operationGeneration.epoch += 1;
 				resetEditorState();
 				setError(null);
+				setNotice(null);
 			}
 
 			/**
@@ -1108,9 +1147,8 @@ window.__ModuleLoader__.load({
 
 			/** Reset the editor's local state without touching the generation. */
 			function resetEditorState() {
-				operationGeneration.editorOpen = false;
-				setOpenRow(null);
-				setDraft(null);
+				setOpenIdentity(null);
+				changeDraft(null);
 				setSecret('');
 				setAccountId('');
 				setCredentialSaveFailures([]);
@@ -1118,16 +1156,14 @@ window.__ModuleLoader__.load({
 			}
 
 			/**
-			 * A structural write (row delete or duplicate repair) changed every
-			 * stored index, so a surviving editor would save its draft over a
-			 * different row. Close it, discard the staged credentials, bump the
-			 * generation so pending writes from that panel die, and say so.
+			 * A local structural write (delete or repair) closes any open editor,
+			 * discards staged credentials, and invalidates its pending UI updates.
 			 * @returns {boolean} whether an editor was open.
 			 */
 			function discardEditorForStructure() {
 				// Use the synchronously maintained mirror, not the render closure:
 				// an editor can be opened while a structural write is in flight.
-				const wasOpen = operationGeneration.editorOpen === true;
+				const wasOpen = operationGeneration.latestDraft !== null;
 				if (wasOpen === false) return false;
 				operationGeneration.draftId += 1;
 				operationGeneration.epoch += 1;
@@ -1149,6 +1185,11 @@ window.__ModuleLoader__.load({
 				};
 			}
 
+			function changeDraft(next) {
+				operationGeneration.latestDraft = next;
+				setDraft(next);
+			}
+
 			/** Show or hide the preset / custom chooser under the add button. */
 			function toggleAddChooser() {
 				setError(null);
@@ -1167,8 +1208,7 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				resetEditorState();
-				operationGeneration.editorOpen = true;
-				setDraft(next);
+				changeDraft(next);
 			}
 
 			/**
@@ -1214,11 +1254,9 @@ window.__ModuleLoader__.load({
 			 * @param {object} spec - the draft.
 			 * @returns {string|undefined} the first problem.
 			 */
-			function validateDraft(spec) {
-				// The id rule governs the create form; an already-stored provider keeps its
-				// id (older slugs may start with a digit) so opening its panel cannot block it.
-				if (spec.isNew && !isProviderId(spec.id)) return t('invalidId');
-				if (spec.isNew && providers.some((entry) => entry.id === spec.id)) return t('duplicateId');
+			function validateDraft(spec, currentProviders) {
+				if (!isProviderId(spec.id)) return t('invalidId');
+				if (spec.isNew && currentProviders.some((entry) => entry.id === spec.id)) return t('duplicateId');
 				if (spec.displayName.trim() === '') return t('invalidName');
 				if (!/^https?:\/\//.test(spec.baseUrl)) return t('invalidBaseUrl');
 				if (!spec.endpoint.startsWith('/')) return t('invalidEndpoint');
@@ -1226,16 +1264,15 @@ window.__ModuleLoader__.load({
 				return undefined;
 			}
 
-			/**
-			 * Persist the open draft and any staged credential.
-			 * @returns {Promise<void>} settles after the write attempt.
-			 */
-			async function saveDraft() {
-				const problem = validateDraft(draft);
-				if (problem !== undefined) {
-					setError(problem);
-					return;
-				}
+			async function writeCredential(ref, value) {
+				const response = await remote.credentials.set(ref, value);
+				// A committed credential changes list status even after the draft closes.
+				if (response?.ok === true) setCredentialTick((tick) => tick + 1);
+				return response;
+			}
+
+			/** Normalize a validated draft for comparison and persistence. */
+			function storedProvider(draft) {
 				// Reference names are generated, never typed. The native built-in row reuses
 				// the credential-center name; every other row keeps a conforming stored name
 				// of its own, or derives one from the id typed in this form — never a shared
@@ -1263,92 +1300,63 @@ window.__ModuleLoader__.load({
 				};
 				if (typeof draft.authHeader === 'string' && draft.authHeader.trim() !== '') stored.authHeader = draft.authHeader.trim();
 				if (extraRef !== undefined) stored.extraCredentialRef = extraRef;
+				return stored;
+			}
 
-				// Row identity is the stored index: an existing row is replaced at
-				// the index the user opened, never by a matching id, so editing or
-				// saving one of two duplicate-id rows cannot rewrite the other
-				// (R4 #5). A new row is appended.
-				const nextProviders = draft.isNew === true
-					? providers.concat([stored])
-					: putProviderAt(providers, openRow, stored);
+			/**
+			 * Persist the open draft and any staged credential.
+			 * @returns {Promise<void>} settles after the write attempt.
+			 */
+			async function saveDraft() {
+				const current = writableConfig(configForm);
+				if (!current || !Array.isArray(current.providers)) {
+					setError(t('saveRefused'));
+					return;
+				}
+				const index = indexOfProvider(current.providers, openIdentity);
+				if (!draft.isNew && index === -1) {
+					setError(t('providerChanged'));
+					return;
+				}
+				const problem = validateDraft(draft, current.providers);
+				if (problem !== undefined) {
+					setError(problem);
+					return;
+				}
+				const stored = storedProvider(draft);
+
+				const nextProviders = current.providers.slice();
+				if (draft.isNew) nextProviders.push(stored);
+				else nextProviders[index] = stored;
 				// The Host's write gate refuses a repeated id; catch it here first so
 				// the repair view stays the place to resolve it.
 				if (duplicateProviderIds(nextProviders).length > 0) {
 					setError(t('duplicateId'));
 					return;
 				}
-				const nextDefaultModels = { ...defaultModels };
-				const selected = nextDefaultModels[stored.id];
-				const keptModel = stored.models.some((entry) => entry.id === selected)
-					? selected
-					: (stored.models.length === 0 ? '' : stored.models[0].id);
-				if (keptModel === '') delete nextDefaultModels[stored.id];
-				else nextDefaultModels[stored.id] = keptModel;
 
-				const currentDefault = value !== undefined && typeof value.defaultProvider === 'string' ? value.defaultProvider : '';
-				const defaultProvider = currentDefault !== '' && nextProviders.some((entry) => entry !== null && typeof entry === 'object' && entry.id === currentDefault)
-					? currentDefault
-					: stored.id;
-
-				// One operation generation per save. Cancelling, switching rows, or
-				// typing a credential while the write is in flight bumps the epoch;
-				// the completion below then drops every UI update instead of
-				// reopening the old row, closing a newer panel, or clearing the new
-				// input (R7 #4).
+				const identity = providerIdentity(stored);
 				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				setCredentialSaveFailures([]);
 				try {
-					const ok = await configForm.mutate([
-						{ op: 'set', path: ['providers'], value: nextProviders },
-						{ op: 'set', path: ['defaultModels'], value: nextDefaultModels },
-						{ op: 'set', path: ['defaultProvider'], value: defaultProvider }
-					]);
-					if (!isCurrentOperation(token)) return;
+					const ok = await configForm.mutate(providerWrite(current, nextProviders, [stored.id], stored.id));
+					if (token.draftId !== operationGeneration.draftId) return;
 					if (!ok) {
 						setError(t('saveRefused'));
 						return;
 					}
-					// A failed credential write must not discard what the user typed.
-					// The configuration is already persisted, so the panel stays open
-					// with only the staged values and their reference names (never the
-					// values in a config payload or a log) for an explicit retry. The
-					// failure also records the row identity so a retry can prove the
-					// row still resolves to the same reference (R7 #3).
-					const failures = [];
-					if (secret !== '' && isCurrentOperation(token)) {
-						try {
-							const response = await remote.credentials.set(stored.credentialRef, secret);
-							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.credentialRef, field: 'secret', rowId: stored.id, rowKind: stored.kind });
-						} catch (credentialError) {
-							failures.push({ ref: stored.credentialRef, field: 'secret', rowId: stored.id, rowKind: stored.kind });
-						}
+					// Configuration committed even if the user typed while waiting.
+					setOpenIdentity(identity);
+					changeDraft({ ...operationGeneration.latestDraft, id: stored.id, isNew: false,
+						credentialRef: stored.credentialRef, extraCredentialRef: stored.extraCredentialRef });
+					const items = [];
+					if (secret !== '') items.push({ ref: stored.credentialRef, field: 'secret' });
+					if (accountId !== '' && stored.extraCredentialRef !== undefined) {
+						items.push({ ref: stored.extraCredentialRef, field: 'accountId' });
 					}
-					if (!isCurrentOperation(token)) return;
-					if (EXTRA_CREDENTIAL_KINDS.has(stored.kind) && accountId !== '') {
-						try {
-							const response = await remote.credentials.set(stored.extraCredentialRef, accountId);
-							if (response === null || response === undefined || response.ok !== true) failures.push({ ref: stored.extraCredentialRef, field: 'accountId', rowId: stored.id, rowKind: stored.kind });
-						} catch (credentialError) {
-							failures.push({ ref: stored.extraCredentialRef, field: 'accountId', rowId: stored.id, rowKind: stored.kind });
-						}
-					}
-					if (!isCurrentOperation(token)) return;
-					if (failures.length > 0) {
-						setCredentialSaveFailures(failures);
-						// The row now exists in the saved configuration: present it as the
-						// stored row (not the create form) so a later save cannot append a
-						// second row with the same id.
-						setDraft(draftOf(stored));
-						setOpenRow(draft.isNew === true ? nextProviders.length - 1 : openRow);
-						setCredentialTick((tick) => tick + 1);
-						return;
-					}
-					setError(null);
-					setNotice(t('globalSaved'));
-					resetEditorState();
-					setCredentialTick((tick) => tick + 1);
+					await saveCredentials(token, identity, items);
 				} catch (writeError) {
 					if (isCurrentOperation(token)) setError(t('saveRefused'));
 				} finally {
@@ -1356,74 +1364,62 @@ window.__ModuleLoader__.load({
 				}
 			}
 
-			/**
-			 * Resolve a failed write's row against the latest configuration.
-			 * A missing row, a changed row identity, or a changed effective
-			 * reference means the queued name is stale: the staged value must not
-			 * be written under it (R7 #3).
-			 * @param {object} item - one entry of `credentialSaveFailures`.
-			 * @returns {{ref: string}|undefined} the current reference to write.
-			 */
-			function resolveRetryTarget(item) {
-				if (openRow === null || openRow < 0 || openRow >= providers.length) return undefined;
-				const row = providers[openRow];
-				if (row === null || typeof row !== 'object') return undefined;
-				if (row.id !== item.rowId || row.kind !== item.rowKind) return undefined;
-				const refs = credentialRefsOf(row);
-				const current = item.field === 'accountId' ? refs.extraCredentialRef : refs.credentialRef;
-				return current !== undefined && current === item.ref ? { ref: current } : undefined;
+			/** Write staged values while both the editor generation and the saved row still match. */
+			async function saveCredentials(token, identity, items) {
+				const failures = [];
+				const writtenFields = new Set();
+				function targetStillCurrent() {
+					const rows = writableConfig(configForm)?.providers;
+					return Array.isArray(rows) && indexOfProvider(rows, identity) !== -1;
+				}
+				for (const item of items) {
+					if (!isCurrentOperation(token)) return;
+					if (!targetStillCurrent()) {
+						setError(t('credentialRefChanged'));
+						return;
+					}
+					const staged = item.field === 'accountId' ? accountId : secret;
+					try {
+						if (staged === '' || (await writeCredential(item.ref, staged))?.ok !== true) failures.push(item);
+						else if (isCurrentOperation(token)) {
+							writtenFields.add(item.field);
+							if (item.field === 'accountId') setAccountId('');
+							else setSecret('');
+						}
+					} catch {
+						failures.push(item);
+					}
+				}
+				if (!isCurrentOperation(token)) return;
+				if (!targetStillCurrent()) {
+					setError(t(items.length > 0 ? 'credentialRefChanged' : 'providerChanged'));
+					return;
+				}
+				setCredentialSaveFailures(failures);
+				if (failures.length > 0) return;
+				const hasOtherCredentialInput = (secret !== '' && !writtenFields.has('secret'))
+					|| (accountId !== '' && !writtenFields.has('accountId'));
+				if (hasOtherCredentialInput) {
+					setNotice(t('credentialInputsUnsaved'));
+					return;
+				}
+				const latest = operationGeneration.latestDraft;
+				if (validateDraft(latest, []) !== undefined || providerIdentity(storedProvider(latest)) !== identity) {
+					setNotice(t(items.length > 0 ? 'credentialSavedDraftUnsaved' : 'providerDraftUnsaved'));
+					return;
+				}
+				resetEditorState();
+				setNotice(t('globalSaved'));
 			}
 
-			/**
-			 * Retry only the credential writes that failed after the configuration
-			 * was saved, using the values still staged in memory. The editor closes
-			 * and the staged values are discarded only when every write succeeds.
-			 * Before each write the row is re-resolved from the latest snapshot; a
-			 * changed reference stops the replay and asks for re-entry (R7 #3).
-			 * @returns {Promise<void>} settles after the retry attempt.
-			 */
+			/** Retry only the failed credentials against the saved row, without saving the draft. */
 			async function retryCredentialSave() {
 				if (credentialSaveFailures.length === 0) return;
 				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				try {
-					const remaining = [];
-					let referenceChanged = false;
-					for (const item of credentialSaveFailures) {
-						if (!isCurrentOperation(token)) return;
-						const target = resolveRetryTarget(item);
-						if (target === undefined) {
-							// The stored row moved, disappeared, or now resolves to another
-							// reference. Never replay the queued name; keep the failure
-							// visible and ask for re-entry instead.
-							referenceChanged = true;
-							remaining.push({ ...item, stale: true });
-							continue;
-						}
-						const staged = item.field === 'accountId' ? accountId : secret;
-						if (staged === '') {
-							remaining.push(item);
-							continue;
-						}
-						try {
-							const response = await remote.credentials.set(target.ref, staged);
-							if (response === null || response === undefined || response.ok !== true) remaining.push(item);
-						} catch (retryError) {
-							remaining.push(item);
-						}
-					}
-					if (!isCurrentOperation(token)) return;
-					setCredentialSaveFailures(remaining);
-					setCredentialTick((tick) => tick + 1);
-					if (referenceChanged) {
-						setError(t('credentialRefChanged'));
-						return;
-					}
-					if (remaining.length === 0) {
-						resetEditorState();
-						setNotice(t('globalSaved'));
-					}
+					await saveCredentials(token, openIdentity, credentialSaveFailures);
 				} finally {
 					endOperation(token);
 				}
@@ -1438,6 +1434,11 @@ window.__ModuleLoader__.load({
 			async function clearCredentialRefs(refs) {
 				const failed = [];
 				for (const ref of refs) {
+					const liveProviders = configForm.getSnapshot()?.value?.providers;
+					if (!Array.isArray(liveProviders) || credentialRefsInUse(liveProviders).has(ref)) {
+						failed.push(ref);
+						continue;
+					}
 					try {
 						const response = await remote.credentials.unset(ref);
 						if (response === null || response === undefined || response.ok !== true) failed.push(ref);
@@ -1472,9 +1473,8 @@ window.__ModuleLoader__.load({
 			 * Delete one provider row, its model selection, and its own saved
 			 * credentials.
 			 *
-			 * The row is identified by its stored index, never by its id: a
-			 * hand-edited profile can repeat an id, and filtering by id used to
-			 * remove every row that shared it (R4 #5). Credential cleanup keeps
+			 * Resolve the clicked row against the latest configuration. This targets
+			 * one unchanged row even when another row shares its ID. Credential cleanup keeps
 			 * the R3 ownership rule (own references only, shared references
 			 * skipped) and additionally skips a reference another surviving row
 			 * still reads, so deleting one duplicate cannot break the row that
@@ -1485,41 +1485,31 @@ window.__ModuleLoader__.load({
 			 * stay on screen with a retry action, and the copy says the two steps
 			 * are not atomic.
 			 * @param {object} provider - the provider row to delete.
-			 * @param {number} index - its stored index (the row identity).
 			 * @returns {Promise<void>} settles after the write attempt.
 			 */
-			async function deleteProvider(provider, index) {
+			async function deleteProvider(provider) {
 				if (!window.confirm(t('deleteConfirm'))) return;
 				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				try {
-					const remaining = removeProviderAt(providers, index);
-					// defaultModels is keyed by provider id, so it is only dropped when
-					// no surviving row still owns that id.
-					const idStillUsed = remaining.some((entry) => entry !== null && typeof entry === 'object' && entry.id === provider.id);
-					const nextDefaultModels = { ...defaultModels };
-					if (!idStillUsed) delete nextDefaultModels[provider.id];
-					const currentDefault = value !== undefined && typeof value.defaultProvider === 'string' ? value.defaultProvider : '';
-					const nextDefault = currentDefault === provider.id && !idStillUsed
-						? (remaining.length === 0 || remaining[0] === null || typeof remaining[0] !== 'object'
-							? ''
-							: (typeof remaining[0].id === 'string' ? remaining[0].id : ''))
-						: currentDefault;
-					const ok = await configForm.mutate([
-						{ op: 'set', path: ['providers'], value: remaining },
-						{ op: 'set', path: ['defaultModels'], value: nextDefaultModels },
-						{ op: 'set', path: ['defaultProvider'], value: nextDefault }
-					]);
+					const current = writableConfig(configForm);
+					const currentIndex = Array.isArray(current?.providers) ? indexOfProvider(current.providers, providerIdentity(provider)) : -1;
+					if (currentIndex === -1) {
+						setError(t('providerChanged'));
+						return;
+					}
+					const remaining = removeProviderAt(current.providers, currentIndex);
+					const defaultAfterDelete = current.defaultProvider && current.defaultProvider === provider.id
+						? (remaining[0]?.id ?? '') : (current.defaultProvider ?? '');
+					const ok = await configForm.mutate(providerWrite(current, remaining, [provider.id], defaultAfterDelete));
 					if (!ok) {
 						// Nothing was written, so a cleanup queue from an earlier delete
 						// is still valid: leave it untouched.
 						setError(t('saveRefused'));
 						return;
 					}
-					// The deletion shifts every stored index after the removed row. A
-					// surviving editor would save its draft over a different row, so
-					// close it, discard the staged credentials, and say so (R7 #1).
+					// Keep the existing recovery notice when a local deletion closes the editor.
 					const editorClosed = discardEditorForStructure();
 					const rowRefs = credentialRefsOf(provider);
 					// A reused reference belongs to the credential center, so removing this row
@@ -1532,8 +1522,8 @@ window.__ModuleLoader__.load({
 						if (refs.credentialRef !== undefined) stillUsed.add(refs.credentialRef);
 						if (refs.extraCredentialRef !== undefined) stillUsed.add(refs.extraCredentialRef);
 					}
-					const refs = [rowRefs.credentialRef, rowRefs.extraCredentialRef]
-						.filter((ref) => isCredentialRef(ref) && !isSharedRef(ref) && !stillUsed.has(ref));
+					const refs = isProviderId(provider.id) ? [rowRefs.credentialRef, rowRefs.extraCredentialRef]
+						.filter((ref) => isCredentialRef(ref) && !isSharedRef(ref) && !stillUsed.has(ref)) : [];
 					const failed = await clearCredentialRefs(refs);
 					mergeResidualOutcome(refs, failed, remaining);
 					setCredentialTick((tick) => tick + 1);
@@ -1587,20 +1577,26 @@ window.__ModuleLoader__.load({
 			 * @returns {Promise<void>} settles after the write attempt.
 			 */
 			async function applyDuplicateRepair() {
-				const remove = new Set();
+				const current = writableConfig(configForm);
+				if (!Array.isArray(current?.providers) || JSON.stringify(current.providers.map(providerIdentity)) !== repairIdentity) {
+					setRepairChoices({});
+					setError(t('repairChanged'));
+					return;
+				}
+				const remove = new Set(invalidIndexes);
 				for (const id of duplicateIds) {
 					const indexes = [];
 					providers.forEach((provider, index) => {
 						if (provider !== null && typeof provider === 'object' && provider.id === id) indexes.push(index);
 					});
 					const chosen = repairChoices[id];
-					if (!Number.isInteger(chosen) || !indexes.includes(chosen)) {
+					if (chosen?.identity !== repairIdentity || !indexes.includes(chosen.index)) {
 						setError(t('duplicateUnresolved'));
 						return;
 					}
-					for (const index of indexes) if (index !== chosen) remove.add(index);
+					for (const index of indexes) if (index !== chosen.index) remove.add(index);
 				}
-				const nextProviders = providers.filter((_, index) => !remove.has(index));
+				const nextProviders = current.providers.filter((_, index) => !remove.has(index));
 				// Defense in depth: never send a candidate the Host gate would refuse.
 				if (duplicateProviderIds(nextProviders).length > 0) {
 					setError(t('duplicateUnresolved'));
@@ -1610,23 +1606,28 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				try {
-					const ok = await configForm.mutate([{ op: 'set', path: ['providers'], value: nextProviders }]);
+					const changedIds = new Set([...duplicateIds, ...invalidIndexes.map((index) => current.providers[index].id)]);
+					const defaultAfterRepair = current.defaultProvider && changedIds.has(current.defaultProvider)
+						? (nextProviders[0]?.id ?? '') : (current.defaultProvider ?? '');
+					const ok = await configForm.mutate(providerWrite(current, nextProviders, changedIds, defaultAfterRepair));
 					if (!ok) {
 						// Nothing was written, so an existing cleanup queue stays
 						// exactly as it was.
 						setError(t('saveRefused'));
 						return;
 					}
-					// Every stored index after the first removed row shifts; close a
-					// surviving editor so its draft cannot land on another row
-					// (R7 #1).
+					// A local repair closes any open editor and its staged inputs.
 					const editorClosed = discardEditorForStructure();
-					// defaultModels is keyed by provider id and every duplicate id keeps
-					// one row, so no key (and no defaultProvider id) becomes stale.
 					const inUse = credentialRefsInUse(nextProviders);
+					// Invalid rows may point to real, user-managed credential aliases.
+					for (const index of invalidIndexes) {
+						const { credentialRef, extraCredentialRef } = credentialRefsOf(current.providers[index]);
+						inUse.add(credentialRef);
+						inUse.add(extraCredentialRef);
+					}
 					const refs = [];
 					for (const index of remove) {
-						const removedRefs = credentialRefsOf(providers[index]);
+						const removedRefs = credentialRefsOf(current.providers[index]);
 						for (const ref of [removedRefs.credentialRef, removedRefs.extraCredentialRef]) {
 							if (isCredentialRef(ref) && !isSharedRef(ref) && !inUse.has(ref) && !refs.includes(ref)) refs.push(ref);
 						}
@@ -1651,17 +1652,32 @@ window.__ModuleLoader__.load({
 			async function clearCredential(ref) {
 				// A reference outside the Host grammar has no stored record and no clear path.
 				if (!isCredentialRef(ref)) return;
+				if (!draft.isNew) {
+					const liveProviders = writableConfig(configForm)?.providers;
+					if (!Array.isArray(liveProviders) || indexOfProvider(liveProviders, openIdentity) === -1) {
+						setError(t('providerChanged'));
+						return;
+					}
+				}
 				const token = beginOperation();
+				function targetStillCurrent() {
+					if (token.draftId !== operationGeneration.draftId) return false;
+					const latest = operationGeneration.latestDraft;
+					const refs = credentialRefsOf(latest);
+					if (ref !== refs.credentialRef && ref !== refs.extraCredentialRef) return false;
+					const rows = writableConfig(configForm)?.providers;
+					return latest.isNew || (Array.isArray(rows) && indexOfProvider(rows, openIdentity) !== -1);
+				}
 				setError(null);
 				setNotice(null);
 				try {
 					const response = await remote.credentials.unset(ref);
-					if (!isCurrentOperation(token)) return;
+					if (response?.ok === true) setCredentialTick((tick) => tick + 1);
+					if (!targetStillCurrent()) return;
 					if (!response.ok) setError(t('secretFailed'));
 					else setNotice(t('credentialCleared'));
-					setCredentialTick((tick) => tick + 1);
 				} catch (clearError) {
-					if (isCurrentOperation(token)) setError(t('secretFailed'));
+					if (targetStillCurrent()) setError(t('secretFailed'));
 				} finally {
 					endOperation(token);
 				}
@@ -1674,18 +1690,18 @@ window.__ModuleLoader__.load({
 			 * @returns {Promise<boolean>} true when the Host accepted the write.
 			 */
 			async function commitGlobal(field, fieldValue) {
-				setError(null);
-				setNotice(null);
+				const draftId = operationGeneration.draftId;
+				setGlobalFeedback(null);
 				try {
 					const ok = await configForm.mutate([{ op: 'set', path: [field], value: fieldValue }]);
 					if (!ok) {
-						setError(t('saveRefused'));
+						if (draftId === operationGeneration.draftId) setGlobalFeedback({ draftId, error: true });
 						return false;
 					}
-					setNotice(t('globalSaved'));
+					if (draftId === operationGeneration.draftId) setGlobalFeedback({ draftId, error: false });
 					return true;
 				} catch (globalError) {
-					setError(t('saveRefused'));
+					if (draftId === operationGeneration.draftId) setGlobalFeedback({ draftId, error: true });
 					return false;
 				}
 			}
@@ -1694,7 +1710,7 @@ window.__ModuleLoader__.load({
 			function updateModel(spec, index, key, text) {
 				const models = spec.models.slice();
 				models[index] = { ...models[index], [key]: text };
-				setDraft({ ...spec, models });
+				changeDraft({ ...spec, models });
 			}
 
 			if (snapshot === undefined) {
@@ -1763,15 +1779,16 @@ window.__ModuleLoader__.load({
 			);
 
 			/** Duplicate ids currently stored; drives the repair view below. */
-			const duplicateIds = duplicateProviderIds(providers);
+			const duplicateIds = duplicateProviderIds(providers).filter(isProviderId);
+			const invalidIndexes = providers.flatMap((provider, index) => isProviderId(provider.id) ? [] : [index]);
+			const repairIdentity = JSON.stringify(providers.map(providerIdentity));
 			/** Whether the flat create form (not an existing row editor) is open. */
 			const adding = draft !== null && draft.isNew === true;
 
 			const rows = providers.map((provider, index) => {
 				const info = credentials[credentialRefsOf(provider).credentialRef];
 				const state = credentialState(info);
-				// Row identity is the stored index: two rows may share an id, so
-				// comparing ids would open/close both editors at once (R4 #5).
+				// The identity match resolves to one position in this snapshot.
 				const isOpen = draft !== null && adding === false && openRow === index;
 				const label = state.state === 'unset' ? t('credUnset') : state.state === 'env' ? t('credEnv') : t('credStored');
 				return h('div', { key: 'provider-' + index },
@@ -1793,13 +1810,13 @@ window.__ModuleLoader__.load({
 								type: 'button',
 								className: 'dp-btn',
 								'aria-expanded': isOpen,
-								onClick: () => { if (isOpen) closeEditor(); else openEditor(provider, index); }
+								onClick: () => { if (isOpen) closeEditor(); else openEditor(provider); }
 							}, t('edit')),
 							h('button', {
 								type: 'button',
 								className: 'dp-btn dp-btn-danger',
 								disabled: busy || !writable,
-								onClick: () => { void deleteProvider(provider, index); }
+								onClick: () => { void deleteProvider(provider); }
 							}, t('remove'))
 						)
 					),
@@ -1815,13 +1832,14 @@ window.__ModuleLoader__.load({
 			 * @returns {object} React element tree.
 			 */
 			function duplicateRepairView() {
-				const children = [
+				const children = duplicateIds.length === 0 ? [] : [
 					h('div', { key: 'title', className: 'dp-dup-title' }, t('duplicateRowsTitle')),
 					h('div', { key: 'hint', className: 'dp-hint' }, t('duplicateRowsHint'))
 				];
 				for (const id of duplicateIds) {
 					const groupChildren = [h('div', { key: 'id', className: 'dp-dup-id' }, id)];
-					const chosen = repairChoices[id];
+					const choice = repairChoices[id];
+					const chosen = choice?.identity === repairIdentity ? choice.index : undefined;
 					providers.forEach((provider, index) => {
 						if (provider === null || typeof provider !== 'object' || provider.id !== id) return;
 						const chosenHere = Number.isInteger(chosen) && chosen === index;
@@ -1836,13 +1854,22 @@ window.__ModuleLoader__.load({
 								className: 'dp-dup-radio',
 								checked: chosenHere,
 								disabled: busy || !writable,
-								onChange: () => setRepairChoices({ ...repairChoices, [id]: index })
+								onChange: () => setRepairChoices((choices) => ({ ...choices, [id]: { index, identity: repairIdentity } }))
 							}),
 							h('span', { className: 'dp-dup-summary' }, providerSummary(provider)),
 							h('span', { className: 'dp-dup-mark' }, marker)
 						));
 					});
 					children.push(h('div', { key: 'group-' + id, className: 'dp-dup-group' }, groupChildren));
+				}
+				if (invalidIndexes.length > 0) {
+					children.push(h('div', { key: 'invalid', className: 'dp-dup-group' },
+						h('div', { className: 'dp-dup-title' }, t('invalidRowsTitle')),
+						h('div', { className: 'dp-hint' }, t('invalidRowsHint')),
+						invalidIndexes.map((index) => h('div', { key: index, id: 'dp-invalid-provider-' + index, className: 'dp-dup-row' },
+							h('span', { className: 'dp-dup-summary' }, String(providers[index].id ?? '') + ' · ' + providerSummary(providers[index])),
+							h('span', { className: 'dp-dup-mark' }, t('dedupeDelete'))))
+					));
 				}
 				children.push(h('div', { key: 'actions', className: 'dp-dup-actions' },
 					h('button', {
@@ -1852,7 +1879,7 @@ window.__ModuleLoader__.load({
 						disabled: busy || !writable,
 						onClick: () => { void applyDuplicateRepair(); }
 					}, t('dedupeApply')),
-					h('button', {
+					duplicateIds.length === 0 ? null : h('button', {
 						id: 'dp-dup-undo',
 						type: 'button',
 						className: 'dp-btn',
@@ -1863,7 +1890,7 @@ window.__ModuleLoader__.load({
 				return h('div', { id: 'dp-duplicate-providers', className: 'dp-dup' }, children);
 			}
 
-			const duplicateNotice = duplicateIds.length === 0 ? null : duplicateRepairView();
+			const duplicateNotice = duplicateIds.length === 0 && invalidIndexes.length === 0 ? null : duplicateRepairView();
 
 			/**
 			 * Split the residual list against the *current* provider rows. A
@@ -1965,7 +1992,7 @@ window.__ModuleLoader__.load({
 							className: 'dp-btn dp-btn-danger',
 							disabled: !writable,
 							title: t('removeModel'),
-							onClick: () => setDraft({ ...spec, models: spec.models.filter((_, position) => position !== index) })
+							onClick: () => changeDraft({ ...spec, models: spec.models.filter((_, position) => position !== index) })
 						}, '🗑')
 					));
 			}
@@ -2018,8 +2045,8 @@ window.__ModuleLoader__.load({
 								spellCheck: false,
 								placeholder: t('providerIdPlaceholder'),
 								value: draft.id,
-								disabled: !writable,
-								onChange: (event) => setDraft({ ...draft, id: event.target.value })
+								disabled: !writable || busy,
+								onChange: (event) => changeDraft({ ...draft, id: event.target.value })
 							}),
 							h('span', { className: 'dp-help' }, t('providerIdHelp'))
 						),
@@ -2031,7 +2058,7 @@ window.__ModuleLoader__.load({
 								type: 'text',
 								value: draft.displayName,
 								disabled: !writable,
-								onChange: (event) => setDraft({ ...draft, displayName: event.target.value })
+								onChange: (event) => changeDraft({ ...draft, displayName: event.target.value })
 							})
 						),
 						h('div', { className: 'dp-field' },
@@ -2043,7 +2070,7 @@ window.__ModuleLoader__.load({
 								placeholder: t('baseUrlPlaceholder'),
 								value: draft.baseUrl,
 								disabled: !writable,
-								onChange: (event) => setDraft({ ...draft, baseUrl: event.target.value })
+								onChange: (event) => changeDraft({ ...draft, baseUrl: event.target.value })
 							})
 						),
 						h('div', { className: 'dp-field' },
@@ -2054,7 +2081,7 @@ window.__ModuleLoader__.load({
 								type: 'text',
 								value: draft.endpoint,
 								disabled: !writable,
-								onChange: (event) => setDraft({ ...draft, endpoint: event.target.value })
+								onChange: (event) => changeDraft({ ...draft, endpoint: event.target.value })
 							})
 						),
 						h('div', { className: 'dp-field' },
@@ -2092,7 +2119,7 @@ window.__ModuleLoader__.load({
 								type: 'button',
 								className: 'dp-btn',
 								disabled: !writable,
-								onClick: () => setDraft({ ...draft, models: draft.models.concat([{ label: '', id: '' }]) })
+								onClick: () => changeDraft({ ...draft, models: draft.models.concat([{ label: '', id: '' }]) })
 							}, t('addModel'))
 						)
 					),
@@ -2156,7 +2183,7 @@ window.__ModuleLoader__.load({
 									type: 'text',
 									value: draft.displayName,
 									disabled: !writable,
-									onChange: (event) => setDraft({ ...draft, displayName: event.target.value })
+									onChange: (event) => changeDraft({ ...draft, displayName: event.target.value })
 								})
 							),
 							h('div', { className: 'dp-field' },
@@ -2171,7 +2198,7 @@ window.__ModuleLoader__.load({
 									type: 'text',
 									value: draft.baseUrl,
 									disabled: !writable,
-									onChange: (event) => setDraft({ ...draft, baseUrl: event.target.value })
+									onChange: (event) => changeDraft({ ...draft, baseUrl: event.target.value })
 								})
 							),
 							h('div', { className: 'dp-field' },
@@ -2182,7 +2209,7 @@ window.__ModuleLoader__.load({
 									type: 'text',
 									value: draft.endpoint,
 									disabled: !writable,
-									onChange: (event) => setDraft({ ...draft, endpoint: event.target.value })
+									onChange: (event) => changeDraft({ ...draft, endpoint: event.target.value })
 								})
 							),
 							h('div', { className: 'dp-field' },
@@ -2192,7 +2219,7 @@ window.__ModuleLoader__.load({
 									className: 'dp-select',
 									value: draft.retryPolicy,
 									disabled: !writable,
-									onChange: (event) => setDraft({ ...draft, retryPolicy: event.target.value })
+									onChange: (event) => changeDraft({ ...draft, retryPolicy: event.target.value })
 								}, RETRY_POLICIES.map((policy) => h('option', { key: policy, value: policy }, t(policy === 'none' ? 'retryNone' : policy === 'aggressive' ? 'retryAggressive' : 'retryDefault'))))
 							)
 						)
@@ -2212,7 +2239,7 @@ window.__ModuleLoader__.load({
 								type: 'button',
 								className: 'dp-btn',
 								disabled: !writable,
-								onClick: () => setDraft({ ...draft, models: draft.models.concat([{ label: '', id: '' }]) })
+								onClick: () => changeDraft({ ...draft, models: draft.models.concat([{ label: '', id: '' }]) })
 							}, t('addModel'))
 						)
 					),
@@ -2267,12 +2294,14 @@ window.__ModuleLoader__.load({
 					h('div', { className: 'dp-hint' }, t('description'))
 				),
 				globalRow,
+				globalFeedback?.draftId === operationGeneration.draftId
+					? h('div', { className: globalFeedback.error ? 'dp-error' : 'dp-ok' }, t(globalFeedback.error ? 'saveRefused' : 'globalSaved')) : null,
 				h('div', { className: 'dp-section' },
 					h('div', { className: 'dp-section-label' }, t('providersTitle')),
 					duplicateNotice,
 					h('div', { className: 'dp-card' },
 						rows.length === 0 && adding === false ? h('div', { className: 'dp-empty' }, t('noProviders')) : rows,
-						adding ? newProviderForm() : null
+						adding ? newProviderForm() : draft !== null && openRow === -1 ? editorPanel() : null
 					)
 				),
 				credentialError !== null ? h('div', { className: 'dp-error' }, credentialError) : null,
@@ -2312,8 +2341,8 @@ window.__ModuleLoader__.load({
 						onClick: () => { void retryCredentialCleanup(); }
 					}, t('retryCredentialCleanup'))
 				),
-				notice !== null && adding === false && openRow === null ? h('div', { className: 'dp-ok' }, notice) : null,
-				error !== null && adding === false && openRow === null ? h('div', { className: 'dp-error' }, error) : null,
+				notice !== null && error === null && credentialSaveFailures.length === 0 ? h('div', { className: 'dp-ok' }, notice) : null,
+				error !== null && draft === null ? h('div', { className: 'dp-error' }, error) : null,
 				h('div', { className: 'dp-add' },
 					h('div', { className: 'dp-footer' },
 						h('button', {
@@ -2890,6 +2919,7 @@ window.__ModuleLoader__.load({
 					return;
 				}
 				const requestQuestions = snapshotCards(cards);
+				const requestProviderIdentity = activeProvider === undefined ? undefined : providerIdentity(activeProvider);
 				const controller = new AbortController();
 				runAbort.current = controller;
 				setErrorKey(null);
@@ -2899,8 +2929,14 @@ window.__ModuleLoader__.load({
 					const response = await bridge.run(payload.value, controller.signal);
 					if (response !== null && typeof response === 'object' && response.ok === true) {
 						setLastRun({ questions: requestQuestions, value: response.value });
-						if (writable && activeProvider !== undefined && activeModelId !== '') {
-							const nextModels = { ...defaultModels, [activeProvider.id]: activeModelId };
+						const current = writableConfig(configForm);
+						const currentProvider = dedupeProvidersById(current?.providers).find((row) => row.id === activeProviderId);
+						const latestModel = current?.defaultModels?.[activeProviderId];
+						if (!controller.signal.aborted && currentProvider !== undefined
+							&& providerIdentity(currentProvider) === requestProviderIdentity
+							&& modelEntriesOf(currentProvider).some((model) => model.id === activeModelId)
+							&& latestModel === defaultModels[activeProviderId]) {
+							const nextModels = { ...current.defaultModels, [activeProviderId]: activeModelId };
 							try {
 								await configForm.mutate([{ op: 'set', path: ['defaultModels'], value: nextModels }]);
 							} catch (writeError) {

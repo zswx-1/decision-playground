@@ -1,5 +1,14 @@
 _m1_extract/
 _m2_extract/
 _m4_probe/.carrier/
-tests/
+# Probe trees stay local. Only the portable regression suite is versioned, and only
+# its two suites plus their client-*/host-* helpers: anything else dropped next to
+# them (keys, logs, personal copies) stays ignored.
+tests/*
+!tests/regression/
+tests/regression/*
+!tests/regression/client.test.mjs
+!tests/regression/host.test.mjs
+!tests/regression/client-*.mjs
+!tests/regression/host-*.mjs
 DESIGN.md

@@ -1,0 +1,460 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { setup, nextTurn, deferred, byId, button, row, click, change, text } from './client-harness.mjs'
+
+const provider = (id, displayName, ...models) => ({
+  id, displayName, kind: 'system-one', baseUrl: 'https://example.invalid', endpoint: '/v1/systemone',
+  credentialRef: `TEST_${id.toUpperCase()}_KEY`, models: models.map((id) => ({ id, label: id }))
+})
+const alpha = provider('alpha', 'Alpha', 'old')
+const beta = provider('beta', 'Beta', 'new')
+const config = (providers, defaultProvider = providers[0]?.id ?? '', defaultModels = {}) => ({ providers, defaultProvider, defaultModels })
+const press = (render, label) => click(button(render(), label), label)
+const pressId = (render, id) => click(byId(render(), id), id)
+const edit = (render, name) => click(button(row(render(), name), 'edit'), `Edit ${name}`)
+const field = (render, id) => byId(render(), id)?.props.value
+
+test('an external row removal cannot redirect an open editor into Beta', async () => {
+  const ui = setup(config([alpha, beta]))
+  edit(ui.settings, 'Alpha')
+  change(ui.settings, 'dp-name', 'Alpha draft')
+  ui.publish(config([beta]))
+  const save = button(ui.settings(), 'save')
+  if (save && !save.props.disabled) click(save)
+  await nextTurn()
+  assert.deepEqual(ui.value().providers, [beta])
+  assert.equal(ui.mutations.length, 0)
+  assert.match(text(ui.settings()), /conflict|changed|structure|stale/i)
+})
+
+for (const deleted of [false, true]) {
+  test(`Clef success respects a newer Jev default${deleted ? ' and Clef removal' : ''}`, async () => {
+    const clef = { ...provider('clef', 'Clef', 'first', 'chosen'), kind: 'clef' }
+    const jev = { ...provider('jev', 'Jev', 'before', 'after'), kind: 'jev' }
+    const gate = deferred()
+    const requests = []
+    const ui = setup(config([clef, jev], 'clef', { clef: 'first', jev: 'before' }), {
+      run: (_channel, _route, request) => { requests.push(request); return gate.promise }
+    })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'chosen')
+    change(panel, 'dp-q-0-instructions', 'Is this a test?')
+    pressId(panel, 'dp-run-submit')
+    assert.equal(requests.length, 1)
+    const latest = deleted ? config([jev], 'jev', { jev: 'after' }) : config([clef, jev], 'clef', { clef: 'first', jev: 'after' })
+    ui.publish(latest)
+    gate.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+    await nextTurn()
+    assert.deepEqual(ui.value(), { ...latest, defaultModels: deleted ? { jev: 'after' } : { clef: 'chosen', jev: 'after' } })
+  })
+}
+
+function fillCreate(render) {
+  press(render, 'addProvider')
+  press(render, 'customApi')
+  change(render, 'dp-new-name', 'New provider')
+  change(render, 'dp-new-id', 'new-provider')
+  change(render, 'dp-new-base-url', 'https://new.example.invalid')
+  change(render, 'dp-new-secret', 'submitted-value')
+}
+
+for (const stage of ['configuration', 'credential']) {
+  test(`typing during the ${stage} save keeps the same draft as an existing row`, async () => {
+    const gate = deferred()
+    const pause = () => gate.promise
+    const ui = setup(config([beta]), stage === 'configuration' ? { beforeMutate: pause } : { beforeSet: pause })
+    fillCreate(ui.settings)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.ok(stage === 'configuration' ? ui.mutations.length : ui.sets.length, `Pending ${stage} write`)
+    const secret = byId(ui.settings(), 'dp-secret') ? 'dp-secret' : 'dp-new-secret'
+    change(ui.settings, secret, 'typed-while-saving')
+    gate.resolve(true)
+    await nextTurn()
+    assert.equal(field(ui.settings, 'dp-new-id'), undefined)
+    assert.equal(field(ui.settings, 'dp-secret'), 'typed-while-saving')
+    assert.ok(ui.sets.every(([, value]) => value === 'submitted-value'))
+    assert.doesNotMatch(JSON.stringify(ui.mutations), /submitted-value|typed-while-saving/)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.deepEqual(ui.value().providers.map(({ id }) => id), ['beta', 'new-provider'])
+    assert.equal(ui.sets.at(-1)?.[1], 'typed-while-saving')
+    assert.equal(ui.refusals.length, 0)
+  })
+}
+
+for (const action of ['switch', 'close']) {
+  test(`a delayed create result leaves the editor alone after ${action}`, async () => {
+    const gate = deferred()
+    const ui = setup(config([beta]), { beforeSet: () => gate.promise })
+    fillCreate(ui.settings)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.sets.length, 1)
+    if (action === 'switch') {
+      edit(ui.settings, 'Beta')
+      change(ui.settings, 'dp-secret', 'beta-draft')
+    } else {
+      press(ui.settings, 'cancel')
+    }
+    gate.resolve(false)
+    await nextTurn()
+    assert.equal(field(ui.settings, 'dp-new-id'), undefined)
+    assert.equal(field(ui.settings, 'dp-name'), action === 'switch' ? 'Beta' : undefined)
+    assert.equal(field(ui.settings, 'dp-secret'), action === 'switch' ? 'beta-draft' : undefined)
+    assert.equal(byId(ui.settings(), 'dp-credential-save-failed'), undefined)
+    assert.deepEqual(ui.value().providers.map(({ id }) => id), ['beta', 'new-provider'])
+    assert.deepEqual(ui.sets, [[ui.value().providers[1].credentialRef, 'submitted-value']])
+  })
+}
+
+test('keeping Beta in a duplicate repair atomically reconciles its default model', async () => {
+  const kept = { ...beta, id: alpha.id }
+  const ui = setup(config([alpha, kept], alpha.id, { alpha: 'old' }))
+  change(ui.settings, 'dp-dup-keep-1', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.refusals.length, 0)
+  assert.deepEqual(ui.value(), config([kept], alpha.id, { alpha: 'new' }))
+})
+
+test('repair can empty a legacy list and preserves credentials of invalid IDs', async () => {
+  const first = provider('1old', 'Legacy one', 'one')
+  const second = { ...provider('2old', 'Legacy two', 'two'), kind: 'clef', extraCredentialRef: 'LEGACY_ACCOUNT' }
+  const ui = setup(config([first, second], first.id, { [first.id]: 'one', [second.id]: 'two' }), {
+    configured: [first.credentialRef, second.credentialRef, second.extraCredentialRef]
+  })
+  const repair = byId(ui.settings(), 'dp-duplicate-providers')
+  assert.match(text(repair), /1old/)
+  assert.match(text(repair), /2old/)
+  assert.equal(ui.mutations.length, 0)
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.refusals.length, 0)
+  assert.deepEqual(ui.value(), config([]))
+  assert.deepEqual(ui.unsets, [])
+})
+
+test('an external reorder invalidates the previous duplicate repair choice', async () => {
+  const kept = { ...beta, id: alpha.id, models: [{ id: 'first', label: 'First' }, ...beta.models] }
+  const ui = setup(config([alpha, kept], alpha.id, { alpha: 'new' }))
+  change(ui.settings, 'dp-dup-keep-1', '')
+  ui.publish(config([kept, alpha], alpha.id, { alpha: 'new' }))
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 0)
+  change(ui.settings, 'dp-dup-keep-0', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.value(), config([kept], kept.id, { alpha: 'new' }))
+})
+
+for (const mixed of [false, true]) {
+  test(`explicit repair removes all invalid IDs${mixed ? ' and resolves a legal duplicate' : ''}`, async () => {
+    const kept = mixed ? { ...beta, id: 'a' } : beta
+    const bad = [provider('1old', 'Legacy one', 'old')]
+    const others = mixed ? [{ ...alpha, id: 'a' }, kept] : [provider('2old', 'Legacy two'), kept]
+    const ui = setup(config([...bad, ...others], '1old', { '1old': 'old', [kept.id]: 'new' }))
+    const tree = ui.settings()
+    assert.match(text(byId(tree, 'dp-duplicate-providers')), /1old/)
+    if (mixed) {
+      pressId(ui.settings, 'dp-dup-apply')
+      await nextTurn()
+      assert.equal(ui.mutations.length, 0)
+      change(ui.settings, 'dp-dup-keep-2', '')
+    } else {
+      assert.match(text(byId(tree, 'dp-duplicate-providers')), /2old/)
+    }
+    assert.equal(ui.mutations.length, 0)
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.refusals.length, 0)
+    assert.deepEqual(ui.value(), config([kept], kept.id, { [kept.id]: 'new' }))
+  })
+}
+
+test('deleting Gamma preserves an empty default and replaces a removed default', async () => {
+  const gamma = provider('gamma', 'Gamma', 'third')
+  for (const defaultProvider of ['', gamma.id]) {
+    const ui = setup(config([alpha, beta, gamma], defaultProvider, { gamma: 'third' }))
+    click(button(row(ui.settings(), 'Gamma'), 'remove'))
+    await nextTurn()
+    assert.deepEqual(ui.value(), config([alpha, beta], defaultProvider === '' ? '' : alpha.id))
+  }
+})
+
+test('duplicate repair preserves an empty provider default', async () => {
+  const kept = { ...beta, id: alpha.id }
+  const ui = setup(config([alpha, kept], '', { alpha: 'old' }))
+  change(ui.settings, 'dp-dup-keep-1', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.deepEqual(ui.value(), config([kept], '', { alpha: 'new' }))
+})
+
+for (const action of ['cancel', 'switch', 'retry then switch']) {
+  test(`a late credential success refreshes Alpha after ${action}`, async () => {
+    const gate = deferred()
+    const retry = action === 'retry then switch'
+    let attempts = 0
+    const ui = setup(config([alpha, beta]), { beforeSet: () => ++attempts === 1 && retry ? false : gate.promise })
+    await nextTurn()
+    assert.match(text(row(ui.settings(), 'Alpha')), /credUnset/)
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-secret', 'alpha-draft')
+    press(ui.settings, 'save')
+    await nextTurn()
+    if (retry) {
+      pressId(ui.settings, 'dp-retry-credential-save')
+      await nextTurn()
+    }
+    assert.equal(ui.sets.length, retry ? 2 : 1)
+    if (action === 'cancel') {
+      press(ui.settings, 'cancel')
+    } else {
+      edit(ui.settings, 'Beta')
+      change(ui.settings, 'dp-secret', 'beta-draft')
+    }
+    const descriptionsBefore = ui.descriptions.length
+    gate.resolve(true)
+    await nextTurn()
+    ui.settings()
+    await nextTurn()
+    assert.equal(field(ui.settings, 'dp-name'), action === 'cancel' ? undefined : 'Beta')
+    assert.equal(field(ui.settings, 'dp-secret'), action === 'cancel' ? undefined : 'beta-draft')
+    assert.ok(ui.descriptions.slice(descriptionsBefore).flat().includes(alpha.credentialRef))
+    assert.match(text(row(ui.settings(), 'Alpha')), /credStored/)
+    edit(ui.settings, 'Alpha')
+    const clear = button(ui.settings(), 'clearCredential')
+    assert.ok(clear && !clear.props.disabled)
+  })
+}
+
+test('removing a legacy empty ID preserves the no-default option', async () => {
+  const legacy = provider('', 'Legacy row', 'old')
+  for (const repair of [false, true]) {
+    const ui = setup(config([legacy, beta], '', { '': 'old' }))
+    if (repair) {
+      assert.equal(byId(ui.settings(), 'dp-dup-undo'), undefined)
+      pressId(ui.settings, 'dp-dup-apply')
+    } else {
+      click(button(row(ui.settings(), 'Legacy row'), 'remove'))
+    }
+    await nextTurn()
+    assert.deepEqual(ui.value(), config([beta], ''))
+    if (repair) assert.match(text(ui.settings()), /duplicateRepaired/)
+  }
+})
+
+test('late credential clearing refreshes Alpha without changing the Beta draft', async () => {
+  const gate = deferred()
+  const ui = setup(config([alpha, beta]), { configured: [alpha.credentialRef], beforeUnset: () => gate.promise })
+  await nextTurn()
+  assert.match(text(row(ui.settings(), 'Alpha')), /credStored/)
+  edit(ui.settings, 'Alpha')
+  press(ui.settings, 'clearCredential')
+  edit(ui.settings, 'Beta')
+  change(ui.settings, 'dp-secret', 'beta-draft')
+  gate.resolve(true)
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [alpha.credentialRef])
+  assert.match(text(row(ui.settings(), 'Alpha')), /credUnset/)
+  assert.equal(field(ui.settings, 'dp-secret'), 'beta-draft')
+  assert.doesNotMatch(text(ui.settings()), /credentialCleared/)
+})
+
+test('credential status includes the 65th reference and permits clearing it', async () => {
+  const providers = Array.from({ length: 65 }, (_, i) => provider(`p${i + 1}`, `Provider ${i + 1}`))
+  const last = providers.at(-1)
+  const ui = setup(config(providers), { configured: [last.credentialRef] })
+  await nextTurn()
+  assert.ok(ui.descriptions.every((batch) => batch.length <= 64))
+  assert.deepEqual(new Set(ui.descriptions.flat()), new Set(providers.map(({ credentialRef }) => credentialRef)))
+  assert.match(text(row(ui.settings(), last.displayName)), /credStored/)
+  edit(ui.settings, last.displayName)
+  press(ui.settings, 'clearCredential')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [last.credentialRef])
+  ui.settings() // Commit the post-clear render and let its describe effect settle.
+  await nextTurn()
+  assert.match(text(row(ui.settings(), last.displayName)), /credUnset/)
+})
+
+for (const stage of ['configuration', 'credential']) {
+  test(`ordinary draft edits during ${stage} save preserve an independent credential failure`, async () => {
+    const gate = deferred()
+    const ui = setup(config([alpha]), {
+      beforeMutate: stage === 'configuration' ? () => gate.promise : undefined,
+      beforeSet: stage === 'configuration' ? () => false : () => gate.promise
+    })
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-name', 'Submitted Alpha')
+    change(ui.settings, 'dp-secret', 'staged-key')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.sets.length, stage === 'configuration' ? 0 : 1)
+    change(ui.settings, 'dp-name', 'Later Alpha')
+    gate.resolve(stage === 'configuration')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key']])
+    assert.equal(ui.value().providers[0].displayName, 'Submitted Alpha')
+    assert.equal(field(ui.settings, 'dp-name'), 'Later Alpha')
+    assert.equal(field(ui.settings, 'dp-secret'), 'staged-key')
+    assert.ok(byId(ui.settings(), 'dp-retry-credential-save'))
+  })
+}
+
+for (const editWhen of ['before retry', 'during retry', 'never']) {
+  test(`credential retry respects configuration edits (${editWhen})`, async () => {
+    const gate = deferred()
+    let attempts = 0
+    const ui = setup(config([alpha]), { beforeSet: () => ++attempts === 1 ? false : gate.promise })
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-name', 'Submitted Alpha')
+    change(ui.settings, 'dp-secret', 'staged-key')
+    press(ui.settings, 'save')
+    await nextTurn()
+    if (editWhen === 'before retry') change(ui.settings, 'dp-name', 'Later Alpha')
+    pressId(ui.settings, 'dp-retry-credential-save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key'], [alpha.credentialRef, 'staged-key']])
+    if (editWhen === 'during retry') change(ui.settings, 'dp-name', 'Later Alpha')
+    gate.resolve(true)
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.value().providers[0].displayName, 'Submitted Alpha')
+    assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+    if (editWhen === 'never') {
+      assert.equal(field(ui.settings, 'dp-name'), undefined)
+    } else {
+      assert.equal(field(ui.settings, 'dp-name'), 'Later Alpha')
+      assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+      press(ui.settings, 'save')
+      await nextTurn()
+      assert.equal(ui.value().providers[0].displayName, 'Later Alpha')
+      assert.equal(ui.sets.length, 2)
+    }
+  })
+}
+
+for (const externalChange of ['remove', 'replace', 'change reference', 'after final write starts', 'none']) {
+  test(`Clef validates the target between credential writes (${externalChange})`, async () => {
+    const clef = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+    const gate = deferred()
+    const delayedRef = externalChange === 'after final write starts' ? clef.extraCredentialRef : clef.credentialRef
+    const ui = setup(config([clef, beta]), { beforeSet: (ref) => ref === delayedRef ? gate.promise : true })
+    edit(ui.settings, clef.displayName)
+    change(ui.settings, 'dp-secret', 'staged-token')
+    change(ui.settings, 'dp-account', 'staged-account')
+    press(ui.settings, 'save')
+    await nextTurn()
+    const firstWrite = [clef.credentialRef, 'staged-token']
+    const bothWrites = [firstWrite, [clef.extraCredentialRef, 'staged-account']]
+    const started = externalChange === 'after final write starts' ? bothWrites : [firstWrite]
+    assert.deepEqual(ui.sets, started)
+    const saved = ui.value()
+    const target = saved.providers[0]
+    if (externalChange === 'remove' || externalChange === 'after final write starts') ui.publish(config([beta]))
+    if (externalChange === 'replace') ui.publish({ ...saved, providers: [{ ...target, baseUrl: 'https://replacement.invalid' }, beta] })
+    if (externalChange === 'change reference') ui.publish({ ...saved, providers: [{ ...target, extraCredentialRef: 'TEST_OTHER_ACCOUNT' }, beta] })
+    gate.resolve(true)
+    await nextTurn()
+    if (externalChange === 'none') {
+      assert.deepEqual(ui.sets, bothWrites)
+      assert.match(text(ui.settings()), /globalSaved/)
+    } else {
+      assert.deepEqual(ui.sets, started)
+      assert.match(text(ui.settings()), /providerChanged|credentialRefChanged/)
+      assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+    }
+  })
+}
+
+test('a successful old request does not remember its model for a replacement endpoint', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2')
+  const gate = deferred()
+  const requests = []
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1' }), {
+    run: (_channel, _route, request) => { requests.push(request); return gate.promise }
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  change(panel, 'dp-q-0-instructions', 'Test the selected model')
+  pressId(panel, 'dp-run-submit')
+  assert.equal(requests[0]?.model, 'm2')
+  const latest = config([{ ...active, baseUrl: 'https://replacement.invalid' }, beta], 'alpha', { alpha: 'm1', beta: 'new' })
+  ui.publish(latest)
+  gate.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  assert.deepEqual(ui.value(), latest)
+  assert.equal(ui.mutations.length, 0)
+})
+
+for (const action of ['global default', 'clear credential']) {
+  test(`${action} reports success while an editor is open and clears it on cancel`, async () => {
+    const ui = setup(config([alpha, beta]), { configured: [alpha.credentialRef] })
+    await nextTurn()
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-name', 'Alpha draft')
+    const notice = action === 'global default' ? /globalSaved/ : /credentialCleared/
+    if (action === 'global default') change(ui.settings, 'dp-default-provider', 'beta')
+    else press(ui.settings, 'clearCredential')
+    await nextTurn()
+    if (action === 'global default') assert.equal(ui.value().defaultProvider, 'beta')
+    else assert.deepEqual(ui.unsets, [alpha.credentialRef])
+    assert.equal(field(ui.settings, 'dp-name'), 'Alpha draft')
+    assert.match(text(ui.settings()), notice)
+    press(ui.settings, 'cancel')
+    assert.doesNotMatch(text(ui.settings()), notice)
+  })
+}
+
+test('clearing a saved credential reports success while preserving a newly staged key', async () => {
+  const gate = deferred()
+  const ui = setup(config([alpha, beta]), { configured: [alpha.credentialRef], beforeUnset: () => gate.promise })
+  await nextTurn()
+  assert.match(text(row(ui.settings(), 'Alpha')), /credStored/)
+  edit(ui.settings, 'Alpha')
+  press(ui.settings, 'clearCredential')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [alpha.credentialRef])
+  change(ui.settings, 'dp-secret', 'new-staged-key')
+  gate.resolve(true)
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  assert.match(text(row(ui.settings(), 'Alpha')), /credUnset/)
+  assert.equal(field(ui.settings, 'dp-secret'), 'new-staged-key')
+  assert.deepEqual(ui.sets, [])
+  assert.match(text(ui.settings()), /credentialCleared/)
+  press(ui.settings, 'cancel')
+  assert.doesNotMatch(text(ui.settings()), /credentialCleared/)
+})
+
+test('credential retry closes an editor whose display name was restored to the saved value', async () => {
+  let attempts = 0
+  const ui = setup(config([alpha]), { beforeSet: () => ++attempts > 1 })
+  edit(ui.settings, 'Alpha')
+  change(ui.settings, 'dp-name', '  Alpha  ')
+  change(ui.settings, 'dp-secret', 'staged-key')
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(ui.value().providers[0].displayName, 'Alpha')
+  assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key']])
+  change(ui.settings, 'dp-name', 'Changed')
+  change(ui.settings, 'dp-name', '  Alpha  ')
+  pressId(ui.settings, 'dp-retry-credential-save')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.value().providers[0].displayName, 'Alpha')
+  assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key'], [alpha.credentialRef, 'staged-key']])
+  assert.equal(field(ui.settings, 'dp-name'), undefined)
+  assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+  assert.match(text(ui.settings()), /globalSaved/)
+})

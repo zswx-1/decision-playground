@@ -1293,6 +1293,9 @@ async function readResponseText(response) {
 	return typeof text === "string" ? text : String(text);
 }
 
+// Keep the HTTP retry classification private while reporting the body timeout.
+const bodyTimeoutRetryFailures = new WeakMap();
+
 /**
  * One HTTP attempt. The timeout covers the **whole** exchange — fetch plus body
  * read — and the timer is cleared only after the body has been consumed. An
@@ -1350,7 +1353,17 @@ async function attemptOnce(options) {
 				throw error;
 			}
 			const failure = abortFailure();
-			if (failure !== undefined) throw failure;
+			if (failure !== undefined) {
+				if (failure.code === DECISION_ERROR_CODES.timeout && response.ok !== true) {
+					bodyTimeoutRetryFailures.set(failure, classifyHttpFailure(status, { retryAfterMs }));
+				}
+				throw failure;
+			}
+			// Headers already establish the HTTP failure. A broken error body
+			// only removes optional provider details, including its message.
+			if (response.ok !== true) {
+				throw classifyHttpFailure(status, { retryAfterMs, secrets });
+			}
 			const message = redactSecrets(isObject(error) && typeof error.message === "string" ? error.message : "read failed", secrets);
 			throw new DecisionError(DECISION_ERROR_CODES.network, `Could not read the provider response: ${message}`, { status });
 		}
@@ -1365,6 +1378,9 @@ async function attemptOnce(options) {
 		}
 		if (payload === undefined) {
 			throw new DecisionError(DECISION_ERROR_CODES.badResponse, `Provider returned ${status} with a non-JSON body`, { status });
+		}
+		if (!isObject(payload)) {
+			throw new DecisionError(DECISION_ERROR_CODES.badResponse, "Provider response is not a JSON object", { status });
 		}
 		if (payload.success === false) {
 			const message = redactSecrets(providerMessageOf(payload), secrets);
@@ -1387,16 +1403,19 @@ async function attemptOnce(options) {
  * Resolve one credential reference through an injected resolver.
  * @param {(ref: string) => unknown} resolver - `ctx.credentials.resolve` or a probe double.
  * @param {string} ref - reference name.
+ * @param {AbortSignal} [signal] - caller cancellation.
  * @returns {Promise<string|undefined>} the non-empty value, or undefined.
  */
-async function resolveCredentialValue(resolver, ref) {
+async function resolveCredentialValue(resolver, ref, signal) {
+	if (signal?.aborted === true) throw cancelledDecisionError();
 	if (!isCredentialRefName(ref)) return undefined;
 	let hit;
 	try {
-		hit = await resolver(ref);
+		hit = await raceWithAbort(resolver(ref), signal);
 	} catch {
-		return undefined;
+		// A resolver failure is treated as a missing credential unless cancelled.
 	}
+	if (signal?.aborted === true) throw cancelledDecisionError();
 	const value = isObject(hit) ? hit.value : hit;
 	return isNonEmptyString(value) ? value.trim() : undefined;
 }
@@ -1423,7 +1442,7 @@ async function resolveCredentialValue(resolver, ref) {
  * @param {typeof fetch} [options.fetch] - fetch implementation.
  * @param {(ms: number) => Promise<unknown>} [options.sleep] - backoff implementation.
  * @param {AbortSignal} [options.signal] - caller cancellation, checked before every
- *   attempt and during the body read/backoff wait.
+ *   attempt and during credential resolution, body reads and backoff waits.
  * @param {unknown} [options.dispatcher] - optional fetch dispatcher (proxy agent in a probe).
  * @returns {Promise<{answers: object[], usage?: object, provider: string, model: string, attempts: number, status: number, latencyMs: number}>}
  *   the normalized result and call facts.
@@ -1478,7 +1497,7 @@ export async function runDecision(request, options = {}) {
 	if (refs.credentialRef === undefined) {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, `Provider "${providerId}" has no usable credential reference`);
 	}
-	const key = await resolveCredentialValue(resolver, refs.credentialRef);
+	const key = await resolveCredentialValue(resolver, refs.credentialRef, signal);
 	if (key === undefined) {
 		throw new DecisionError(DECISION_ERROR_CODES.credentialMissing, `Credential reference ${refs.credentialRef} is not set`);
 	}
@@ -1486,7 +1505,7 @@ export async function runDecision(request, options = {}) {
 	let accountId;
 	if (needsAccount) {
 		const extraRef = refs.extraCredentialRef;
-		accountId = extraRef === undefined ? undefined : await resolveCredentialValue(resolver, extraRef);
+		accountId = extraRef === undefined ? undefined : await resolveCredentialValue(resolver, extraRef, signal);
 		if (accountId === undefined) {
 			throw new DecisionError(
 				DECISION_ERROR_CODES.credentialMissing,
@@ -1539,7 +1558,8 @@ export async function runDecision(request, options = {}) {
 			};
 		} catch (error) {
 			if (!(error instanceof DecisionError)) throw error;
-			const plan = retryDecision({ code: error.code, policy, attempt: attempts, retryAfterMs: error.retryAfterMs });
+			const retryFailure = bodyTimeoutRetryFailures.get(error) ?? error;
+			const plan = retryDecision({ code: retryFailure.code, policy, attempt: attempts, retryAfterMs: retryFailure.retryAfterMs });
 			if (!plan.retry) {
 				error.attempts = attempts;
 				throw error;

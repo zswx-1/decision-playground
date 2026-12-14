@@ -20,6 +20,8 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
+      # Regression gate: the portable Node suites must pass before publish can run.
+      - run: npm test
       - run: node --check client.js
       - run: node -e "import('./index.js').then((m) => console.log('host half exports:', Object.keys(m).length))"
 
