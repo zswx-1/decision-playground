@@ -74,7 +74,17 @@ window.__ModuleLoader__.load({
 				providerIdHelp: 'An identifier that starts with a lowercase letter, uniquely names this provider in requests, and derives its credential name.',
 				baseUrlPlaceholder: 'https://gateway.example/v1',
 				credentialRefName: 'Credential reference',
-				modelsHintEmpty: 'The model selector will show no models; IDs outside this catalog can still be sent.',
+				modelsHintEmpty: 'No models are configured for this provider.',
+				agentEnabled: 'Allow Agent calls',
+				agentGrantReset: 'Changing the model ID clears Agent access.',
+				agentModelsLegend: 'Models the Agent can use',
+				agentModelsEmpty: 'No saved models yet. Save a provider and its models above first.',
+				agentConflictHint: 'Duplicate or invalid model IDs cannot be enabled. An existing grant on one of these rows can still be turned off.',
+				agentConflictRefused: 'Duplicate or invalid models cannot be enabled. Fix the model IDs first.',
+				agentDraftChanged: 'The saved providers or model access changed. Review the current settings and try again.',
+				agentSaved: 'Agent access settings saved.',
+				agentOffHint: 'Turning this off keeps the model choices below but stops the Agent from discovering or calling them.',
+				duplicateModelId: 'Use a unique ID for each model in this provider.',
 				invalidId: 'Provider ID must start with a lowercase letter and use only lowercase letters, digits, dots, dashes, or underscores.',
 				duplicateId: 'Another provider already uses this ID.',
 				duplicateRowsTitle: 'Duplicate provider IDs',
@@ -237,7 +247,17 @@ window.__ModuleLoader__.load({
 				providerIdHelp: '以小写字母开头的标识，在请求中唯一标识该提供商，并用于派生凭据名。',
 				baseUrlPlaceholder: 'https://gateway.example/v1',
 				credentialRefName: '凭据名',
-				modelsHintEmpty: '模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。',
+				modelsHintEmpty: '此提供商还没有配置模型。',
+				agentEnabled: '允许 Agent 调用',
+				agentGrantReset: '更改模型 ID 会清除 Agent 调用授权。',
+				agentModelsLegend: 'Agent 可调用的模型',
+				agentModelsEmpty: '还没有已保存的模型。先在上方保存提供商和模型。',
+				agentConflictHint: '重复或无效的模型 ID 不能开放；这些行已有授权仍可关闭。',
+				agentConflictRefused: '重复或无效的模型不能开放，请先调整模型 ID。',
+				agentDraftChanged: '已保存的提供商或模型授权已变化，请检查当前设置后再保存。',
+				agentSaved: 'Agent 调用设置已保存。',
+				agentOffHint: '关闭后保留下方勾选，但 Agent 无法发现或调用这些模型。',
+				duplicateModelId: '同一提供商内，每个模型必须使用不同的 ID。',
 				invalidId: 'Provider ID 需以小写字母开头，且只能包含小写字母、数字、点、短横线和下划线。',
 				duplicateId: '已有其他提供商使用这个 ID。',
 				duplicateRowsTitle: '提供商 ID 重复',
@@ -407,12 +427,51 @@ window.__ModuleLoader__.load({
 .dp-group-body { padding: 2px 12px 12px; display: flex; flex-direction: column; gap: 12px; }
 .dp-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .dp-models { display: flex; flex-direction: column; gap: 8px; }
-.dp-model-row { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto; gap: 8px; align-items: center; }
-.dp-model-row .dp-btn { justify-self: end; }
+.dp-model-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dp-model-row > .dp-input { flex: 1 1 120px; min-width: 0; }
+.dp-model-row > .dp-btn { flex: none; margin-inline-start: auto; }
 .dp-help { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.45; }
+/* Independent Agent access section */
+.dp-agent-card { display: flex; flex-direction: column; min-width: 0; }
+.dp-agent-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 8px; min-width: 0; }
+.dp-agent-switch-title { font-weight: 500; overflow-wrap: anywhere; cursor: pointer; }
+.dp-agent-switch { appearance: none; -webkit-appearance: none; flex: none; width: 34px; height: 20px; margin: 0; border-radius: 999px; background: var(--dsw-alias-border-l2); position: relative; cursor: pointer; transition: background .15s ease; }
+.dp-agent-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-label-on-color, var(--dsw-alias-bg-base, #fff)); box-shadow: 0 1px 2px rgba(0, 0, 0, .18); transition: transform .15s ease; }
+.dp-agent-switch:checked { background: var(--dsw-alias-button-primary-fill); }
+.dp-agent-switch:checked::after { transform: translateX(14px); }
+.dp-agent-switch:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.dp-agent-switch:disabled { opacity: .55; cursor: default; }
+.dp-agent-off-hint { padding: 0 14px 10px; font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary); }
+.dp-agent-fieldset { min-width: 0; margin: 0 14px; padding: 0; border: 0; }
+.dp-agent-legend { padding: 0 0 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dp-agent-scroll { max-height: 260px; overflow-y: auto; overflow-x: hidden; border-radius: 8px; min-width: 0; }
+.dp-agent-scroll:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.dp-agent-empty { padding: 10px 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; }
+.dp-agent-group { padding: 8px 2px; min-width: 0; }
+.dp-agent-group + .dp-agent-group { border-top: 1px solid var(--dsw-alias-border-l2); }
+.dp-agent-provider { padding: 0 4px 4px; font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.dp-agent-row { display: flex; align-items: flex-start; gap: 8px; padding: 5px 4px; border-radius: 8px; cursor: pointer; min-width: 0; }
+.dp-agent-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dp-agent-row-disabled { cursor: default; }
+.dp-agent-row-disabled:hover { background: transparent; }
+.dp-agent-row-disabled .dp-agent-text { opacity: .68; }
+.dp-agent-check { flex: none; width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--dsw-alias-button-primary-fill); cursor: pointer; }
+.dp-agent-check:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+.dp-agent-check:disabled { cursor: default; }
+.dp-agent-text { display: flex; flex-direction: column; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.dp-agent-model { color: var(--dsw-alias-label-primary); line-height: 1.4; overflow-wrap: anywhere; }
+.dp-agent-meta { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.dp-agent-footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px 12px; border-top: 1px solid var(--dsw-alias-border-l2); min-width: 0; }
+.dp-agent-footer #dp-agent-feedback { flex: 1 1 160px; min-width: 0; }
+@media (max-width: 520px) {
+  .dp-agent-head { align-items: flex-start; }
+  .dp-agent-scroll { max-height: 220px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dp-agent-switch, .dp-agent-switch::after { transition: none; }
+}
 .dp-create { border-top: 1px solid var(--dsw-alias-border-l2); }
 .dp-create-title { font-weight: 600; }
-.dp-create .dp-model-row { grid-template-columns: minmax(120px, 1fr) minmax(120px, 1fr) auto; }
 .dp-footer { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .dp-error { color: var(--dsw-alias-state-error-primary); font-size: 12px; overflow-wrap: anywhere; }
 .dp-residual-refs { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
@@ -435,7 +494,6 @@ window.__ModuleLoader__.load({
 .dp-preset-row + .dp-preset-row { border-top: 1px solid var(--dsw-alias-border-l2); padding-top: 8px; }
 .dp-preset { text-align: left; }
 @media (max-width: 520px) {
-  .dp-model-row { grid-template-columns: 1fr; }
   .dp-row { flex-wrap: wrap; }
   .dp-actions { width: 100%; justify-content: flex-end; }
 }
@@ -821,10 +879,15 @@ window.__ModuleLoader__.load({
 
 		/**
 		 * Clone one provider spec so the panel edits a draft, not the stored value.
+		 * Agent grants live only in the saved configuration; the editor draft records
+		 * lineage for existing rows so a save can preserve a still-current grant, and
+		 * clear it when that row's model ID changes. An optional lineage marker is
+		 * stripped everywhere a draft is validated, compared or persisted.
 		 * @param {object} spec - stored provider.
+		 * @param {boolean} includeLineage - attach saved-row lineage to model clones.
 		 * @returns {object} a detached draft.
 		 */
-		function draftOf(spec) {
+		function draftOf(spec, includeLineage = false) {
 			return {
 				id: spec.id,
 				kind: spec.kind,
@@ -835,7 +898,10 @@ window.__ModuleLoader__.load({
 				retryPolicy: spec.retryPolicy === undefined ? 'default' : spec.retryPolicy,
 				credentialRef: spec.credentialRef,
 				extraCredentialRef: spec.extraCredentialRef,
-				models: Array.isArray(spec.models) ? spec.models.map((entry) => ({ label: entry.label, id: entry.id })) : [],
+				models: Array.isArray(spec.models) ? spec.models.map((entry, index) => ({
+					label: entry.label, id: entry.id,
+					...(includeLineage ? { dpSource: { index, id: entry.id } } : {})
+				})) : [],
 				isNew: false
 			};
 		}
@@ -879,6 +945,104 @@ window.__ModuleLoader__.load({
 				if (!duplicates.includes(spec.id)) duplicates.push(spec.id);
 			}
 			return duplicates;
+		}
+
+		/**
+		 * Duplicate non-empty model IDs inside one provider, matching the Host's
+		 * `findDuplicateModelIds` (trimmed, empty IDs ignored).
+		 * @param {object[]} models - model catalog entries.
+		 * @returns {Set<string>} the duplicated IDs.
+		 */
+		function duplicateModelIdsOf(models) {
+			const seen = new Set();
+			const duplicates = new Set();
+			for (const entry of Array.isArray(models) ? models : []) {
+				const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
+				if (id === '') continue;
+				if (seen.has(id)) duplicates.add(id);
+				else seen.add(id);
+			}
+			return duplicates;
+		}
+
+		/**
+		 * Flatten the saved provider catalog into the rows shown by the independent
+		 * Agent access section. Rows carry a stable key for the draft, the copy the
+		 * list shows, and whether enabling that row is refused (duplicate provider or
+		 * model IDs, or an empty model ID). An existing saved grant on a conflict row
+		 * is still rendered so it can be revoked.
+		 * @param {object[]} providers - saved provider rows.
+		 * @returns {object[]} flattened model rows.
+		 */
+		function agentRowsOf(providers) {
+			const rows = [];
+			const duplicateProviders = duplicateProviderIds(providers);
+			const firstProviderIndex = new Map();
+			(Array.isArray(providers) ? providers : []).forEach((provider, providerIndex) => {
+				if (provider === null || typeof provider !== 'object') return;
+				const providerId = typeof provider.id === 'string' ? provider.id : '';
+				if (!firstProviderIndex.has(providerId)) firstProviderIndex.set(providerId, providerIndex);
+				const shadowed = providerId !== '' && firstProviderIndex.get(providerId) !== providerIndex;
+				const providerConflict = shadowed || duplicateProviders.includes(providerId) || !isProviderId(providerId);
+				const providerName = typeof provider.displayName === 'string' && provider.displayName.trim() !== ''
+					? provider.displayName.trim() : providerId;
+				const models = Array.isArray(provider.models) ? provider.models : [];
+				const duplicateModels = duplicateModelIdsOf(models);
+				models.forEach((model, modelIndex) => {
+					if (model === null || typeof model !== 'object') return;
+					const modelId = typeof model.id === 'string' ? model.id.trim() : '';
+					const modelLabel = typeof model.label === 'string' && model.label.trim() !== ''
+						? model.label.trim() : (modelId !== '' ? modelId : providerName);
+					rows.push({
+						key: providerIndex + ':' + modelIndex,
+						providerIndex, modelIndex,
+						providerName: providerName !== '' ? providerName : providerId,
+						modelLabel,
+						meta: (providerName !== '' ? providerName : providerId) + ' · ' + providerId + '/' + modelId,
+						checked: model.agentEnabled === true,
+						conflict: providerConflict || modelId === '' || duplicateModels.has(modelId)
+					});
+				});
+			});
+			return rows;
+		}
+
+		/**
+		 * The switch has no saved value when the configuration predates it: legacy
+		 * grants keep working and show the switch as on, while no checks means the
+		 * section opens off. An explicit `false` always wins over saved grants.
+		 * @param {object|undefined} value - saved configuration value.
+		 * @param {object[]} rows - flattened saved model rows.
+		 * @returns {boolean} the saved switch state shown to the user.
+		 */
+		function savedAgentSwitchOn(value, rows) {
+			if (value?.agentCallsEnabled === true) return true;
+			if (value?.agentCallsEnabled === false) return false;
+			return rows.some((row) => row.checked);
+		}
+
+		/**
+		 * Fingerprint the parts of the saved configuration an Agent-access draft
+		 * depends on. Provider metadata, defaults, timeout and credentials are left
+		 * out: a concurrent write to those is preserved by merging onto the current
+		 * snapshot, while changed model rows or grants expire a stale draft.
+		 * @param {object|undefined} value - saved configuration value.
+		 * @param {object[]} providers - saved providers.
+		 * @returns {string} deterministic fingerprint.
+		 */
+		function agentSnapshotFingerprint(value, providers) {
+			const flag = value?.agentCallsEnabled === true ? true : value?.agentCallsEnabled === false ? false : 'missing';
+			return JSON.stringify({
+				agentCallsEnabled: flag,
+				providers: (Array.isArray(providers) ? providers : []).map((provider) => ({
+					id: provider?.id,
+					models: Array.isArray(provider?.models) ? provider.models.map((model) => ({
+						id: model?.id,
+						label: model?.label,
+						agentEnabled: model?.agentEnabled === true
+					})) : []
+				}))
+			});
 		}
 
 		/**
@@ -1037,12 +1201,29 @@ window.__ModuleLoader__.load({
 			 */
 			const [credentialSaveFailures, setCredentialSaveFailures] = useState([]);
 			/**
+			 * Independent Agent-access draft: null until a switch or checkbox edit is
+			 * staged. It only targets saved models with the given baseline fingerprint;
+			 * its own feedback never shares the provider editor's error/notice.
+			 */
+			const [grantDraft, setGrantDraft] = useState(null);
+			const [agentError, setAgentError] = useState(null);
+			const [agentNotice, setAgentNotice] = useState(null);
+			const [agentSaving, setAgentSaving] = useState(false);
+			/**
+			 * Last committed Agent-access projection while its mutation has not yet
+			 * reached the mirror snapshot. It is display-only and expires as soon as
+			 * the corresponding snapshot revision changes (or its fingerprint moves
+			 * when no revision is exposed), so an authoritative snapshot always wins.
+			 */
+			const [committedGrant, setCommittedGrant] = useState(null);
+			/**
 			 * Draft identity fences editor updates. Field generations fence credential
 			 * completions independently so one edited input cannot undo another result.
 			 * The epoch and global write sequence keep older success feedback dismissed.
 			 */
 			const [operationGeneration] = useState(() => ({
 				epoch: 0, draftId: 0, active: 0, latestDraft: null,
+				agentDraftEdits: 0, agentSaveSeq: 0,
 				globalWrites: { timeoutMs: 0, defaultProvider: 0 }, credentialEdits: { secret: 0, accountId: 0 }
 			}));
 			const [latestCredentials] = useState(() => ({ secret: '', accountId: '' }));
@@ -1063,6 +1244,24 @@ window.__ModuleLoader__.load({
 			const timeoutMs = isValidTimeout(storedTimeout) ? storedTimeout : DEFAULT_TIMEOUT_MS;
 			const [timeoutInput, setTimeoutInput] = useState(() => String(timeoutMs));
 			const [timeoutEdit] = useState(() => ({ dirty: false, pending: null, generation: 0 }));
+			/** Saved rows and baseline derived from the current ready snapshot. */
+			const agentRows = agentRowsOf(providers);
+			const savedSwitchOn = savedAgentSwitchOn(value, agentRows);
+			const agentFingerprint = agentSnapshotFingerprint(value, providers);
+			/** A draft survives hot updates only while its baseline still matches. */
+			const activeGrantDraft = grantDraft !== null && grantDraft.baseline === agentFingerprint ? grantDraft : null;
+			const staleGrantDraft = grantDraft !== null && activeGrantDraft === null;
+			const visibleCommittedGrant = committedGrant !== null && snapshot !== undefined && snapshot.status === 'ready'
+				&& (committedGrant.revision !== undefined
+					? snapshot.revision === committedGrant.revision
+					: committedGrant.baseline === agentFingerprint) ? committedGrant : null;
+			const displayedGrant = activeGrantDraft !== null ? activeGrantDraft : visibleCommittedGrant;
+			const agentSwitchOn = displayedGrant !== null ? displayedGrant.switchOn : savedSwitchOn;
+			const agentDirty = activeGrantDraft !== null && (activeGrantDraft.switchOn !== savedSwitchOn
+				|| agentRows.some((row) => {
+					const desired = Object.hasOwn(activeGrantDraft.checks, row.key) ? activeGrantDraft.checks[row.key] : row.checked;
+					return desired !== row.checked;
+				}));
 
 			function readStoredTimeout() {
 				const live = configForm.getSnapshot();
@@ -1138,7 +1337,7 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				resetEditorState();
-				changeDraft(draftOf(provider));
+				changeDraft(draftOf(provider, true));
 				setOpenIdentity(providerIdentity(provider));
 			}
 
@@ -1217,6 +1416,138 @@ window.__ModuleLoader__.load({
 				setDraft(next);
 			}
 
+			/**
+			 * Stage one independent Agent-access edit. A draft from another saved
+			 * snapshot is dropped and rebuilt from the current saved rows. Edits feed
+			 * a functional updater so two controls changed in one render both land.
+			 * @param {(draft: object) => object} update - pure draft transition.
+			 */
+			function updateAgentDraft(update) {
+				if (!writable || busy || operationGeneration.active > 0 || visibleCommittedGrant !== null) return;
+				setCommittedGrant(null);
+				operationGeneration.agentDraftEdits += 1;
+				setAgentError(null);
+				setAgentNotice(null);
+				setGrantDraft((current) => {
+					const active = current !== null && current.baseline === agentFingerprint ? current : null;
+					const base = active !== null ? active : {
+						baseline: agentFingerprint,
+						switchOn: savedSwitchOn,
+						checks: Object.fromEntries(agentRows.map((row) => [row.key, row.checked]))
+					};
+					return update(base);
+				});
+			}
+
+			/** Discard the independent Agent-access draft and its own feedback. */
+			function cancelAgentDraft() {
+				if (operationGeneration.active > 0 || visibleCommittedGrant !== null) return;
+				setCommittedGrant(null);
+				operationGeneration.agentDraftEdits += 1;
+				setGrantDraft(null);
+				setAgentError(null);
+				setAgentNotice(null);
+			}
+
+			/**
+			 * Persist the switch and checked saved models in one ordered write.
+			 * The queued callback reads the current snapshot, verifies the draft's
+			 * baseline is still current, and merges only changed grant flags onto
+			 * the latest providers. Defaults, model metadata, timeout and credentials
+			 * are never included. A refusal or stale update keeps the section's own
+			 * draft/feedback independent from the provider editor.
+			 */
+			async function saveAgentSettings() {
+				const draftSnapshot = activeGrantDraft;
+				if (!writable || busy || draftSnapshot === null || visibleCommittedGrant !== null) return;
+				const editId = operationGeneration.agentDraftEdits;
+				const sequence = ++operationGeneration.agentSaveSeq;
+				const token = beginOperation();
+				setAgentSaving(true);
+				setCommittedGrant(null);
+				setAgentError(null);
+				setAgentNotice(null);
+				try {
+					const result = await queueConfigWrite(configForm, async (current, mutate) => {
+						if (operationGeneration.agentDraftEdits !== editId || operationGeneration.agentSaveSeq !== sequence) return { kind: 'superseded' };
+						if (!current || !Array.isArray(current.providers)) return { kind: 'refused' };
+						if (agentSnapshotFingerprint(current, current.providers) !== draftSnapshot.baseline) return { kind: 'expired' };
+						const currentRows = agentRowsOf(current.providers);
+						const providerChanges = [];
+						for (const row of currentRows) {
+							const desired = Object.hasOwn(draftSnapshot.checks, row.key) ? draftSnapshot.checks[row.key] : row.checked;
+							if (desired === row.checked) continue;
+							if (desired === true && row.conflict) return { kind: 'conflict' };
+							providerChanges.push({ providerIndex: row.providerIndex, modelIndex: row.modelIndex, desired });
+						}
+						let nextProviders = current.providers;
+						if (providerChanges.length > 0) {
+							nextProviders = current.providers.map((provider, providerIndex) => {
+								const changes = providerChanges.filter((change) => change.providerIndex === providerIndex);
+								if (changes.length === 0) return provider;
+								const models = Array.isArray(provider.models) ? provider.models.slice() : [];
+								for (const change of changes) {
+									const model = { ...models[change.modelIndex] };
+									if (change.desired === true) model.agentEnabled = true;
+									else delete model.agentEnabled;
+									models[change.modelIndex] = model;
+								}
+								return { ...provider, models };
+							});
+						}
+						const ops = [];
+						if (providerChanges.length > 0) ops.push({ op: 'set', path: ['providers'], value: nextProviders });
+						ops.push({ op: 'set', path: ['agentCallsEnabled'], value: draftSnapshot.switchOn });
+						const ok = await mutate(ops);
+						return ok === true ? { kind: 'saved' } : { kind: 'refused' };
+					});
+					if (result?.kind === 'superseded') return;
+					if (operationGeneration.agentDraftEdits !== editId || operationGeneration.agentSaveSeq !== sequence) return;
+					if (result?.kind === 'saved') {
+						operationGeneration.agentDraftEdits += 1;
+						const live = configForm.getSnapshot();
+						const liveValue = live?.status === 'ready' ? live.value : undefined;
+						const liveFingerprint = liveValue === undefined ? null
+							: agentSnapshotFingerprint(liveValue, Array.isArray(liveValue.providers) ? liveValue.providers : []);
+						if (liveValue !== undefined && liveFingerprint === draftSnapshot.baseline) {
+							setCommittedGrant({
+								baseline: draftSnapshot.baseline,
+								revision: live.revision,
+								switchOn: draftSnapshot.switchOn,
+								checks: { ...draftSnapshot.checks }
+							});
+						} else {
+							setCommittedGrant(null);
+						}
+						setGrantDraft(null);
+						setAgentNotice(t('agentSaved'));
+					} else if (result?.kind === 'expired') {
+						operationGeneration.agentDraftEdits += 1;
+						setGrantDraft(null);
+						setAgentError(t('agentDraftChanged'));
+					} else if (result?.kind === 'conflict') {
+						setAgentError(t('agentConflictRefused'));
+					} else {
+						const live = configForm.getSnapshot();
+						const liveValue = live?.status === 'ready' ? live.value : undefined;
+						const liveFingerprint = liveValue === undefined ? null
+							: agentSnapshotFingerprint(liveValue, Array.isArray(liveValue.providers) ? liveValue.providers : []);
+						if (liveFingerprint !== null && liveFingerprint !== draftSnapshot.baseline) {
+							operationGeneration.agentDraftEdits += 1;
+							setGrantDraft(null);
+							setAgentError(t('agentDraftChanged'));
+						} else {
+							setAgentError(t('saveRefused'));
+						}
+					}
+				} catch {
+					if (operationGeneration.agentDraftEdits === editId && operationGeneration.agentSaveSeq === sequence) setAgentError(t('saveRefused'));
+				} finally {
+					setAgentSaving(false);
+					endOperation(token);
+				}
+			}
+
 			/** Show or hide the preset / custom chooser under the add button. */
 			function toggleAddChooser() {
 				setError(null);
@@ -1288,7 +1619,12 @@ window.__ModuleLoader__.load({
 				if (!/^https?:\/\//.test(spec.baseUrl)) return t('invalidBaseUrl');
 				if (!spec.endpoint.startsWith('/')) return t('invalidEndpoint');
 				if (spec.models.some((entry) => entry.id.trim() === '')) return t('invalidModelId');
+				if (hasDuplicateModelIds(spec.models)) return t('duplicateModelId');
 				return undefined;
+			}
+
+			function hasDuplicateModelIds(models) {
+				return duplicateModelIdsOf(models).size > 0;
 			}
 
 			async function writeCredential(ref, value) {
@@ -1298,8 +1634,18 @@ window.__ModuleLoader__.load({
 				return response;
 			}
 
-			/** Normalize a validated draft for comparison and persistence. */
-			function storedProvider(draft) {
+			/**
+			 * Normalize a validated draft for comparison and persistence. Existing
+			 * saved grants are read from the current saved row at commit time, never
+			 * copied from the opening snapshot: a continuing model keeps whatever
+			 * grant the latest snapshot has (so an external revocation is not
+			 * restored), a model whose ID changed loses its lineage and grant, and a
+			 * renamed model keeps it. New or recreated rows never gain a grant here.
+			 * @param {object} draft - validated editor draft.
+			 * @param {object|undefined} previous - current saved row being replaced.
+			 * @returns {object} stored provider without internal lineage markers.
+			 */
+			function storedProvider(draft, previous) {
 				// Reference names are generated, never typed. The native built-in row reuses
 				// the credential-center name; every other row keeps a conforming stored name
 				// of its own, or derives one from the id typed in this form — never a shared
@@ -1310,6 +1656,7 @@ window.__ModuleLoader__.load({
 				const extraRef = EXTRA_CREDENTIAL_KINDS.has(draft.kind)
 					? (derivedRefs.extraCredentialRef !== undefined ? derivedRefs.extraCredentialRef : accountIdRef(draft.id))
 					: undefined;
+				const previousModels = Array.isArray(previous?.models) ? previous.models : [];
 				const stored = {
 					id: draft.id,
 					kind: draft.kind,
@@ -1320,10 +1667,24 @@ window.__ModuleLoader__.load({
 					retryPolicy: draft.retryPolicy,
 					models: draft.models
 						.filter((entry) => entry.id.trim() !== '')
-						.map((entry) => ({
-							label: entry.label.trim() === '' ? entry.id.trim() : entry.label.trim(),
-							id: entry.id.trim()
-						}))
+						.map((entry) => {
+							const id = entry.id.trim();
+							const model = {
+								label: entry.label.trim() === '' ? id : entry.label.trim(),
+								id
+							};
+							const origin = entry.dpSource;
+							if (origin !== undefined && origin !== null && Number.isInteger(origin.index)
+								&& typeof origin.id === 'string' && origin.id.trim() === id) {
+								const before = previousModels[origin.index];
+								if (before !== null && typeof before === 'object'
+									&& typeof before.id === 'string' && before.id.trim() === id
+									&& before.agentEnabled === true) {
+									model.agentEnabled = true;
+								}
+							}
+							return model;
+						})
 				};
 				if (typeof draft.authHeader === 'string' && draft.authHeader.trim() !== '') stored.authHeader = draft.authHeader.trim();
 				if (extraRef !== undefined) stored.extraCredentialRef = extraRef;
@@ -1331,12 +1692,38 @@ window.__ModuleLoader__.load({
 			}
 
 			/**
+			 * Re-anchor lineage markers after the submitted draft was saved, so a
+			 * still-open editor (for example after a credential failure) continues to
+			 * map rows to their new saved indexes while keeping edits typed during
+			 * the write. Rows added or renamed to another ID lose lineage.
+			 * @param {object} submitted - draft that produced the stored row.
+			 * @param {object[]} latestModels - most recent editor models.
+			 * @returns {object[]} models with refreshed markers.
+			 */
+			function rebaseDraftSources(submitted, latestModels) {
+				const byOrigin = new Map();
+				submitted.models.forEach((entry, index) => {
+					if (entry.dpSource) byOrigin.set(entry.dpSource.index + '|' + entry.dpSource.id, index);
+				});
+				return latestModels.map((entry) => {
+					if (!entry.dpSource) return entry;
+					const savedIndex = byOrigin.get(entry.dpSource.index + '|' + entry.dpSource.id);
+					const submittedRow = savedIndex === undefined ? undefined : submitted.models[savedIndex];
+					if (submittedRow === undefined || typeof entry.id !== 'string'
+						|| typeof submittedRow.id !== 'string' || entry.id.trim() !== submittedRow.id.trim()) {
+						const { dpSource, ...rest } = entry;
+						return rest;
+					}
+					return { ...entry, dpSource: { index: savedIndex, id: entry.id } };
+				});
+			}
+
+			/**
 			 * Persist the open draft and any staged credential.
 			 * @returns {Promise<void>} settles after the write attempt.
 			 */
 			async function saveDraft() {
-				const stored = storedProvider(draft);
-				const identity = providerIdentity(stored);
+				let stored;
 				const token = beginOperation();
 				setError(null);
 				setNotice(null);
@@ -1347,7 +1734,7 @@ window.__ModuleLoader__.load({
 							setError(t('saveRefused'));
 							return null;
 						}
-						const index = indexOfProvider(current.providers, openIdentity);
+						const index = draft.isNew ? -1 : indexOfProvider(current.providers, openIdentity);
 						if (!draft.isNew && index === -1) {
 							setError(t('providerChanged'));
 							return null;
@@ -1357,6 +1744,7 @@ window.__ModuleLoader__.load({
 							setError(problem);
 							return null;
 						}
+						stored = storedProvider(draft, draft.isNew ? undefined : current.providers[index]);
 
 						const nextProviders = current.providers.slice();
 						if (draft.isNew) nextProviders.push(stored);
@@ -1376,10 +1764,13 @@ window.__ModuleLoader__.load({
 						return;
 					}
 					// Configuration committed even if the user typed while waiting.
+					const identity = providerIdentity(stored);
 					setOpenIdentity(identity);
-					changeDraft({ ...operationGeneration.latestDraft, id: stored.id, isNew: false,
-						credentialRef: stored.credentialRef, extraCredentialRef: stored.extraCredentialRef });
-					await saveCredentials(token, identity);
+					const latestDraft = operationGeneration.latestDraft;
+					changeDraft({ ...latestDraft, id: stored.id, isNew: false,
+						credentialRef: stored.credentialRef, extraCredentialRef: stored.extraCredentialRef,
+						models: rebaseDraftSources(draft, latestDraft.models) });
+					await saveCredentials(token, identity, false);
 				} catch (writeError) {
 					if (token.draftId === operationGeneration.draftId) setError(t('saveRefused'));
 				} finally {
@@ -1456,7 +1847,8 @@ window.__ModuleLoader__.load({
 				}
 				if (pending.length > 0) return;
 				const latest = operationGeneration.latestDraft;
-				if (validateDraft(latest, []) !== undefined || providerIdentity(storedProvider(latest)) !== identity) {
+				const draftSaved = validateDraft(latest, []) === undefined && providerIdentity(storedProvider(latest)) === identity;
+				if (!draftSaved) {
 					setNotice(t(items.length > 0 ? 'credentialSavedDraftUnsaved' : 'providerDraftUnsaved'));
 					return;
 				}
@@ -1771,10 +2163,11 @@ window.__ModuleLoader__.load({
 				return ok;
 			}
 
-			/** @param {object} spec - the draft. @param {number} index - model row. @param {string} key - field. @param {string} text - new value. */
-			function updateModel(spec, index, key, text) {
+			function updateModel(spec, index, key, value) {
 				const models = spec.models.slice();
-				models[index] = { ...models[index], [key]: text };
+				const model = models[index];
+				models[index] = { ...model, [key]: value };
+				if (key === 'id' && value.trim() !== model.id.trim()) delete models[index].dpSource;
 				changeDraft({ ...spec, models });
 			}
 
@@ -2057,6 +2450,7 @@ window.__ModuleLoader__.load({
 							className: 'dp-input',
 							type: 'text',
 							'aria-label': t('modelId') + ' ' + (index + 1),
+							'aria-description': t('agentGrantReset'),
 							placeholder: t('modelId'),
 							value: model.id,
 							disabled: !writable,
@@ -2080,7 +2474,7 @@ window.__ModuleLoader__.load({
 			 */
 			function credentialSaveFailureBlock() {
 				if (credentialSaveFailures.length === 0) return null;
-				return h('div', { id: 'dp-credential-save-failed', className: 'dp-error' },
+				return h('div', { id: 'dp-credential-save-failed', className: 'dp-error', role: 'alert' },
 					h('div', null, t('credentialSaveFailed')),
 					h('div', { className: 'dp-residual-refs' }, credentialSaveFailures.map((item) => h('code', { key: item.field + ':' + item.ref }, item.ref))),
 					h('button', {
@@ -2199,7 +2593,7 @@ window.__ModuleLoader__.load({
 						)
 					),
 					credentialSaveFailureBlock(),
-					error !== null ? h('div', { className: 'dp-error' }, error) : null,
+					error !== null ? h('div', { className: 'dp-error', role: 'alert' }, error) : null,
 					h('div', { className: 'dp-footer' },
 						h('button', {
 							type: 'button',
@@ -2309,6 +2703,7 @@ window.__ModuleLoader__.load({
 					h('div', { className: 'dp-models' },
 						h('div', { className: 'dp-section-label', style: { padding: 0 } }, t('models')),
 						modelRows,
+						hasDuplicateModelIds(draft.models) ? h('div', { className: 'dp-hint' }, t('duplicateModelId')) : null,
 						h('div', { className: 'dp-footer' },
 							h('button', {
 								type: 'button',
@@ -2319,7 +2714,7 @@ window.__ModuleLoader__.load({
 						)
 					),
 					credentialSaveFailureBlock(),
-					error !== null ? h('div', { className: 'dp-error' }, error) : null,
+					error !== null ? h('div', { className: 'dp-error', role: 'alert' }, error) : null,
 					h('div', { className: 'dp-footer' },
 						h('button', {
 							type: 'button',
@@ -2360,6 +2755,133 @@ window.__ModuleLoader__.load({
 						}, t('customApi'))
 					),
 					h('div', { className: 'dp-hint' }, t('presetHint'))
+				);
+			}
+
+			/**
+			 * Build the independent Agent-access section after the provider list and
+			 * add chooser: a labelled switch row, a fieldset of saved models grouped by
+			 * provider, and the section's own Save/Cancel and feedback. Only saved
+			 * models appear; conflict rows can revoke an existing grant but cannot be
+			 * newly checked, and switching the gate off keeps every check disabled.
+			 * @returns {object} React element tree.
+			 */
+			function agentAccessSection() {
+				const listDisabled = !writable || busy || !agentSwitchOn || visibleCommittedGrant !== null;
+				const groups = [];
+				for (const row of agentRows) {
+					let group = groups.find((entry) => entry.providerIndex === row.providerIndex);
+					if (group === undefined) {
+						group = { providerIndex: row.providerIndex, providerName: row.providerName, rows: [] };
+						groups.push(group);
+					}
+					group.rows.push(row);
+				}
+				const feedback = agentError !== null ? agentError
+					: staleGrantDraft ? t('agentDraftChanged') : null;
+				const scroller = h('div', {
+					id: 'dp-agent-models-scroll',
+					className: 'dp-agent-scroll',
+					role: 'group',
+					'aria-labelledby': 'dp-agent-models-legend',
+					tabIndex: 0
+				}, groups.length === 0
+					? h('div', { className: 'dp-agent-empty' }, t('agentModelsEmpty'))
+					: groups.map((group) => h('div', {
+						key: group.providerIndex,
+						className: 'dp-agent-group',
+						role: 'group',
+						'aria-labelledby': 'dp-agent-provider-' + group.providerIndex
+					},
+						h('div', { id: 'dp-agent-provider-' + group.providerIndex, className: 'dp-agent-provider' }, group.providerName),
+						group.rows.map((row) => {
+							const checked = displayedGrant !== null && Object.hasOwn(displayedGrant.checks, row.key)
+								? displayedGrant.checks[row.key] : row.checked;
+							const conflictLocked = row.conflict && row.checked !== true;
+							const disabled = listDisabled || conflictLocked;
+							const controlId = 'dp-agent-check-' + row.key.replace(':', '-');
+							return h('label', {
+								key: row.key,
+								htmlFor: controlId,
+								className: 'dp-agent-row' + (disabled ? ' dp-agent-row-disabled' : '')
+							},
+								h('input', {
+									id: controlId,
+									type: 'checkbox',
+									className: 'dp-agent-check',
+									checked,
+									disabled,
+									'aria-label': row.modelLabel + ' · ' + row.meta,
+									'aria-description': row.conflict ? t('agentConflictHint') : undefined,
+									title: row.conflict ? t('agentConflictHint') : undefined,
+									onChange: (event) => {
+										if (disabled || !writable || busy) return;
+										const nextChecked = event.target.checked;
+										updateAgentDraft((state) => {
+											if (!state.switchOn) return state;
+											return { ...state, checks: { ...state.checks, [row.key]: nextChecked } };
+										});
+									}
+								}),
+								h('span', { className: 'dp-agent-text' },
+									h('span', { className: 'dp-agent-model' }, row.modelLabel),
+									h('span', { className: 'dp-agent-meta' }, row.meta)
+								)
+							);
+						})
+					)));
+				return h('div', { id: 'dp-agent-access', className: 'dp-card dp-agent-card' },
+					h('div', { className: 'dp-agent-head' },
+						h('label', {
+							id: 'dp-agent-switch-label',
+							htmlFor: 'dp-agent-calls-enabled',
+							className: 'dp-agent-switch-title'
+						}, t('agentEnabled')),
+						h('input', {
+							id: 'dp-agent-calls-enabled',
+							type: 'checkbox',
+							role: 'switch',
+							className: 'dp-agent-switch',
+							checked: agentSwitchOn,
+							disabled: !writable || busy || visibleCommittedGrant !== null,
+							'aria-labelledby': 'dp-agent-switch-label',
+							'aria-describedby': agentSwitchOn ? undefined : 'dp-agent-off-hint',
+							onChange: (event) => {
+								if (!writable || busy || visibleCommittedGrant !== null) return;
+								const nextOn = event.target.checked;
+								updateAgentDraft((state) => ({ ...state, switchOn: nextOn }));
+							}
+						})
+					),
+					agentSwitchOn ? null : h('div', { id: 'dp-agent-off-hint', className: 'dp-agent-off-hint' }, t('agentOffHint')),
+					h('fieldset', {
+						id: 'dp-agent-models',
+						className: 'dp-agent-fieldset',
+						disabled: listDisabled,
+						'aria-disabled': listDisabled || undefined
+					},
+						h('legend', { id: 'dp-agent-models-legend', className: 'dp-agent-legend' }, t('agentModelsLegend')),
+						scroller
+					),
+					h('div', { className: 'dp-agent-footer' },
+						h('button', {
+							id: 'dp-agent-save',
+							type: 'button',
+							className: 'dp-btn dp-btn-primary',
+							disabled: busy || !writable || !agentDirty || visibleCommittedGrant !== null,
+							onClick: () => { void saveAgentSettings(); }
+						}, agentSaving ? t('saving') : t('save')),
+							h('button', {
+								id: 'dp-agent-cancel',
+								type: 'button',
+								className: 'dp-btn',
+								disabled: busy || agentSaving || grantDraft === null || visibleCommittedGrant !== null,
+								onClick: cancelAgentDraft
+							}, t('cancel')),
+						feedback !== null
+							? h('div', { id: 'dp-agent-feedback', className: 'dp-error', role: 'alert' }, feedback)
+							: agentNotice !== null ? h('div', { id: 'dp-agent-feedback', className: 'dp-ok', role: 'status' }, agentNotice) : null
+					)
 				);
 			}
 
@@ -2433,7 +2955,8 @@ window.__ModuleLoader__.load({
 						}, t('addProvider'))
 					),
 					addChooserOpen ? addChooser() : null
-				)
+				),
+				agentAccessSection()
 			);
 		}
 
@@ -2998,7 +3521,7 @@ window.__ModuleLoader__.load({
 					return;
 				}
 				const requestQuestions = snapshotCards(cards);
-				const requestProviderIdentity = activeProvider === undefined ? undefined : providerIdentity(activeProvider);
+				const requestProviderIdentity = activeProvider === undefined ? undefined : JSON.stringify(draftOf(activeProvider, false));
 				const controller = new AbortController();
 				runAbort.current = controller;
 				setErrorKey(null);
@@ -3013,7 +3536,7 @@ window.__ModuleLoader__.load({
 								const currentProvider = dedupeProvidersById(current?.providers).find((row) => row.id === activeProviderId);
 								const latestModel = current?.defaultModels?.[activeProviderId];
 								if (!controller.signal.aborted && currentProvider !== undefined
-									&& providerIdentity(currentProvider) === requestProviderIdentity
+								&& JSON.stringify(draftOf(currentProvider, false)) === requestProviderIdentity
 									&& modelEntriesOf(currentProvider).some((model) => model.id === activeModelId)
 									&& latestModel === defaultModels[activeProviderId]) {
 									return mutate([{ op: 'set', path: ['defaultModels'], value: { ...current.defaultModels, [activeProviderId]: activeModelId } }]);

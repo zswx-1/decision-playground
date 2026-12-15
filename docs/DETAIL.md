@@ -8,7 +8,7 @@
 - 提供商可增删：Jev、Clef 预设 + 自定义 System One 兼容端点；每家可维护模型目录。
 - 三类问题：noul、choice、score（Choice 选项行与 Score 档位行均可增删）。
 - 凭据全部入凭据中心（不落明文配置）；设置进插件设置页。
-- agent tool `decision_run`：由 agent 直接发起一次决策请求。
+- Agent 工具：`decision_list_models` 查看已授权目录，`decision_run` 发起一次决策。
 
 ## 当前里程碑状态
 
@@ -17,9 +17,10 @@
 | M1 | bundle 骨架安装 | 已完成 |
 | M2 | 设置页 + 凭据 + 提供商/模型目录增删 | 已完成 |
 | M3 | 适配层：真实调通 Jev / Clef / System One | 已完成（本版本 1.3.0；Clef 真实调用通过，Jev 适配代码由单测覆盖，未做真实调用——用户裁定） |
-| M4 | 右侧栏 tab + 三题型表单 + 结果 + `decision_run` | 已完成（当前 1.5.1；右侧栏 tab、三题型表单、按题型结果渲染与 `decision_run` 工具均已落地，Clef 真调经 tool 路径通过；面板桥从 `connection.rpc.handle` 修正为 `/api` 精确 Fetch 路由，见 DESIGN §8.17；修复批次 R1 的测试基建与合法 `__proto__` ID 修复、R2 的运行链路可靠性、R3 的凭据隔离与所有权、R4 的行身份与双入口必填校验、R5 的面板高度保护、R6 的真实门禁修复视图/重试保留/凭据失败恢复、R7 的设置页异步/状态管理（结构变化关闭编辑器、残留队列合并、引用漂移拦截、操作代际）见 DESIGN §8.18） |
+| M4 | 右侧栏 tab、三题型表单、结果与工具执行入口 | 1.5.1 基线已具备，Clef 曾经工具路径真实调用通过 |
+| M5 | 独立授权区、逐模型授权、工具目录与显式选模 | 1.6.0 |
 
-M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层会在 `runDecision` 被调用时发真实 HTTP 请求**。M4 起面板与 `decision_run` 工具共用同一个 Host 操作，所以两条入口的请求体、归一化结果与错误码完全一致。
+M3 起适配层在 `runDecision` 被调用时发送 HTTP 请求。M4 起面板和 `decision_run` 共用 Host 操作。1.6.0 起 Agent 工具入口先检查授权与就绪状态，并将运行失败封装为工具错误。用户在设置页底部的「允许 Agent 调用」区统一保存授权设置；只有总开关允许且模型显式授权时，Agent 才能发现和调用。
 
 ## 设置页位置
 
@@ -31,12 +32,13 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 
 ## 设置页怎么用
 
-页面分三层：
+页面从上到下依次为：
 
 1. **默认项**（列表上方一行）：默认 Provider 下拉、超时（毫秒）。默认 Provider 选中即提交；超时只在失焦时提交有效更改：有效范围 1..2147483647 毫秒，范围内取整，非法或未变的值不写入并恢复为待提交值或已保存值。两项反馈按字段分开显示在下方（「默认 Provider · 已保存。」/「超时（毫秒） · 已保存。」）；同一字段的新提交才替换它的旧反馈，另一字段的成功不会清掉拒绝提示。被拒后按**最新已接受值**回退；超时输入框在写入等待期间新输入的值保留，不因中间成功或拒绝结果被覆盖。超时写入在**真正出队时再与当时的已保存值比较**，相同就跳过这次写入、也不显示「已保存」：等待期间改回原值时，若前一笔已被接受（已保存值已变成新值）仍要提交一次以恢复原值；若前一笔被拒（已保存值仍是原值），改回原值不再产生多余的重复提交。输入框里更新且尚未提交的值不会因上一笔成功而显示为已保存。
 2. **提供商折叠行**：每行 `显示名称（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`。默认折叠，一次只展开一个。点编辑 / 删除时按行内容在最新配置里找到该行：内容不同的同 ID 行可以分别编辑/删除，删一行只删那一行（R4）；内容完全相同的行无法区分，交给修复视图。该行已变化或不存在时，提示重新打开当前行再保存；删除 / 修复会关闭已打开的编辑面板并丢弃暂存值。
 3. **修复视图**（存在重复或不合法 Provider ID 时显示）：重复 ID 每组列出行摘要（显示名 · 端点 · 模型数 · 凭据名），选一行保留；不合法的 ID 单独成组，固定标为删除。点「应用修复」一次保存：不合法的行被移除，凭据保留在凭据中心；重复组未保留的行被删除，只清除它们独占、其他行不再使用的凭据。默认 Provider 原本非空且被移除时改为剩余首行；被改动 id 的 `defaultModels` 更新为剩余行可用的模型，没有可用模型时删掉该项。选定后列表变化（编辑 / 删除 / 另一次修复）需要重新选择；重复组未选定时点应用会被本地拒绝。「重置保留选择」只清空本地标记与本地错误提示，不写配置；没有重复分组时不显示该按钮。
-4. **底部**：`＋ 添加模型提供商`。点按钮后**在按钮下方**展开选择区（不遮挡上方列表）：`预设模型提供商`（Jev · TypeSafe、Clef · Cloudflare）与 `自定义模型 API`（见下节）。
+4. **添加入口**：`＋ 添加模型提供商`。点按钮后**在按钮下方**展开选择区（不遮挡上方列表）：`预设模型提供商`（Jev · TypeSafe、Clef · Cloudflare）与 `自定义模型 API`（见下节）。
+5. **独立授权区**：位于提供商列表、修复视图和添加入口之后，控制 Agent 总开关与逐模型授权；用法见「允许 Agent 调用」。
 
 展开后的编辑面板：
 
@@ -45,8 +47,8 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 - **凭据三态**：「未设置」/「仅环境变量 — 面板清除无效」/「已设置，可清除」。只有「已设置」状态出现清除按钮。
 - **Clef** 多一项 **Account ID**（同样走凭据中心，同样是密码框 + 下方状态行）。两项凭据各有一个清除按钮，**各自只清自己的引用**：API key 按钮清 `CLOUDFLARE_AUTH_TOKEN`，Account ID 按钮清 `CLOUDFLARE_ACCOUNT_ID`。
 - **自定义设置**（可折叠）：显示名称、API 地址、端点路径、重试策略（默认 / 不重试 / 激进）；API 协议固定显示 `System One`。
-- **模型目录**：每行 `显示名 | 模型 id | 🗑`，加「＋ 添加模型」。删到空时主面板模型菜单为空。
-- `取消` 丢弃草稿；`保存` 一次原子提交提供商列表、`defaultModels` 与 `defaultProvider`，再写入暂存的密钥。配置提交或凭据写入进行中修改显示名、端点这类普通字段只更新草稿，不会撤回已提交的写入，也不会隐藏失败清单；这些修改要等下次保存才提交。
+- **模型目录**：每行可编辑显示名、模型 ID 或删除该行；这里只维护提供商配置，不再放置 Agent 授权控件。授权在页面最下方的独立区单独保存。更改模型 ID 后原授权不会继承，需要重新勾选。删到空时主面板模型菜单为空。
+- `取消` 丢弃草稿；`保存` 一次原子提交提供商列表、`defaultModels` 与 `defaultProvider`，再写入暂存的密钥。配置提交或凭据写入进行中修改显示名、端点这类普通字段只更新草稿，不会撤回已提交的写入，也不会隐藏失败清单；这些修改要等下次保存才提交。这里的取消与保存只作用于提供商配置，Agent 授权在独立区单独暂存和保存。
 
 新增提供商：点 `＋ 添加模型提供商`，按钮下方展开**预设 / 自定义**两个入口。
 
@@ -70,11 +72,21 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 - **API 协议**：只读。自定义显示 `System One`，Jev 预设显示 `System One · Jev`，Clef 预设显示 `System One · Cloudflare`——线格式都是 System One，差别只在端点与凭据。
 - **API 密钥**：密码框，走凭据中心；下方一行显示由 Provider ID 派生的凭据名 + 实时三态，已设置时带「清除已保存凭据」（与编辑面板同形态）。
 - **Account ID**（仅 `clef` 预设）：密码框，同样走凭据中心，下方同样是状态行 + 清除按钮。
-- **模型目录**：`＋ 添加模型` 行可增删；目录为空时提示「模型选择器中将不显示任何模型；目录外 ID 仍可直接发送。」
+- **模型目录**：通过「＋ 添加模型」增加模型行，也可删行。目录为空时，面板模型选择器为空，该提供商也没有可供 Agent 调用的模型。新增模型要先保存当前提供商条目，随后才出现在最下方独立授权区；在那里勾选并点本区保存前不会授权。更改模型 ID 后，旧授权不会继承，需重新勾选并保存。
 
 保存后该提供商进入既有折叠行列表，后续「编辑」仍用折叠行 + 编辑面板。内置 jev / clef 行与新行使用同一张编辑面板（凭据字段的统一形态见上）。
 
 窄宽（≤ 520px）下字段网格与模型行自动堆叠为单列，长 URL 用 `overflow-wrap: anywhere` 换行。
+
+### 允许 Agent 调用（独立授权区）
+
+授权区在设置页最下方，位于提供商列表与「＋ 添加模型提供商」入口之后。
+
+- **保存后生效**：顶部总开关和下方模型勾选分别暂存，点本区保存后一起生效。独立区的保存与提供商表单的保存互不代替；未点本区保存时，切换总开关或勾选不改变当前 Agent 权限。总开关开启不会授权未勾选的模型；只有总开关允许且模型自身已授权时，Agent 才能通过 `decision_list_models` 发现并由 `decision_run` 调用。
+- **暂停保留勾选**：关闭总开关并点本区保存后，Agent 不能发现或调用任何模型，已有勾选保留；重新开启并保存后恢复这些已勾选模型的授权。仅勾选模型但关闭总开关并保存，同样不会授权。
+- **新增、改 ID 与删除重建**：新增模型先在「＋ 添加模型提供商」或编辑面板保存提供商条目，随后才出现在本区且初始未授权，要在这里勾选并保存。更改模型 ID 或删除后重建同 ID 时，该模型按新条目处理，旧授权不会继承，需在保存提供商条目后回到本区重新勾选并保存。只开总开关不会授权它们。
+- **未设置总开关时**：旧配置缺少总开关字段时不按关闭处理，已有的 `agentEnabled: true` 勾选继续有效；一个已勾选模型也没有时，界面总开关默认关闭。首次在本区保存后写入总开关与新的勾选；不保存则不改动旧配置。
+- **不改无关项**：本区保存授权开关与模型授权标记，不改手动面板、已配置的提供商条目、默认 Provider、默认模型或凭据。右侧栏手动面板仍可选用目录中的全部模型，沿用各自默认项。
 
 ## 右侧栏主面板（M4）
 
@@ -124,9 +136,9 @@ M2 期间只读写配置与凭据记录、不发网络请求；**M3 起适配层
 
 **运行与记忆**：运行中按钮禁用并显示「运行中…」。请求体在客户端先做 id 唯一性、问题说明、选项/档位非空校验；通过后经 Host 调用桥执行。成功后写回 `defaultModels`（写失败不影响已经拿到的答案；只读配置下跳过写回）。
 
-Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `defaultProvider` / `defaultModels` / `timeoutMs` 的 volatile 引用，而不是在插件激活时快照；设置页增删提供商、改模型目录或默认项后，面板与 `decision_run` 无需重启即可看到新配置。
+Host 在每次调用时读取最新配置。设置保存后，Agent 重新查询 `decision_list_models` 即可看到授权变化。面板仍读取 `providers` / `defaultProvider` / `defaultModels` / `timeoutMs`。
 
-> 安装或升级这个 bundle 后要重启 Host（重新打开应用或重开 test profile 的 Web 进程）再刷新页面：Host 半的 `decision_run` 工具与 `/api/decision-playground/run` 精确 Fetch 路由在插件 `apply` 时注册，已在运行的旧进程不会自动换成新文件。重启后右侧栏「＋」列表里才会出现「决策台」。
+> 安装或升级后需重启 Host（重开应用或该 profile 的 Web 进程）再刷新页面。插件加载时会注册两个 Agent 工具及面板路由。
 
 ## 删除提供商的凭据行为
 
@@ -164,7 +176,7 @@ Host 侧的 `createDecisionRunner` 在**每次调用**时读取 `providers` / `d
 
 ## 实现要点
 
-- **配置持久化**走官方设置通道：Host 把 `defaultProvider` / `defaultModels` / `timeoutMs` / `providers` 四个字段声明为 `.volatile()`，Client 用 `ctx.configForms.get('decision-playground')` 拿到该条目的表单（`getSnapshot` / `subscribe` / `mutate`），写入由 `@deepseek-ai/dsh-settings` 落到活动 profile 的 patch，并由 config-editor 校验整份 Config。浏览器半不自己拼 RPC：第三方 bundle 无法在构建期把新命名空间加进 `api-remotes` 的装配清单，自造命名空间只会在运行时找不到。
+- **配置持久化**走官方设置通道：Host 把 `defaultProvider` / `defaultModels` / `timeoutMs` / `agentCallsEnabled` / `providers` 五个字段声明为 `.volatile()`，Client 用 `ctx.configForms.get('decision-playground')` 拿到该条目的表单（`getSnapshot` / `subscribe` / `mutate`），写入由 `@deepseek-ai/dsh-settings` 落到活动 profile 的 patch，并由 config-editor 校验整份 Config。`agentCallsEnabled` 为无默认值的可选布尔字段。缺少该字段时，已有显式授权仍生效；未勾选任何模型时，界面总开关默认关闭。浏览器半不自己拼 RPC：第三方 bundle 无法在构建期把新命名空间加进 `api-remotes` 的装配清单，自造命名空间只会在运行时找不到。
 - **设置页挂载点**：`plugins.row.config`，键为 `<包名>#<行 id>`（本包 `dsh-decision-console#decision-playground`），由 Plugins 页详情页的「包含的组件」行打开；`view === 'summary'` 时只回一行摘要（该行缺描述时的兜底），`view === 'page'` 时渲染本页。Host 侧仍调用 `settings.configure({ auto: false }, ctx.fiber)`，避免 Plugins 页再为同一份 schema 自动生成一张表单。
 - **页面文案**：Client 半在运行时注册字典（`ctx.locale.register`），因此 `locale/*.json` 只保留插件元数据（`meta.title` / `meta.description` / `meta.detail`）；两者键名一致，便于翻译对照。浏览器半读不到包内的 locale JSON，所以不能只写 JSON。
 - **ProviderSpec 与 System One 契约**：见下节表格；请求 `{ model, state, questions }`，响应兼容 `{ answers, usage? }` 与 Clef 的 `{ success, result: { answers, usage } }`（M3 实现，归一化细节见下文「适配层（M3）」）。
@@ -200,26 +212,38 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 - 为什么不再尝试 typert Remote：见 §DESIGN 8.15，第三方 bundle 的 Client 面不在构建期装配清单里，运行期无法挂载新命名空间。
 - 错误从 Host 以 `{ok:false,error:{code,message,details}}` 返回，`code` 沿用 M3 错误码；面板只把 `code` 映射成本地化文案，`message` 是已脱敏诊断文本，不展示密钥。
 
-## `decision_run` 工具（M4）
+## Agent 工具与升级
 
-`decision_run` 注册在 Host 的 `tools` 服务上（`inject` 已含 `tools`），与面板调用同一个共享操作：
+**从 1.5.1 升级到 1.6.0。** Agent 不再沿用手动面板的默认模型。升级后，请在设置页底部的「允许 Agent 调用」区打开总开关，勾选要授权的模型并保存。旧调用方须为 `decision_run` 传入 `model`；同一模型 ID 出现在多个已授权的提供商下时，还须传入 `provider`。右侧栏手动面板仍可使用全部已配置的模型，原有默认项和凭据不变。
+
+先调用 `decision_list_models({})`，从用户已授权且总开关允许的目录中选择 `ready: true` 的模型。`ready` 只反映本地配置和凭据是否就绪，不验证远端端点或密钥是否有效。目录为空时请用户到独立授权区检查总开关、勾选并保存；全部未就绪时请用户检查配置（可参考 `reason`）。只使用目录列出的 ID。运行会把决策上下文发送给所选提供商，并可能计费，请只提交所需信息。
+
+以下是示例目录。
+
+```json
+{"models":[{"provider":"clef","model":"clef-flash","label":"Clef Flash","ready":true}]}
+```
+
+将目录中的 `model` 复制到 `decision_run`。以下示例假设 `clef-flash` 在授权目录中只有一家提供商。
 
 ```json
 {
-  "state": "The build is green.",
+  "model": "clef-flash",
+  "state": "所有单元测试通过，集成测试尚未运行。",
   "questions": {
-    "ready": { "type": "noul", "instructions": "Is the change ready to ship?" },
-    "pick": { "type": "choice", "instructions": "Which option?", "criteria": { "ship": "Ship now", "wait": "Wait" } },
-    "risk": { "type": "score", "instructions": "Rate the risk", "levels": ["low", "medium", "high"] }
-  },
-  "provider": "clef",
-  "model": "clef-flash"
+    "ready": {"type":"noul","instructions":"现在适合发布吗？"},
+    "next": {"type":"choice","instructions":"下一步做什么？","criteria":{"test":"补集成测试","ship":"发布"}},
+    "risk": {"type":"score","instructions":"评估发布风险。","levels":["低","中","高"]}
+  }
 }
 ```
 
-- `provider` / `model` 可省略：provider 走 `request.provider` → `defaultProvider` → 唯一一行；model 走 `request.model` → `defaultModels[provider]` → 目录首项。
-- 返回 `{ answers, usage?, provider, model, attempts, status, latencyMs }`；`answers` 按请求顺序、未答题给 `{id,type}` 壳（归一化规则同 M3）。
-- 失败以 tool error 返回，消息带稳定错误码（`bad-request` / `bad-config` / `credential-missing` / `invalid-credential` / `rate-limited` / `timeout` / `cancelled` / `network` / `bad-response` / `provider-error`）。凭据值与 account id 不会出现在工具结果、日志或错误文本里；工具入参被取消时返回 `cancelled`，不进入重试。
+- `model` 必填。多个已授权提供商列出同一 `model` 时，还须传对应的 `provider` ID，即使其中只有一家就绪。
+- `state` 是共享文本。`questions` 至少一题，ID 匹配 `^[A-Za-z0-9_.-]{1,100}$`，每题需要 `type` 和非空 `instructions`。`noul` 给出概率，`choice.criteria` 是非空的选项键到说明的映射，`score.levels` 从低到高列出至少两个非空标签（也兼容旧写法 `criteria: string[]`）。
+- 按 `answers[].id` 取答案。仅含 `id` 和 `type` 表示未答，不能按 0 处理。`choice` 给出选中项与各选项概率。`score` 给出 0–1 分值，`probabilities` 和 `legend` 使用同一套下标字符串。结果还包含实际使用的 `provider`、`model`、`attempts`、`status`、`latencyMs`，以及可选的 `usage`。
+- `decision_run` 进入插件执行后产生的错误，文本携带 JSON `{code, message, details}`（DSH 可在前面加 `Error: `）。DSH 自己的参数预检、策略拒绝或派发前取消可能使用宿主的错误格式。收到插件错误后，按 `code` 处理。`bad-request` 修正输入或补上重名对应的 `provider`，`bad-config` 刷新目录并请用户检查授权或配置，`credential-missing` / `invalid-credential` 请用户检查凭据。不要盲目重试取消或配置错误。
+
+Host 从同一份有效配置为两个工具读取授权目录，执行前重新检查所选项；判定同时要求总开关允许且模型自己的 `agentEnabled === true`。选定模型后调用面板同用的 `createDecisionOperation`。就绪检查只读取凭据状态，重复的模型 ID 在同一提供商内不会进入 Agent 目录。请在提供商设置中修正重复 ID，再到最下方独立授权区核对勾选并点本区保存；之后调用 `decision_list_models` 刷新目录。
 
 ## 适配层（M3，bundle 1.3.0）
 
@@ -281,7 +305,7 @@ Clef 预设的模型目录为 `clef`、`clef-flash`、`clef-omni`；每个模型
 | `choice` | `criteria` | 非空对象；每个 key 去空白后非空，value 必须是字符串 | `bad-request` | `missingOptions` |
 | `score` | `levels` | 数组且 ≥2 项；每项去空白后非空（线上映射为 `criteria: string[]`） | `bad-request` | `missingLevels` / `tooFewLevels` |
 
-`decision_run`（tool）与右侧栏面板桥走同一个 `createDecisionOperation` → `normalizeDecisionInput` → `normalizeQuestionRecord`，因此同一非法输入在两条入口得到逐字段一致的 `{code, message, details}`，且拒绝发生在 runner/凭据解析之前。`buildQuestions` 作为线上映射的最后一道门调用同一份 helper；旧调用方把档位数组写在 `criteria` 的路径仍被接受。
+两条执行入口复用 `normalizeDecisionInput` → `normalizeQuestionRecord` 的题目校验。面板桥返回自身的错误包络，Agent 工具按上文的错误格式返回。`buildQuestions` 也复用题目校验，并在发给提供商前完成字段映射。
 
 #### 重复或非法 ID 的修复视图（R4 #5，R6 改为一次提交）
 

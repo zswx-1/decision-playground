@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { setup, nextTurn, deferred, byId, button, row, click, change, text } from './client-harness.mjs'
+import { setup, nextTurn, deferred, byId, button, row, click, change, text, elements } from './client-harness.mjs'
 
 const provider = (id, displayName, models) => ({
   id, displayName, kind: 'system-one', baseUrl: 'https://example.invalid', endpoint: '/v1/systemone',
@@ -12,6 +12,217 @@ const initial = { providers: [alpha, beta], defaultProvider: 'alpha', defaultMod
 const success = { ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } }
 const run = async () => success
 const press = (render, name) => click(button(render(), name), name)
+
+const agentBoxes = (ui) => [...elements(byId(ui.settings(), 'dp-agent-models'))].filter((node) => node.type === 'input' && node.props.type === 'checkbox')
+const saveAgent = (ui) => click(byId(ui.settings(), 'dp-agent-save'), 'dp-agent-save')
+
+test('a queued provider edit preserves a revoked grant instead of restoring it', async () => {
+  const gate = deferred()
+  const authorized = { ...alpha, models: [{ ...alpha.models[0], agentEnabled: true }, alpha.models[1]] }
+  const ui = setup({ ...initial, providers: [authorized, beta] }, { queued: true, beforeMutate: () => gate.promise })
+  click(button(row(ui.settings(), 'Alpha'), 'edit'))
+  change(ui.settings, 'dp-name', 'Stale edit')
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  ui.publish(initial)
+  gate.resolve(true)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), initial)
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  const saved = ui.hostValue()
+  assert.equal(saved.providers[0].displayName, 'Stale edit')
+  assert.equal(Object.hasOwn(saved.providers[0].models[0], 'agentEnabled'), false)
+  assert.equal(Object.hasOwn(saved.providers[0].models[1], 'agentEnabled'), false)
+  assert.equal(Object.hasOwn(saved, 'agentCallsEnabled'), false)
+})
+
+test('manual runs remember an unauthorized model while an existing grant is revoked', async () => {
+  const pendingRun = deferred()
+  const requests = []
+  const authorized = { ...alpha, models: [{ ...alpha.models[0], agentEnabled: true }, alpha.models[1]] }
+  const ui = setup({ ...initial, providers: [authorized, beta] }, {
+    queued: true, run: (_channel, _route, request) => { requests.push(request); return pendingRun.promise }
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'a2')
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  click(byId(panel(), 'dp-run-submit'))
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].provider, 'alpha')
+  assert.equal(requests[0].model, 'a2')
+  assert.equal(Object.hasOwn(requests[0], 'agentEnabled'), false)
+  const boxes = agentBoxes(ui)
+  assert.deepEqual(boxes.map((node) => node.props.checked), [true, false, false])
+  boxes[0].props.onChange({ target: { checked: false } })
+  saveAgent(ui)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.deepEqual(ui.value().providers, [alpha, beta])
+  pendingRun.resolve(success)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue().providers, [alpha, beta])
+  assert.deepEqual(ui.hostValue().defaultModels, { alpha: 'a2', beta: 'b1' })
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+})
+
+test('a queued stale Agent save cannot restore a revoked grant after a hot update', async () => {
+  const gate = deferred()
+  const multi = provider('multi', 'Multi', ['one', 'two'])
+  const authorized = { ...multi, models: [{ ...multi.models[0], agentEnabled: true }, multi.models[1]] }
+  const initialWithAuth = { providers: [authorized], defaultProvider: 'multi', defaultModels: { multi: 'one' } }
+  const revoked = { providers: [{ ...multi, models: [multi.models[0], multi.models[1]] }], defaultProvider: 'multi', defaultModels: { multi: 'one' } }
+  const ui = setup(initialWithAuth, { queued: true, beforeMutate: () => gate.promise })
+  agentBoxes(ui)[1].props.onChange({ target: { checked: true } })
+  saveAgent(ui)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  ui.publish(revoked)
+  gate.resolve(true)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), revoked)
+  assert.deepEqual(ui.value().providers, revoked.providers)
+  assert.equal(Object.hasOwn(ui.value(), 'agentCallsEnabled'), false)
+  const tree = ui.settings()
+  assert.match(text(tree), /agentDraftChanged/)
+  assert.equal(byId(tree, 'dp-agent-save').props.disabled, true)
+  assert.deepEqual(agentBoxes(ui).map((node) => node.props.checked), [false, false])
+  assert.equal(ui.mutations.length, 1)
+})
+
+test('a hot update before a queued Agent save starts expires the draft without writing', async () => {
+  const multi = provider('multi', 'Multi', ['one', 'two'])
+  const authorized = { ...multi, models: [{ ...multi.models[0], agentEnabled: true }, multi.models[1]] }
+  const initialWithAuth = { providers: [authorized], defaultProvider: 'multi', defaultModels: { multi: 'one' } }
+  const revoked = { providers: [{ ...multi, models: [multi.models[0], multi.models[1]] }], defaultProvider: 'multi', defaultModels: { multi: 'one' } }
+  const ui = setup(initialWithAuth, { queued: true })
+  agentBoxes(ui)[1].props.onChange({ target: { checked: true } })
+  click(byId(ui.settings(), 'dp-agent-save'), 'dp-agent-save')
+  ui.publish(revoked)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 0)
+  assert.deepEqual(ui.hostValue(), revoked)
+  const tree = ui.settings()
+  assert.match(text(tree), /agentDraftChanged/)
+  assert.equal(byId(tree, 'dp-agent-save').props.disabled, true)
+  assert.deepEqual(agentBoxes(ui).map((node) => node.props.checked), [false, false])
+})
+
+test('a committed Agent save stays displayed until the delayed authoritative snapshot arrives', async () => {
+  const first = deferred()
+  const second = deferred()
+  let started = 0
+  const initialOff = { ...initial, agentCallsEnabled: false }
+  const ui = setup(initialOff, {
+    queued: true,
+    beforeMutate: () => (++started === 1 ? first.promise : second.promise)
+  })
+  byId(ui.settings(), 'dp-agent-calls-enabled').props.onChange({ target: { checked: true } })
+  agentBoxes(ui)[0].props.onChange({ target: { checked: true } })
+  saveAgent(ui)
+  await nextTurn()
+  assert.equal(started, 1)
+  assert.equal(ui.mutations.length, 1)
+  const follow = ui.form.mutate([{ op: 'set', path: ['defaultModels'], value: { alpha: 'a2', beta: 'b1' } }])
+  assert.equal(ui.mutations.length, 2)
+  first.resolve(true)
+  await nextTurn()
+  assert.equal(started, 2)
+  // First mutation committed to the Host, but the mirror still carries the old snapshot.
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+  assert.equal(ui.hostValue().providers[0].models[0].agentEnabled, true)
+  assert.equal(ui.value().agentCallsEnabled, false)
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, undefined)
+  let tree = ui.settings()
+  assert.equal(byId(tree, 'dp-agent-calls-enabled').props.checked, true)
+  assert.equal(byId(tree, 'dp-agent-calls-enabled').props.disabled, true)
+  assert.deepEqual(agentBoxes(ui).map((node) => node.props.checked), [true, false, false])
+  assert.ok(agentBoxes(ui).every((node) => node.props.disabled === true))
+  assert.equal(byId(tree, 'dp-agent-save').props.disabled, true)
+  assert.equal(byId(tree, 'dp-agent-cancel').props.disabled, true)
+  assert.match(text(tree), /agentSaved/)
+  assert.doesNotMatch(text(tree), /agentDraftChanged|saveRefused/)
+  assert.equal(ui.mutations.length, 2)
+  second.resolve(true)
+  await nextTurn()
+  assert.equal(await follow, true)
+  assert.deepEqual(ui.value(), ui.hostValue())
+  assert.equal(ui.value().defaultModels.alpha, 'a2')
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  tree = ui.settings()
+  assert.equal(byId(tree, 'dp-agent-calls-enabled').props.checked, true)
+  assert.equal(byId(tree, 'dp-agent-calls-enabled').props.disabled, false)
+  assert.deepEqual(agentBoxes(ui).map((node) => node.props.checked), [true, false, false])
+  assert.ok(agentBoxes(ui).every((node) => node.props.disabled === false))
+  assert.match(text(tree), /agentSaved/)
+  assert.doesNotMatch(text(tree), /agentDraftChanged|saveRefused/)
+  assert.equal(byId(tree, 'dp-agent-save').props.disabled, true)
+  assert.equal(byId(tree, 'dp-agent-cancel').props.disabled, true)
+  assert.equal(ui.mutations.length, 2)
+})
+
+test('a committed Agent projection yields to a delayed external revocation snapshot', async () => {
+  const first = deferred()
+  const second = deferred()
+  let started = 0
+  const multi = provider('multi', 'Multi', ['one'])
+  const authorized = { ...multi, models: [{ ...multi.models[0], agentEnabled: true }] }
+  const initialGrant = {
+    providers: [authorized],
+    defaultProvider: 'multi',
+    defaultModels: { multi: 'one' },
+    agentCallsEnabled: false
+  }
+  const ui = setup(initialGrant, {
+    queued: true,
+    beforeMutate: () => (++started === 1 ? first.promise : second.promise)
+  })
+  let tree = ui.settings()
+  assert.equal(byId(tree, 'dp-agent-calls-enabled').props.checked, false)
+  assert.equal(agentBoxes(ui)[0].props.checked, true)
+  assert.equal(agentBoxes(ui)[0].props.disabled, true)
+  byId(tree, 'dp-agent-calls-enabled').props.onChange({ target: { checked: true } })
+  saveAgent(ui)
+  await nextTurn()
+  assert.equal(started, 1)
+  assert.equal(ui.mutations.length, 1)
+  const follow = ui.form.mutate([{ op: 'set', path: ['agentCallsEnabled'], value: false }])
+  assert.equal(ui.mutations.length, 2)
+  first.resolve(true)
+  await nextTurn()
+  assert.equal(started, 2)
+  // The old mirror still has agentCallsEnabled false while the first write committed true.
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+  assert.equal(ui.value().agentCallsEnabled, false)
+  tree = ui.settings()
+  assert.equal(byId(tree, 'dp-agent-calls-enabled').props.checked, true)
+  assert.equal(byId(tree, 'dp-agent-calls-enabled').props.disabled, true)
+  assert.equal(agentBoxes(ui)[0].props.checked, true)
+  assert.equal(agentBoxes(ui)[0].props.disabled, true)
+  assert.equal(byId(tree, 'dp-agent-save').props.disabled, true)
+  assert.equal(byId(tree, 'dp-agent-cancel').props.disabled, true)
+  assert.match(text(tree), /agentSaved/)
+  assert.doesNotMatch(text(tree), /agentDraftChanged|saveRefused/)
+  second.resolve(true)
+  await nextTurn()
+  assert.equal(await follow, true)
+  // The authoritative snapshot returns to the exact old grant fingerprint; it must win anyway.
+  assert.deepEqual(ui.hostValue(), initialGrant)
+  assert.deepEqual(ui.value(), initialGrant)
+  tree = ui.settings()
+  assert.equal(byId(tree, 'dp-agent-calls-enabled').props.checked, false)
+  assert.equal(agentBoxes(ui)[0].props.checked, true)
+  assert.equal(agentBoxes(ui)[0].props.disabled, true)
+  assert.match(text(tree), /agentSaved/)
+  assert.doesNotMatch(text(tree), /agentDraftChanged|saveRefused/)
+  assert.equal(byId(tree, 'dp-agent-save').props.disabled, true)
+  assert.equal(byId(tree, 'dp-agent-cancel').props.disabled, true)
+  assert.equal(ui.mutations.length, 2)
+})
 
 const timeoutSettings = { ...initial, timeoutMs: 30000 }
 const timeoutInput = (ui) => byId(ui.settings(), 'dp-timeout')

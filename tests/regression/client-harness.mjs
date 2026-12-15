@@ -46,14 +46,14 @@ function hooks() {
   } }
 }
 
-export function setup(initial, { beforeMutate, beforeSet, beforeUnset, run, configured = [], queued = false } = {}) {
+export function setup(initial, { beforeMutate, beforeSet, beforeUnset, run, configured = [], queued = false, writable = true } = {}) {
   const { react, mount } = hooks()
   const slots = new Map()
   const listeners = new Set()
   const mutations = [], descriptions = [], sets = [], unsets = [], refusals = []
   const stored = new Set(configured)
   let host = { value: initial, revision: 1 }
-  let snapshot = { status: 'ready', writable: true, value: initial, ...(queued ? { revision: 1 } : {}) }
+  let snapshot = { status: 'ready', writable, value: initial, ...(queued ? { revision: 1 } : {}) }
   let tail = Promise.resolve()
   let generation = 0
   let pendingRevision

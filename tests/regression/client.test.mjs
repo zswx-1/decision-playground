@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { setup, nextTurn, deferred, byId, button, row, click, change, text } from './client-harness.mjs'
+import { setup, nextTurn, deferred, byId, button, row, click, change, text, elements } from './client-harness.mjs'
 
 const provider = (id, displayName, ...models) => ({
   id, displayName, kind: 'system-one', baseUrl: 'https://example.invalid', endpoint: '/v1/systemone',
@@ -13,6 +13,522 @@ const press = (render, label) => click(button(render(), label), label)
 const pressId = (render, id) => click(byId(render(), id), id)
 const edit = (render, name) => click(button(row(render(), name), 'edit'), `Edit ${name}`)
 const field = (render, id) => byId(render(), id)?.props.value
+
+const modelField = (render, key) => [...elements(render())].find((node) => node.props['aria-label'] === `${key} 1`)
+const agentTree = (render) => byId(render(), 'dp-agent-access')
+const agentSwitch = (render) => byId(render(), 'dp-agent-calls-enabled')
+const agentFieldset = (render) => byId(render(), 'dp-agent-models')
+const agentSaveButton = (render) => byId(render(), 'dp-agent-save')
+const agentCancelButton = (render) => byId(render(), 'dp-agent-cancel')
+const agentBoxes = (render) => [...elements(agentFieldset(render))].filter((node) => node.type === 'input' && node.props.type === 'checkbox')
+const setAgentSwitch = (render, checked) => {
+  const node = agentSwitch(render)
+  assert.ok(node && !node.props.disabled, 'Agent switch must be enabled')
+  node.props.onChange({ target: { checked } })
+}
+const setAgentCheck = (render, index, checked) => {
+  const node = agentBoxes(render)[index]
+  assert.ok(node && !node.props.disabled, `Agent checkbox ${index} must be enabled`)
+  node.props.onChange({ target: { checked } })
+}
+const saveAgent = (render) => click(agentSaveButton(render), 'dp-agent-save')
+const cancelAgent = (render) => click(agentCancelButton(render), 'dp-agent-cancel')
+
+test('a legacy duplicate catalog allows pure revocation from the Agent section without normalizing rows', async () => {
+  const models = [
+    { id: 'x', label: ' X ' },
+    { id: ' x ', label: 'Alias', agentEnabled: false },
+    { id: ' y ', label: ' Y ', agentEnabled: true }
+  ]
+  const initial = config([{ ...alpha, models }], alpha.id, { alpha: ' y ' })
+  const ui = setup(initial, { queued: true })
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  const boxes = agentBoxes(ui.settings)
+  assert.equal(boxes.length, 3)
+  assert.deepEqual(boxes.map((node) => node.props.checked), [false, false, true])
+  assert.deepEqual(boxes.map((node) => node.props.disabled), [true, true, false])
+  assert.equal(boxes[0].props['aria-description'], 'agentConflictHint')
+  // A revocation is accepted; trying to enable a duplicate is ignored and locked.
+  boxes[2].props.onChange({ target: { checked: false } })
+  boxes[0].props.onChange({ target: { checked: true } })
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  const expectedProviders = [{ ...alpha, models: [...models.slice(0, 2), { id: ' y ', label: ' Y ' }] }]
+  assert.deepEqual(ui.mutations[0], [
+    { op: 'set', path: ['providers'], value: expectedProviders },
+    { op: 'set', path: ['agentCallsEnabled'], value: true }
+  ])
+  assert.deepEqual(ui.hostValue(), { ...initial, providers: expectedProviders, agentCallsEnabled: true })
+  assert.match(text(ui.settings()), /agentSaved/)
+  assert.doesNotMatch(text(ui.settings()), /providerDraftUnsaved/)
+  // The legacy duplicate catalog remains visible in the provider editor.
+  edit(ui.settings, 'Alpha')
+  assert.match(text(ui.settings()), /duplicateModelId/)
+  assert.ok(![...elements(ui.settings())].some((node) => node.props.className === 'dp-model-agent'))
+})
+
+test('duplicate model IDs cannot be newly enabled while an existing duplicate grant can be revoked', async () => {
+  const models = [
+    { id: 'x', label: 'X', agentEnabled: true },
+    { id: 'x', label: 'X alias' },
+    { id: 'y', label: 'Y' }
+  ]
+  const initial = config([{ ...alpha, models }], alpha.id)
+  const ui = setup(initial)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  let boxes = agentBoxes(ui.settings)
+  assert.equal(boxes.length, 3)
+  assert.deepEqual(boxes.map((node) => node.props.checked), [true, false, false])
+  assert.deepEqual(boxes.map((node) => node.props.disabled), [false, true, false])
+  assert.equal(boxes[0].props['aria-description'], 'agentConflictHint')
+  boxes[1].props.onChange({ target: { checked: true } })
+  boxes = agentBoxes(ui.settings)
+  assert.equal(boxes[1].props.checked, false)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  setAgentCheck(ui.settings, 0, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  const expected = [{ ...alpha, models: [{ id: 'x', label: 'X' }, { id: 'x', label: 'X alias' }, { id: 'y', label: 'Y' }] }]
+  assert.deepEqual(ui.hostValue(), { ...initial, providers: expected, agentCallsEnabled: true })
+  assert.deepEqual(ui.mutations[0], [
+    { op: 'set', path: ['providers'], value: expected },
+    { op: 'set', path: ['agentCallsEnabled'], value: true }
+  ])
+  boxes = agentBoxes(ui.settings)
+  assert.equal(boxes[0].props.checked, false)
+  assert.equal(boxes[0].props.disabled, true)
+})
+
+test('saved model grants are opt-in, persist on save, survive label edits and clear on ID changes', async () => {
+  const ui = setup(config([alpha]))
+  let tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.checked === false && node.props.disabled === true))
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  setAgentSwitch(ui.settings, true)
+  tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.disabled === false))
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+  assert.deepEqual(ui.hostValue().providers[0].models, [{ id: 'old', label: 'old', agentEnabled: true }])
+  assert.match(text(ui.settings()), /agentSaved/)
+  // The provider editor has no inline authorization checkbox; its ID hint stays.
+  edit(ui.settings, 'Alpha')
+  assert.equal(modelField(ui.settings, 'modelId').props.type, 'text')
+  assert.equal(modelField(ui.settings, 'modelId').props['aria-description'], 'agentGrantReset')
+  assert.equal([...elements(ui.settings())].filter((node) => node.type === 'input' && node.props.type === 'checkbox').length, 2)
+  modelField(ui.settings, 'modelName').props.onChange({ target: { value: 'renamed label' } })
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'old', label: 'renamed label', agentEnabled: true }])
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  // Changing the model ID clears its grant in the saved configuration.
+  edit(ui.settings, 'Alpha')
+  modelField(ui.settings, 'modelId').props.onChange({ target: { value: 'renamed-id' } })
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'renamed-id', label: 'renamed label' }])
+  assert.equal(ui.value().agentCallsEnabled, true)
+  tree = ui.settings()
+  assert.match(agentBoxes(ui.settings)[0].props['aria-label'], /renamed-id/)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+})
+
+test('cancel discards independent grant edits and recreating the same model requires fresh authorization', async () => {
+  const authorized = { ...alpha, models: [{ ...alpha.models[0], agentEnabled: true }] }
+  const ui = setup({ ...config([authorized]), agentCallsEnabled: true })
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  setAgentCheck(ui.settings, 0, false)
+  setAgentSwitch(ui.settings, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  cancelAgent(ui.settings)
+  assert.equal(ui.mutations.length, 0)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  setAgentSwitch(ui.settings, false)
+  cancelAgent(ui.settings)
+  assert.equal(ui.mutations.length, 0)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  edit(ui.settings, 'Alpha')
+  click([...elements(ui.settings())].find((node) => node.props.title === 'removeModel'))
+  press(ui.settings, 'addModel')
+  modelField(ui.settings, 'modelId').props.onChange({ target: { value: 'old' } })
+  // The independent section still reflects the saved model until the editor commits.
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.value().providers[0].models, alpha.models)
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+})
+
+test('a refused Agent save keeps switch and checks staged for retry', async () => {
+  let attempts = 0
+  const ui = setup(config([alpha]), { beforeMutate: () => ++attempts > 1 })
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  let tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(agentSwitch(ui.settings).props.disabled, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, false)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, false)
+  assert.match(text(ui.settings()), /saveRefused/)
+  assert.ok([...elements(tree)].some((node) => node.props.id === 'dp-agent-feedback' && node.props.role === 'alert' && text(node) === 'saveRefused'))
+  assert.deepEqual(ui.value().providers[0].models, alpha.models)
+  assert.equal(Object.hasOwn(ui.value(), 'agentCallsEnabled'), false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  tree = ui.settings()
+  assert.match(text(ui.settings()), /agentSaved/)
+  assert.doesNotMatch(text(ui.settings()), /saveRefused/)
+})
+
+test('cancel is disabled while an Agent save is pending and works after refusal', async () => {
+  let attempts = 0
+  const gate = deferred()
+  const ui = setup(config([alpha]), {
+    queued: true,
+    beforeMutate: () => {
+      attempts++
+      return attempts === 1 ? gate.promise : true
+    }
+  })
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  const oldCancel = agentCancelButton(ui.settings)
+  assert.equal(oldCancel.props.disabled, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  let tree = ui.settings()
+  assert.equal(agentCancelButton(() => tree).props.disabled, true)
+  assert.equal(agentSaveButton(() => tree).props.disabled, true)
+  assert.equal(agentSwitch(() => tree).props.disabled, true)
+  // The handler captured before the pending render is inert as well.
+  oldCancel.props.onClick()
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(agentCancelButton(ui.settings).props.disabled, true)
+  gate.resolve(false)
+  await nextTurn()
+  tree = ui.settings()
+  assert.match(text(tree), /saveRefused/)
+  assert.equal(agentCancelButton(() => tree).props.disabled, false)
+  assert.equal(agentSaveButton(() => tree).props.disabled, false)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  cancelAgent(ui.settings)
+  await nextTurn()
+  tree = ui.settings()
+  assert.equal(agentSwitch(() => tree).props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, true)
+  assert.doesNotMatch(text(tree), /saveRefused/)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  assert.equal(agentCancelButton(ui.settings).props.disabled, true)
+  assert.equal(ui.mutations.length, 1)
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  assert.match(text(ui.settings()), /agentSaved/)
+})
+
+test('missing or explicit Agent call flag never grants a model and false keeps checks disabled', async () => {
+  let ui = setup(config([alpha]))
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.equal(agentSwitch(ui.settings).props.disabled, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, true)
+  assert.equal(agentFieldset(ui.settings).props.disabled, true)
+  setAgentSwitch(ui.settings, true)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentFieldset(ui.settings).props.disabled, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), { ...config([alpha]), agentCallsEnabled: true })
+  assert.equal(Object.hasOwn(ui.value().providers[0].models[0], 'agentEnabled'), false)
+  assert.deepEqual(ui.mutations, [[{ op: 'set', path: ['agentCallsEnabled'], value: true }]])
+
+  const explicitOn = setup({ ...config([alpha]), agentCallsEnabled: true })
+  assert.equal(agentSwitch(explicitOn.settings).props.checked, true)
+  assert.equal(agentBoxes(explicitOn.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(explicitOn.settings)[0].props.disabled, false)
+  assert.equal(agentSaveButton(explicitOn.settings).props.disabled, true)
+  assert.equal(explicitOn.mutations.length, 0)
+
+  const legacy = {
+    ...config([alpha]),
+    agentCallsEnabled: false,
+    providers: [{ ...alpha, models: [{ ...alpha.models[0], agentEnabled: true }] }]
+  }
+  ui = setup(legacy)
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, true)
+  assert.equal(agentFieldset(ui.settings).props.disabled, true)
+  assert.equal(agentSwitch(ui.settings).props['aria-describedby'], 'dp-agent-off-hint')
+  assert.match(text(ui.settings()), /agentOffHint/)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  setAgentSwitch(ui.settings, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  assert.deepEqual(ui.mutations, [[{ op: 'set', path: ['agentCallsEnabled'], value: true }]])
+})
+
+test('turning Agent calls off keeps checked models disabled and turning back on restores them', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const initial = {
+    ...config([multi], 'multi', { multi: 'one' }),
+    providers: [{ ...multi, models: [{ id: 'one', label: 'one', agentEnabled: true }, { id: 'two', label: 'two' }] }]
+  }
+  const ui = setup(initial)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  setAgentSwitch(ui.settings, false)
+  let tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.equal(agentFieldset(ui.settings).props.disabled, true)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.disabled === true))
+  assert.equal(agentSwitch(ui.settings).props['aria-describedby'], 'dp-agent-off-hint')
+  assert.equal(agentSaveButton(ui.settings).props.disabled, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), { ...initial, agentCallsEnabled: false })
+  assert.deepEqual(ui.value().providers, initial.providers)
+  assert.deepEqual(ui.mutations, [[{ op: 'set', path: ['agentCallsEnabled'], value: false }]])
+  // Saved off with legacy checks still renders them checked and disabled.
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.disabled === true))
+  setAgentSwitch(ui.settings, true)
+  tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentFieldset(ui.settings).props.disabled, false)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.disabled === false))
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), { ...initial, agentCallsEnabled: true })
+  assert.deepEqual(ui.value().providers, initial.providers)
+  assert.equal(ui.mutations.length, 2)
+  assert.deepEqual(ui.mutations[1], [{ op: 'set', path: ['agentCallsEnabled'], value: true }])
+  // Off then on within one draft leaves no net change to save.
+  setAgentSwitch(ui.settings, false)
+  setAgentSwitch(ui.settings, true)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  assert.equal(agentCancelButton(ui.settings).props.disabled, false)
+  cancelAgent(ui.settings)
+  assert.equal(ui.mutations.length, 2)
+})
+
+test('Agent save is independent of provider drafts, defaults, and credentials', async () => {
+  const multi = provider('multi2', 'Multi', 'one', 'two')
+  const other = provider('beta2', 'Beta', 'b')
+  const withModels = { ...multi, models: [{ id: 'one', label: 'one' }, { id: 'two', label: 'two' }] }
+  const initial = { ...config([withModels, other], 'multi2', { multi2: 'one' }), timeoutMs: 17000 }
+  const ui = setup(initial, { configured: [multi.credentialRef], queued: true })
+  await nextTurn()
+  edit(ui.settings, 'Beta')
+  change(ui.settings, 'dp-name', 'Beta draft')
+  change(ui.settings, 'dp-secret', 'beta-staged')
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  cancelAgent(ui.settings)
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(field(ui.settings, 'dp-name'), 'Beta draft')
+  assert.equal(field(ui.settings, 'dp-secret'), 'beta-staged')
+  assert.equal(ui.mutations.length, 0)
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  const ops = ui.mutations[0]
+  assert.deepEqual(ops.map((op) => op.path), [['providers'], ['agentCallsEnabled']])
+  assert.doesNotMatch(JSON.stringify(ops), /defaultModels|defaultProvider|timeoutMs/)
+  assert.doesNotMatch(JSON.stringify(ops), /beta-staged|submitted-value/)
+  assert.ok(!ops.some((op) => ['defaultModels', 'defaultProvider', 'timeoutMs'].includes(op.path[0])))
+  assert.equal(ui.hostValue().timeoutMs, 17000)
+  assert.equal(ui.hostValue().defaultProvider, 'multi2')
+  assert.deepEqual(ui.hostValue().defaultModels, { multi2: 'one' })
+  assert.deepEqual(ui.value().providers.map((entry) => entry.displayName), ['Multi', 'Beta'])
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  assert.equal(field(ui.settings, 'dp-name'), 'Beta draft')
+  assert.equal(field(ui.settings, 'dp-secret'), 'beta-staged')
+  assert.match(text(ui.settings()), /agentSaved/)
+  assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+  assert.deepEqual(ui.sets, [])
+  assert.deepEqual(ui.unsets, [])
+  press(ui.settings, 'cancel')
+  assert.equal(field(ui.settings, 'dp-name'), undefined)
+  assert.match(text(ui.settings()), /agentSaved/)
+})
+
+test('a staged Agent draft expires on a hot catalog update and cannot overwrite a revocation', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const initial = {
+    ...config([multi], 'multi', { multi: 'one' }),
+    agentCallsEnabled: true,
+    providers: [{ ...multi, models: [{ id: 'one', label: 'one', agentEnabled: true }, { id: 'two', label: 'two' }] }]
+  }
+  const ui = setup(initial)
+  setAgentCheck(ui.settings, 1, true)
+  assert.equal(agentBoxes(ui.settings)[1].props.checked, true)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, false)
+  const revoked = { ...initial, providers: [{ ...multi, models: [{ id: 'one', label: 'one' }, { id: 'two', label: 'two' }] }] }
+  ui.publish(revoked)
+  let tree = ui.settings()
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[1].props.checked, false)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  assert.match(text(ui.settings()), /agentDraftChanged/)
+  assert.ok([...elements(tree)].some((node) => node.props.id === 'dp-agent-feedback' && node.props.role === 'alert' && text(node) === 'agentDraftChanged'))
+  assert.equal(ui.mutations.length, 0)
+  setAgentCheck(ui.settings, 1, true)
+  assert.doesNotMatch(text(ui.settings()), /agentDraftChanged/)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'one', label: 'one' }, { id: 'two', label: 'two', agentEnabled: true }])
+  assert.equal(ui.value().agentCallsEnabled, true)
+})
+
+test('an Agent save preserves newer defaults, provider metadata, and manual model choices', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const withModels = { ...multi, models: [{ id: 'one', label: 'one' }, { id: 'two', label: 'two' }] }
+  const initial = { ...config([withModels], 'multi', { multi: 'one' }), timeoutMs: 15000 }
+  const ui = setup(initial, { queued: true })
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 1, true)
+  const latest = {
+    ...initial,
+    defaultModels: { multi: 'two' },
+    defaultProvider: 'multi',
+    timeoutMs: 19000,
+    providers: [{ ...withModels, displayName: 'Multi renamed' }]
+  }
+  ui.publish(latest)
+  assert.equal(agentBoxes(ui.settings)[1].props.checked, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.mutations[0].map((op) => op.path), [['providers'], ['agentCallsEnabled']])
+  assert.equal(ui.hostValue().defaultModels.multi, 'two')
+  assert.equal(ui.hostValue().timeoutMs, 19000)
+  assert.equal(ui.hostValue().providers[0].displayName, 'Multi renamed')
+  assert.equal(ui.hostValue().providers[0].models[1].agentEnabled, true)
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+})
+
+test('an open provider draft preserves grants saved or revoked in the Agent section', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const initial = {
+    ...config([multi], 'multi', { multi: 'one' }),
+    providers: [{ ...multi, models: [{ id: 'one', label: 'one', agentEnabled: true }, { id: 'two', label: 'two' }] }]
+  }
+  const ui = setup(initial)
+  edit(ui.settings, 'Multi')
+  change(ui.settings, 'dp-name', 'Multi edited')
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  setAgentCheck(ui.settings, 0, false)
+  setAgentCheck(ui.settings, 1, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'one', label: 'one' }, { id: 'two', label: 'two', agentEnabled: true }])
+  assert.equal(field(ui.settings, 'dp-name'), 'Multi edited')
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[1].props.checked, true)
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().providers[0].displayName, 'Multi edited')
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'one', label: 'one' }, { id: 'two', label: 'two', agentEnabled: true }])
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+})
+
+test('the Agent section is labelled, grouped, scrollable, and read-only aware', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const initial = {
+    ...config([multi, beta], 'multi', { multi: 'one' }),
+    agentCallsEnabled: true,
+    providers: [{ ...multi, models: [{ id: 'one', label: 'one', agentEnabled: true }, { id: 'two', label: 'two' }] }, beta]
+  }
+  const ui = setup(initial)
+  const tree = ui.settings()
+  const access = agentTree(() => tree)
+  assert.equal(tree.children.at(-1), access)
+  const list = [...elements(tree)]
+  assert.ok(list.indexOf(button(tree, 'addProvider')) < list.indexOf(access))
+  const sw = agentSwitch(ui.settings)
+  assert.equal(sw.props.type, 'checkbox')
+  assert.equal(sw.props.role, 'switch')
+  assert.equal(sw.props.checked, true)
+  const title = [...elements(access)].find((node) => node.type === 'label' && node.props.id === 'dp-agent-switch-label')
+  assert.equal(title.props.htmlFor, 'dp-agent-calls-enabled')
+  assert.equal(text(title), 'agentEnabled')
+  assert.equal(sw.props['aria-labelledby'], 'dp-agent-switch-label')
+  const fieldset = [...elements(access)].find((node) => node.type === 'fieldset')
+  assert.ok(fieldset)
+  assert.equal(fieldset.props.id, 'dp-agent-models')
+  const legend = [...elements(fieldset)].find((node) => node.type === 'legend')
+  assert.equal(legend.props.id, 'dp-agent-models-legend')
+  assert.equal(text(legend), 'agentModelsLegend')
+  const scroller = byId(tree, 'dp-agent-models-scroll')
+  assert.equal(scroller.props.tabIndex, 0)
+  assert.equal(scroller.props.role, 'group')
+  assert.equal(scroller.props['aria-labelledby'], 'dp-agent-models-legend')
+  const scrollerEls = [...elements(scroller)]
+  const groups = scrollerEls.filter((node) => node !== scroller && node.props.role === 'group')
+  assert.equal(groups.length, 2)
+  groups.forEach((group) => assert.ok(group.props['aria-labelledby']))
+  assert.deepEqual(scrollerEls.filter((node) => String(node.props.className || '').startsWith('dp-agent-provider')).map(text), ['Multi', 'Beta'])
+  const rows = scrollerEls.filter((node) => node.type === 'label' && String(node.props.className || '').startsWith('dp-agent-row'))
+  assert.equal(rows.length, 3)
+  assert.match(text(rows[0]), /one\s*Multi · multi\/one/)
+  assert.match(text(rows[1]), /two\s*Multi · multi\/two/)
+  assert.match(text(rows[2]), /new\s*Beta · beta\/new/)
+  assert.equal(byId(tree, 'dp-agent-check-0-0').props.type, 'checkbox')
+  assert.equal(byId(tree, 'dp-agent-check-0-0').props['aria-label'], 'one · Multi · multi/one')
+  assert.equal(byId(tree, 'dp-agent-save').props.type, 'button')
+  assert.equal(text(byId(tree, 'dp-agent-save')), 'save')
+  assert.equal(text(byId(tree, 'dp-agent-cancel')), 'cancel')
+  const readOnly = setup(initial, { writable: false })
+  assert.equal(agentSwitch(readOnly.settings).props.disabled, true)
+  assert.ok(agentBoxes(readOnly.settings).every((node) => node.props.disabled === true))
+  assert.equal(agentSaveButton(readOnly.settings).props.disabled, true)
+  assert.equal(agentCancelButton(readOnly.settings).props.disabled, true)
+})
 
 test('an external row removal cannot redirect an open editor into Beta', async () => {
   const ui = setup(config([alpha, beta]))

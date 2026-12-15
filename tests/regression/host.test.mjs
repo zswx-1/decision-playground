@@ -4,7 +4,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
 import {
   Config, createDecisionBridge, createDecisionOperation, createDecisionRunner, createDecisionTool,
-  DECISION_RPC_ENDPOINT, MAX_RESPONSE_BYTES, runDecision
+  DecisionError, DECISION_RPC_ENDPOINT, MAX_RESPONSE_BYTES, runDecision,
+  apply, findDuplicateModelIds, readAgentModelCatalog, readField, readProviders, validateProviderList
 } from "../../index.js";
 
 const question = { type: "noul", instructions: "Ready?" };
@@ -16,8 +17,147 @@ const provider = {
   baseUrl: "https://fixture.invalid", endpoint: "/decision",
   credentialRef: "FIXTURE_KEY", models: [{ id: "fixture-model", label: "Fixture model" }]
 };
+const grantedProvider = { ...provider, models: [{ ...provider.models[0], agentEnabled: true }] };
+const agentInput = { ...input, model: "fixture-model" };
+const agentTool = (operation, providers = [grantedProvider]) => createDecisionTool(operation, {
+  credentials: { describe: () => ({ configured: true }) }
+}, { providers });
 
 const ok = () => Response.json(payload);
+
+test("model grants are optional and trimmed duplicate IDs are rejected only on write", () => {
+  const duplicate = {
+    ...provider,
+    models: [...provider.models, { id: " fixture-model ", label: "Other label", agentEnabled: true }]
+  };
+  const other = { ...provider, id: "other" };
+  const providers = readProviders(Config({ providers: [duplicate, other], defaultProvider: provider.id }));
+  assert.equal(providers[0].models[0].agentEnabled, undefined);
+  assert.equal(providers[0].models[1].agentEnabled, true);
+  assert.deepEqual(findDuplicateModelIds(providers[0].models), ["fixture-model"]);
+  assert.deepEqual(findDuplicateModelIds(providers[1].models), []);
+  assert.match(validateProviderList(providers), /fixture.*duplicate model id "fixture-model"/);
+  assert.equal(validateProviderList([provider, other]), undefined);
+});
+
+test("config writes allow unchanged legacy catalogs while validating edits against live providers", () => {
+  const models = [{ id: "x", label: "X" }, { id: " x ", label: "Alias" }];
+  const a = { id: "a", models };
+  const b = { id: "b", models };
+  let providers = [a, b];
+  const config = { providers: { get: () => providers } };
+  let hook;
+  const ctx = { fiber: {}, inject() {}, on(name, fn) { if (name === "internal/config") hook = fn; } };
+  apply(ctx, config);
+  function write(candidate) {
+    assert.equal(hook(ctx.fiber, () => candidate), candidate);
+    providers = candidate.providers;
+  }
+  write({ providers: structuredClone(providers), defaultModels: { b: "x" } });
+  write({ providers: [a, { ...b, displayName: "Edited B" }], timeoutMs: 12345 });
+  const c = { id: "c", models: [{ id: "m", label: "M" }] };
+  write({ providers: [...providers, c] });
+  assert.throws(() => hook(ctx.fiber, () => ({ providers: [...providers, { id: "d", models }] })), /d.*duplicate model id/);
+  const granted = { ...a, models: [{ ...models[0], agentEnabled: true }, models[1]] };
+  assert.throws(() => hook(ctx.fiber, () => ({ providers: [granted, providers[1], c] })), /a.*duplicate model id/);
+  providers = [{ ...a, models: [...models, { id: "y", label: "Y", agentEnabled: true }] }, providers[1], c];
+  const revoke = (agentEnabled) => ({ ...a, models: [...models, { id: "y", label: "Y", agentEnabled }] });
+  write({ providers: [revoke(false), providers[1], c] });
+  write({ providers: [revoke(undefined), providers[1], c] });
+  assert.throws(() => hook(ctx.fiber, () => ({ providers: [revoke(true), providers[1], c] })), /a.*duplicate model id/);
+  assert.throws(() => hook(ctx.fiber, () => ({ providers: [{ ...a, models: [...models, { id: "z", label: "Y" }] }, providers[1], c] })), /a.*duplicate model id/);
+  const repaired = { ...a, models: [models[0]] };
+  write({ providers: [repaired, providers[1], c] });
+  assert.throws(() => hook(ctx.fiber, () => ({ providers: [a, providers[1], c] })), /a.*duplicate model id/);
+  assert.throws(() => hook(ctx.fiber, () => ({ providers: [repaired, { ...c, id: "a" }] })), /Provider id "a"/);
+  write({ providers: [repaired, { ...b, models: [models[0]] }, c] });
+});
+
+test("apply registers and releases live read-only Agent model discovery", async (t) => {
+  const registered = new Map();
+  const disposers = [];
+  const calls = [];
+  let resolves = 0;
+  let fetches = 0;
+  let hook;
+  let providers = [provider];
+  const config = { providers: { get: () => providers } };
+  t.mock.method(globalThis, "fetch", () => { fetches++; throw new Error("unexpected fetch"); });
+  const ctx = {
+    fiber: {}, inject() {}, on(name, fn) { if (name === "internal/config") hook = fn; },
+    tools: { register(tool) {
+      assert.equal(registered.has(tool.name), false);
+      assert.equal(tool.output?.schema?.type, "object");
+      assert.equal(typeof tool.output?.render, "function");
+      registered.set(tool.name, tool);
+      return () => registered.delete(tool.name);
+    } },
+    effect(register) { disposers.push(register()); },
+    credentials: {
+      resolve() { resolves++; throw new Error("unexpected resolve"); },
+      describe(ref) {
+        calls.push(ref);
+        if (ref === "SYNC_FAILURE") throw new Error("private sync failure");
+        if (ref === "ASYNC_FAILURE") return Promise.reject(new Error("private async failure"));
+        const result = { configured: !["MISSING_KEY", "MISSING_ACCOUNT"].includes(ref), masked: "private", source: "private" };
+        return ref === "FIXTURE_KEY" ? result : Promise.resolve(result);
+      }
+    }
+  };
+  apply(ctx, config);
+  assert.deepEqual([...registered.keys()], ["decision_run", "decision_list_models"]);
+  const list = registered.get("decision_list_models");
+  assert.match(list.description, /If empty, ask the user to grant access/);
+  assert.match(list.description, /If none are ready, ask the user to complete configuration/);
+  const { schema } = list.output;
+  assert.deepEqual(schema.required, ["models"]);
+  assert.equal(schema.additionalProperties, false);
+  const modelSchema = schema.properties.models.items;
+  assert.deepEqual(modelSchema.required, ["provider", "model", "label", "ready"]);
+  assert.deepEqual(Object.keys(modelSchema.properties), ["provider", "model", "label", "ready", "reason"]);
+  assert.equal(modelSchema.additionalProperties, false);
+  assert.deepEqual(list.parameters, { type: "object", properties: {}, additionalProperties: false });
+  assert.deepEqual(await list.execute({}), { models: [] });
+  assert.deepEqual(calls, []);
+
+  const grant = { id: "fixture-model", label: "Fixture model", agentEnabled: true };
+  const row = (id, credentialRef, extra = {}) => ({ ...provider, id, credentialRef, models: [grant], ...extra });
+  providers = [
+    row("fixture", "FIXTURE_KEY", { models: [grant, { id: "off", agentEnabled: "true" }, { id: "unset" },
+      { id: "conflict", agentEnabled: true }, { id: " conflict " }] }),
+    row("hidden", "HIDDEN_KEY", { models: provider.models }),
+    row("missing", "MISSING_KEY"),
+    row("sync-fails", "SYNC_FAILURE"),
+    row("async-fails", "ASYNC_FAILURE"),
+    row("account", "ACCOUNT_KEY", { kind: "clef", extraCredentialRef: "MISSING_ACCOUNT", endpoint: "/{accountId}/@cf/cloudflare/clef" }),
+    row("no-account-needed", "TOKEN_ONLY", { kind: "clef", extraCredentialRef: "UNUSED_ACCOUNT" }),
+    row("bad-config", "INVALID_KEY", { endpoint: "/{unknown}" }),
+    row("bad-header", "INVALID_HEADER_KEY", { authHeader: "Bad Name: Bearer {key}" }),
+    row("bad-url", "INVALID_URL_KEY", { baseUrl: "https://fixture-user@fixture.invalid" })
+  ];
+  const entry = (id, reason) => ({ provider: id, model: grant.id, label: grant.label, ready: reason === undefined,
+    ...(reason === undefined ? {} : { reason }) });
+  const discovered = await list.execute({});
+  assert.deepEqual(discovered, { models: [
+    entry("fixture"), entry("missing", "credential-missing"), entry("sync-fails", "credential-status-unavailable"),
+    entry("async-fails", "credential-status-unavailable"), entry("account", "account-id-missing"),
+    entry("no-account-needed"), entry("bad-config", "bad-config"), entry("bad-header", "bad-config"), entry("bad-url", "bad-config")
+  ] });
+  assert.deepEqual(list.output.render({}, discovered), [{ type: "text", text: JSON.stringify(discovered) }]);
+  assert.deepEqual(calls.sort(), ["FIXTURE_KEY", "MISSING_KEY", "SYNC_FAILURE", "ASYNC_FAILURE", "ACCOUNT_KEY", "MISSING_ACCOUNT", "TOKEN_ONLY"].sort());
+
+  const [fixture, ...rest] = providers;
+  const revoked = { providers: [{ ...fixture, models: [{ ...grant, agentEnabled: false }, ...fixture.models.slice(1)] }, ...rest] };
+  assert.equal(hook(ctx.fiber, () => revoked), revoked);
+  providers = revoked.providers;
+  calls.length = 0;
+  assert.equal((await list.execute({})).models.some((item) => item.provider === "fixture"), false);
+  assert.equal(calls.includes("FIXTURE_KEY"), false);
+  assert.equal(resolves, 0);
+  assert.equal(fetches, 0);
+  for (const dispose of disposers) dispose();
+  assert.equal(registered.size, 0);
+});
 const options = (fetch, overrides = {}) => ({
   providers: [provider], resolveCredential: () => "offline-test-value",
   fetch, sleep: async () => assert.fail("Unexpected retry"), ...overrides
@@ -260,6 +400,342 @@ for (const body of ["null", "[]", "1", "true", '"text"', "", "{", "{}", '{"answe
   });
 }
 
+const assertToolFailure = (promise, expected) => assert.rejects(promise, (error) => {
+  assert.ok(error instanceof Error);
+  assert.equal(error.code, expected.code);
+  assert.deepEqual(JSON.parse(error.message), expected);
+  assert.equal(error.message, JSON.stringify(expected));
+  return true;
+});
+
+for (const [code, message] of [
+  ["bad-request", "Invalid decision request"],
+  ["bad-config", "Decision provider configuration is invalid"],
+  ["credential-missing", "A required decision provider credential is missing"],
+  ["invalid-credential", "Decision provider rejected the credential"],
+  ["rate-limited", "Decision provider rate-limited the request"],
+  ["timeout", "Decision request timed out"],
+  ["cancelled", "Decision request was cancelled"],
+  ["network", "Decision provider could not be reached"],
+  ["bad-response", "Decision provider returned an invalid response"],
+  ["provider-error", "Decision provider failed"]
+]) {
+  test(`decision_run throws safe JSON for ${code}`, async () => {
+    const diagnostic = 'FIXTURE_KEY "offline-test-value"\nhttps://fixture.invalid/account with raw response';
+    const original = Object.assign(new DecisionError(code, diagnostic, {
+      status: 429, retryAfterMs: 0, attempts: 2
+    }), { headers: { Authorization: diagnostic }, cause: new Error(diagnostic) });
+    const tool = agentTool(() => { throw original; });
+    await assertToolFailure(tool.execute(agentInput), { code, message, details: { status: 429, retryAfterMs: 0, attempts: 2 } });
+  });
+}
+
+test("decision_run uses a fixed internal failure and rejects unsafe detail values", async () => {
+  const unreadableDecision = Object.defineProperty(new DecisionError("timeout", "private diagnostic"), "status", {
+    get() { throw new Error("private getter diagnostic"); }
+  });
+  const unreadableProxy = new Proxy({}, {
+    getPrototypeOf() { throw new Error("private proxy diagnostic"); }
+  });
+  for (const thrown of [
+    new Error("private diagnostic"), "private diagnostic", new DecisionError("private-code", "private diagnostic"),
+    unreadableDecision, unreadableProxy
+  ]) {
+    await assertToolFailure(agentTool(async () => { throw thrown; }).execute(agentInput), {
+      code: "internal", message: "Decision request failed", details: {}
+    });
+  }
+  const malformed = new DecisionError("timeout", "private diagnostic", {
+    status: "private status", attempts: Infinity, retryAfterMs: null
+  });
+  await assertToolFailure(agentTool(async () => { throw malformed; }).execute(agentInput), {
+    code: "timeout", message: "Decision request timed out", details: {}
+  });
+});
+
+test("decision_run and the panel preserve their separate error contracts for invalid questions", async () => {
+  const operation = createDecisionOperation(async () => assert.fail("Runner called"));
+  const tool = agentTool(operation);
+  const bridge = createDecisionBridge(operation);
+  const empty = { ...input, questions: {} };
+  const expected = { code: "bad-request", message: "At least one question is required", details: {} };
+  await assertToolFailure(tool.execute({ ...empty, model: agentInput.model }), expected);
+  assert.deepEqual(await bridge(DECISION_RPC_ENDPOINT, empty), { ok: false, error: expected });
+  const quoted = { ...agentInput, questions: { 'name"\nprivate': question } };
+  await assertToolFailure(tool.execute(quoted), { ...expected, message: "Invalid decision request" });
+  const shortScore = { ...agentInput, questions: { ready: { ...question, type: "score", levels: ["low"] } } };
+  await assertToolFailure(tool.execute(shortScore), { ...expected, message: "Invalid decision request" });
+});
+
+test("panel uses its default provider and remembered model without an Agent grant", async (t) => {
+  const panelProvider = {
+    ...provider, id: "panel-default", baseUrl: "https://panel-default.invalid",
+    credentialRef: "PANEL_KEY", models: [provider.models[0], { id: "panel-remembered" }]
+  };
+  const runner = createDecisionRunner({ credentials: { resolve(ref) {
+    assert.equal(ref, "PANEL_KEY");
+    return "offline-test-value";
+  } } }, {
+    providers: [grantedProvider, panelProvider],
+    defaultProvider: panelProvider.id, defaultModels: { [panelProvider.id]: "panel-remembered" }
+  });
+  const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(String(url), "https://panel-default.invalid/decision");
+    assert.equal(JSON.parse(init.body).model, "panel-remembered");
+    return ok();
+  });
+  const bridge = createDecisionBridge(createDecisionOperation(runner));
+  const reply = await bridge(DECISION_RPC_ENDPOINT, input);
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.value.provider, panelProvider.id);
+  assert.equal(reply.value.model, "panel-remembered");
+  assert.deepEqual(reply.value.answers, [{ id: "ready", type: "noul", noul: 0.5 }]);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("decision_run exposes discovery and result guidance separately from its result schema", () => {
+  const { description, parameters } = agentTool(() => assert.fail("unexpected decision"));
+  assert.match(description, /Call decision_list_models\(\{\}\) first/);
+  assert.match(description, /id\/type-only entry is unanswered/);
+  assert.match(description, /JSON errors by code/);
+  assert.ok(parameters.required.includes("model"));
+  assert.equal(parameters.properties.model.enum, undefined);
+  assert.match(parameters.properties.model.description, /authorized row with ready: true/);
+  assert.match(parameters.properties.provider.description, /multiple providers/);
+});
+
+test("decision_run preserves successful output rendering", async () => {
+  const tool = agentTool(operationFor(options(async () => ok())));
+  const result = await tool.execute(agentInput);
+  assert.deepEqual(result.answers, [{ id: "ready", type: "noul", noul: 0.5 }]);
+  assert.equal(result.status, 200);
+  assert.deepEqual(tool.output.render(input, result), [{ type: "text", text: JSON.stringify(result) }]);
+});
+
+test("mounted decision_run checks live grants and pins one provider read", async (t) => {
+  const registered = new Map();
+  const descriptions = [], resolutions = [], outgoing = [];
+  let reads = 0;
+  const other = { ...grantedProvider, id: "other", credentialRef: "MISSING_KEY" };
+  let providers = [grantedProvider, { ...provider, id: "hidden" }];
+  let nextProviders;
+  const config = { providers: { get() {
+    reads++;
+    const current = providers;
+    if (nextProviders) providers = nextProviders;
+    return current;
+  } }, defaultProvider: "hidden", defaultModels: { fixture: "remembered-model" } };
+  apply({ inject() {}, on() {}, tools: { register: (tool) => registered.set(tool.name, tool) }, credentials: {
+    describe(ref) { descriptions.push(ref); return { configured: ref !== "MISSING_KEY" }; },
+    resolve(ref) { resolutions.push(ref); return "offline-test-value"; }
+  } }, config);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    outgoing.push({ url: String(url), body: JSON.parse(init.body) });
+    return Response.json({ answers: { ...payload.answers, next: { type: "choice", choice: "test" },
+      risk: { type: "score", score: 0.7 } } });
+  });
+  const run = registered.get("decision_run");
+  assert.deepEqual(run.parameters.required, ["state", "questions", "model"]);
+  const reject = (args, code, message) => assertToolFailure(run.execute(args), { code, message, details: {} });
+  const deny = (args) => reject(args, "bad-config", "Decision provider configuration is invalid");
+  await reject(input, "bad-request", "model is required");
+  await reject({ ...agentInput, model: " " }, "bad-request", "model must be a non-empty string when supplied");
+  await reject({ ...agentInput, provider: " " }, "bad-request", "provider must be a non-empty string when supplied");
+  await deny({ ...agentInput, model: "unknown" });
+  await deny({ ...agentInput, model: "Fixture model" });
+  await deny({ ...agentInput, provider: "missing" });
+  await deny({ ...agentInput, provider: "hidden", agentEnabled: true });
+  providers = [{ ...grantedProvider, models: [...grantedProvider.models, { id: " fixture-model " }] }];
+  await deny(agentInput);
+  providers = [grantedProvider, other];
+  await reject(agentInput, "bad-request", "Multiple authorized providers offer this model. Specify provider using decision_list_models.");
+  assert.deepEqual(descriptions, []);
+  providers = [other];
+  await reject(agentInput, "credential-missing", "A required decision provider credential is missing");
+  providers = [{ ...grantedProvider, baseUrl: "https://fixture-user@fixture.invalid" }];
+  await deny(agentInput);
+  assert.deepEqual(descriptions, ["MISSING_KEY"]);
+  assert.deepEqual(resolutions, []);
+  assert.deepEqual(outgoing, []);
+
+  providers = [grantedProvider];
+  nextProviders = [{ ...grantedProvider, baseUrl: "https://replacement.invalid", credentialRef: "REPLACEMENT_KEY" }];
+  const before = reads;
+  const mixed = await run.execute({ ...agentInput, model: " fixture-model ", questions: {
+    ...input.questions, next: { type: "choice", instructions: "Next?", criteria: { test: "Test" } },
+    risk: { type: "score", instructions: "Risk?", levels: ["low", "high"] }
+  } });
+  assert.equal(reads, before + 1);
+  assert.deepEqual(resolutions, ["FIXTURE_KEY"]);
+  assert.equal(outgoing[0].url, "https://fixture.invalid/decision");
+  assert.equal(outgoing[0].body.model, "fixture-model");
+  assert.deepEqual([mixed.provider, mixed.model], ["fixture", "fixture-model"]);
+  assert.deepEqual(mixed.answers.map(({ id, type }) => [id, type]), [["ready", "noul"], ["next", "choice"], ["risk", "score"]]);
+  assert.deepEqual(mixed.answers.map((answer) => answer[answer.type]), [0.5, "test", 0.7]);
+
+  nextProviders = undefined;
+  providers = [grantedProvider, other];
+  assert.equal((await run.execute({ ...agentInput, provider: " fixture " })).provider, "fixture");
+  const listed = await registered.get("decision_list_models").execute({});
+  assert.equal(listed.models[0].ready, true);
+  providers = [provider, other];
+  await deny({ ...agentInput, provider: "fixture" });
+  assert.equal(resolutions.length, 2);
+  assert.equal(outgoing.length, 2);
+});
+
+test("agentCallsEnabled is optional, volatile, and never grants ungranted models", () => {
+  const legacy = Config({ providers: [grantedProvider], defaultProvider: grantedProvider.id });
+  const open = Config({ providers: [grantedProvider], defaultProvider: grantedProvider.id, agentCallsEnabled: true });
+  const closed = Config({ providers: [grantedProvider], defaultProvider: grantedProvider.id, agentCallsEnabled: false });
+  assert.equal(readField(legacy.agentCallsEnabled), undefined);
+  assert.equal(readField(open.agentCallsEnabled), true);
+  assert.equal(readField(closed.agentCallsEnabled), false);
+  const catalogPairs = (config) => readAgentModelCatalog(config).map(({ provider, model }) => [provider, model]);
+  assert.deepEqual(catalogPairs(legacy), [["fixture", "fixture-model"]]);
+  assert.deepEqual(catalogPairs(open), [["fixture", "fixture-model"]]);
+  assert.deepEqual(readAgentModelCatalog(closed), []);
+  assert.equal(readProviders(closed)[0].models[0].agentEnabled, true);
+  // Explicitly opening the switch does not authorize rows without their own true grant.
+  assert.deepEqual(readAgentModelCatalog(Config({ providers: [provider], agentCallsEnabled: true })), []);
+  const mixed = { providers: [{ ...provider, models: [
+    { id: "on", label: "On", agentEnabled: true },
+    { id: "string", label: "String", agentEnabled: "true" },
+    { id: "one", label: "One", agentEnabled: 1 },
+    { id: "off", label: "Off", agentEnabled: false }
+  ] }], agentCallsEnabled: true };
+  assert.deepEqual(readAgentModelCatalog(mixed).map(({ model }) => model), ["on"]);
+});
+
+test("live agentCallsEnabled closes discovery and direct runs with zero credential or network access", async (t) => {
+  const registered = new Map();
+  const descriptions = [];
+  const resolutions = [];
+  const outgoing = [];
+  let callsEnabled;
+  const ungranted = { ...provider, id: "ungranted", credentialRef: "UNGRANTED_KEY", models: [
+    { id: "fixture-model", label: "Fixture model", agentEnabled: false },
+    { id: "ungranted-model", label: "Ungranted model" }
+  ] };
+  const providers = [grantedProvider, ungranted];
+  const config = {
+    providers: { get: () => providers },
+    agentCallsEnabled: { get: () => callsEnabled },
+    defaultProvider: "fixture",
+    defaultModels: { fixture: "fixture-model" }
+  };
+  apply({
+    on() {},
+    inject() {},
+    tools: { register(tool) { registered.set(tool.name, tool); return () => registered.delete(tool.name); } },
+    credentials: {
+      describe(ref) { descriptions.push(ref); return { configured: ref === "FIXTURE_KEY" }; },
+      resolve(ref) { resolutions.push(ref); return "offline-test-value"; }
+    }
+  }, config);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    outgoing.push({ url: String(url), body: JSON.parse(init.body) });
+    return ok();
+  });
+  const list = registered.get("decision_list_models");
+  const run = registered.get("decision_run");
+  const expected = [{ provider: "fixture", model: "fixture-model", label: "Fixture model", ready: true }];
+  const clear = () => { descriptions.length = 0; resolutions.length = 0; outgoing.length = 0; };
+  const deny = async (args = agentInput) => assertToolFailure(run.execute(args), {
+    code: "bad-config", message: "Decision provider configuration is invalid", details: {}
+  });
+
+  // When the master switch is absent, the existing grant stays active.
+  assert.deepEqual((await list.execute({})).models, expected);
+  assert.deepEqual([descriptions, resolutions, outgoing], [["FIXTURE_KEY"], [], []]);
+  callsEnabled = false;
+  clear();
+  assert.deepEqual(await list.execute({}), { models: [] });
+  await deny();
+  await deny({ ...agentInput, agentCallsEnabled: true, agentEnabled: true });
+  await deny({ ...agentInput, model: "ungranted-model", provider: "ungranted", agentCallsEnabled: true });
+  await deny({ ...agentInput, provider: "ungranted" });
+  assert.deepEqual([descriptions, resolutions, outgoing], [[], [], []]);
+  assert.equal(providers[0].models[0].agentEnabled, true);
+  assert.equal(ungranted.models[0].agentEnabled, false);
+
+  callsEnabled = true;
+  clear();
+  // Reopening restores only the model that carries its own true grant.
+  assert.deepEqual((await list.execute({})).models, expected);
+  await deny({ ...agentInput, model: "fixture-model", provider: "ungranted", agentEnabled: true });
+  await deny({ ...agentInput, model: "ungranted-model", agentEnabled: true });
+  assert.deepEqual([descriptions, resolutions, outgoing], [["FIXTURE_KEY"], [], []]);
+  const result = await run.execute({ ...agentInput, agentCallsEnabled: false, agentEnabled: true });
+  assert.equal(result.provider, "fixture");
+  assert.equal(result.model, "fixture-model");
+  assert.deepEqual(result.answers, [{ id: "ready", type: "noul", noul: 0.5 }]);
+  assert.equal(outgoing.length, 1);
+  assert.equal(outgoing[0].url, "https://fixture.invalid/decision");
+  assert.equal(outgoing[0].body.model, "fixture-model");
+  assert.deepEqual(descriptions, ["FIXTURE_KEY", "FIXTURE_KEY"]);
+  assert.deepEqual(resolutions, ["FIXTURE_KEY"]);
+
+  callsEnabled = false;
+  clear();
+  assert.deepEqual(await list.execute({}), { models: [] });
+  await deny();
+  assert.deepEqual([descriptions, resolutions, outgoing], [[], [], []]);
+});
+
+test("manual panel still runs its default provider and remembered model while Agent calls are off", async (t) => {
+  const panelProvider = {
+    ...provider, id: "panel-default", baseUrl: "https://panel-default.invalid",
+    credentialRef: "PANEL_KEY", models: [provider.models[0], { id: "panel-remembered", label: "Panel remembered" }]
+  };
+  const config = Config({
+    providers: [grantedProvider, panelProvider],
+    defaultProvider: panelProvider.id,
+    defaultModels: { [panelProvider.id]: "panel-remembered" },
+    agentCallsEnabled: false
+  });
+  assert.deepEqual(readAgentModelCatalog(config), []);
+  const resolved = [];
+  const runner = createDecisionRunner({ credentials: { resolve(ref) {
+    resolved.push(ref); return "offline-test-value";
+  } } }, config);
+  const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(String(url), "https://panel-default.invalid/decision");
+    assert.equal(JSON.parse(init.body).model, "panel-remembered");
+    return ok();
+  });
+  const reply = await createDecisionBridge(createDecisionOperation(runner))(DECISION_RPC_ENDPOINT, input);
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.value.provider, "panel-default");
+  assert.equal(reply.value.model, "panel-remembered");
+  assert.deepEqual(reply.value.answers, [{ id: "ready", type: "noul", noul: 0.5 }]);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(resolved, ["PANEL_KEY"]);
+});
+
+test("decision_run cancellation during local credential status lookup prevents execution", async () => {
+  const pending = Promise.withResolvers();
+  const controller = new AbortController();
+  let described = false;
+  const tool = createDecisionTool(() => assert.fail("Operation called"), { credentials: { describe() {
+    described = true;
+    return pending.promise;
+  } } }, { providers: [grantedProvider] });
+  const result = assertToolFailure(tool.execute(agentInput, { signal: controller.signal }), {
+    code: "cancelled", message: "Decision request was cancelled", details: {}
+  });
+  assert.equal(described, true);
+  controller.abort();
+  try {
+    assert.notEqual(await Promise.race([result, nextTurn("pending")]), "pending");
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  } finally {
+    pending.reject(new Error("late describe failure"));
+    await nextTurn();
+  }
+});
+
+
 test("valid direct and enveloped responses still normalize and provider failure is preserved", async () => {
   for (const body of [payload, { success: true, result: payload }]) {
     const result = await runDecision(request, options(async () => Response.json(body)));
@@ -290,7 +766,10 @@ for (const stage of ["key", "account"]) {
     const execute = stage === "key"
       ? () => bridgeFor(opts)(DECISION_RPC_ENDPOINT, input, controller.signal)
       : async () => {
-        try { return await createDecisionTool(operationFor(opts)).execute(input, { signal: controller.signal }); }
+        try {
+          const tool = agentTool(operationFor(opts), [{ ...clef, models: grantedProvider.models }]);
+          return await tool.execute(agentInput, { signal: controller.signal });
+        }
         catch (error) { return { ok: false, error }; }
       };
     const result = execute();
@@ -302,7 +781,9 @@ for (const stage of ["key", "account"]) {
       assert.notEqual(outcome, "pending");
       assert.equal(outcome.ok, false);
       assert.equal(outcome.error.code, "cancelled");
-      assert.equal(outcome.error.attempts ?? outcome.error.details?.attempts, undefined);
+      const cancelled = { code: "cancelled", message: "Decision request was cancelled", details: {} };
+      if (stage === "account") assert.deepEqual(JSON.parse(outcome.error.message), cancelled);
+      else assert.deepEqual(outcome.error.details, {});
       assert.equal(getEventListeners(controller.signal, "abort").length, 0);
     } finally {
       if (stage === "account") pending.reject(new Error("late resolver failure"));

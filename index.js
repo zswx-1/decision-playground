@@ -60,7 +60,8 @@ export const PROVIDER_ID_MESSAGE = "Provider id must start with a lowercase lett
 
 const ModelEntry = z.object({
 	label: z.string().required(),
-	id: z.string().required()
+	id: z.string().required(),
+	agentEnabled: z.boolean()
 });
 
 const ProviderSpec = z.object({
@@ -80,6 +81,7 @@ export const Config = z.object({
 	defaultProvider: z.string().default("jev").volatile(),
 	defaultModels: z.dict(String).default({ jev: "jev-latest", clef: "clef" }).volatile(),
 	timeoutMs: z.number().min(1).default(30000).volatile(),
+	agentCallsEnabled: z.boolean().volatile(),
 	providers: z.array(ProviderSpec).default([]).volatile()
 });
 
@@ -136,6 +138,19 @@ export function findDuplicateProviderIds(providers) {
 	return duplicates;
 }
 
+/** Find ambiguous model IDs within one provider, including whitespace aliases. */
+export function findDuplicateModelIds(models) {
+	const seen = new Set();
+	const duplicates = new Set();
+	for (const model of Array.isArray(models) ? models : []) {
+		const id = typeof model?.id === "string" ? model.id.trim() : "";
+		if (id === "") continue;
+		if (seen.has(id)) duplicates.add(id);
+		seen.add(id);
+	}
+	return [...duplicates];
+}
+
 /**
  * Configuration-level rule above {@link validateProvider}: a provider id is the key
  * two rows derive one credential reference from, so a list may not repeat one.
@@ -145,9 +160,10 @@ export function findDuplicateProviderIds(providers) {
  * rule is the same {@link PROVIDER_ID_PATTERN} the form and `validateProvider` use, and
  * an empty id is refused rather than compared as a value of its own.
  * @param {object[]} providers - the provider rows of a candidate configuration.
+ * @param {object[]} previousProviders - the currently effective provider rows.
  * @returns {string|undefined} a message naming the first problem, or undefined.
  */
-export function validateProviderList(providers) {
+export function validateProviderList(providers, previousProviders = []) {
 	const list = Array.isArray(providers) ? providers : [];
 	for (const spec of list) {
 		const id = providerIdOf(spec);
@@ -155,6 +171,19 @@ export function validateProviderList(providers) {
 	}
 	const duplicate = findDuplicateProviderIds(list)[0];
 	if (duplicate !== undefined) return `Provider id "${duplicate}" is used by more than one provider`;
+	const previousById = new Map(dedupeProviders(previousProviders).providers.map((spec) => [spec.id, spec.models]));
+	for (const spec of list) {
+		const modelId = findDuplicateModelIds(spec.models)[0];
+		if (modelId === undefined) continue;
+		// A legacy conflict must not block unrelated writes or a grant revocation.
+		const previous = previousById.get(spec.id);
+		if (Array.isArray(previous) && previous.length === spec.models.length && spec.models.every((model, index) => {
+			const before = previous[index];
+			return model?.id === before?.id && model?.label === before?.label
+				&& (model?.agentEnabled !== true || before?.agentEnabled === true);
+		})) continue;
+		return `Provider "${spec.id}" has duplicate model id "${modelId}". Use a unique ID for each model.`;
+	}
 	return undefined;
 }
 
@@ -484,7 +513,7 @@ export function apply(ctx, config) {
 	ctx.on("internal/config", (fiber, next) => {
 		const candidate = next();
 		if (fiber !== ctx.fiber) return candidate;
-		const problem = validateProviderList(readProviders(candidate));
+		const problem = validateProviderList(readProviders(candidate), readProviders(config));
 		if (problem !== undefined) throw new Error(`${ENTRY_ID}: ${problem}`);
 		return candidate;
 	});
@@ -492,7 +521,8 @@ export function apply(ctx, config) {
 	// only place a request is normalized, so both callers produce the same wire
 	// body and the same error codes.
 	const operation = createDecisionOperation(createDecisionRunner(ctx, config));
-	registerDecisionRunTool(ctx, operation);
+	registerDecisionRunTool(ctx, operation, config);
+	registerDecisionTool(ctx, createDecisionListModelsTool(ctx, config));
 	registerDecisionBridge(ctx, operation);
 	ctx.inject(["settings"], (child) => {
 		const settings = child.get("settings");
@@ -1596,14 +1626,13 @@ export function createDecisionRunner(ctx, config) {
 		// (schema.js), so the Loader updates their stable references in place instead
 		// of re-applying the plugin. A runner that captured the first snapshot would
 		// keep using providers deleted or added in the settings page until restart.
-		const loaded = dedupeProviders(readProviders(config));
+		const merged = isObject(overrides) ? overrides : {};
 		const base = {
-			providers: loaded.providers,
+			providers: merged.providers ?? dedupeProviders(readProviders(config)).providers,
 			defaultProvider: readField(config === null || typeof config !== "object" ? undefined : config.defaultProvider),
 			defaultModels: readField(config === null || typeof config !== "object" ? undefined : config.defaultModels),
 			timeoutMs: readField(config === null || typeof config !== "object" ? undefined : config.timeoutMs)
 		};
-		const merged = isObject(overrides) ? overrides : {};
 		const resolveCredential = typeof merged.resolveCredential === "function"
 			? merged.resolveCredential
 			: (ref) => {
@@ -1642,6 +1671,9 @@ export const DECISION_RPC_PATH = "/api/decision-playground/run";
 
 /** Name of the agent-facing tool. */
 export const DECISION_TOOL_NAME = "decision_run";
+
+// Only the tool can pass its normalized request and pinned row to the operation.
+const AUTHORIZED_PROVIDER = Symbol("authorized decision provider");
 
 /**
  * Convert the tool / bridge input map into the local question list accepted by
@@ -1732,12 +1764,14 @@ export function normalizeDecisionInput(input) {
 export function createDecisionOperation(runner) {
 	if (typeof runner !== "function") throw new TypeError("createDecisionOperation needs a runner function");
 	return async (input, options = {}) => {
-		const request = normalizeDecisionInput(input);
+		const authorizedProvider = options?.[AUTHORIZED_PROVIDER];
+		const request = authorizedProvider === undefined ? normalizeDecisionInput(input) : input;
 		const signal = isObject(options) && isAbortSignal(options.signal) ? options.signal : undefined;
 		if (signal !== undefined && signal.aborted === true) throw cancelledDecisionError();
 		// One operation, two callers: the signal must reach the adapter's fetch and
 		// retry loop from either the tool's `exec.signal` or the fetch route's
 		// `Request.signal`; dropping it here was R2 #2.
+		if (authorizedProvider !== undefined) return runner(request, { signal, providers: [authorizedProvider] });
 		return signal === undefined ? runner(request) : runner(request, { signal });
 	};
 }
@@ -1785,6 +1819,56 @@ export function createDecisionBridge(operation) {
 	};
 }
 
+// Tool messages are model-visible. Shared diagnostics can contain provider text,
+// credential reference names and input fragments, so allow only fixed copy here.
+const DECISION_TOOL_FAILURE_MESSAGES = {
+	"bad-request": "Invalid decision request",
+	"bad-config": "Decision provider configuration is invalid",
+	"credential-missing": "A required decision provider credential is missing",
+	"invalid-credential": "Decision provider rejected the credential",
+	"rate-limited": "Decision provider rate-limited the request",
+	"timeout": "Decision request timed out",
+	"cancelled": "Decision request was cancelled",
+	"network": "Decision provider could not be reached",
+	"bad-response": "Decision provider returned an invalid response",
+	"provider-error": "Decision provider failed"
+};
+
+const DECISION_TOOL_REQUEST_MESSAGES = new Set([
+	"At least one question is required",
+	"questions must be an object keyed by question id",
+	"Decision request must be an object",
+	"Decision request state must be a string",
+	"provider must be a non-empty string when supplied",
+	"model must be a non-empty string when supplied",
+	"model is required",
+	"Multiple authorized providers offer this model. Specify provider using decision_list_models."
+]);
+
+function decisionToolFailure(error) {
+	let failure;
+	try {
+		failure = decisionFailurePayload(error).error;
+	} catch {
+		// Reading a thrown value can itself throw (for example, a getter or proxy trap).
+		return decisionFailurePayload(undefined).error;
+	}
+	if (typeof failure.code !== "string" || !Object.hasOwn(DECISION_TOOL_FAILURE_MESSAGES, failure.code)) {
+		return decisionFailurePayload(undefined).error;
+	}
+	const { code } = failure;
+	const details = {};
+	for (const field of ["status", "retryAfterMs", "attempts"]) {
+		const value = failure.details[field];
+		if (Number.isFinite(value)) details[field] = value;
+	}
+	const message = code === "bad-request" && DECISION_TOOL_REQUEST_MESSAGES.has(failure.message)
+		? failure.message
+		: DECISION_TOOL_FAILURE_MESSAGES[code];
+	return { code, message, details };
+}
+
+
 /** One normalized answer of the tool result. */
 const ANSWER_RESULT_SCHEMA = {
 	type: "object",
@@ -1818,13 +1902,14 @@ const DECISION_TOOL_OUTPUT_SCHEMA = {
 	additionalProperties: false
 };
 
+function renderDecisionJson(_args, value) {
+	return [{ type: "text", text: JSON.stringify(value) }];
+}
+
 const DECISION_TOOL_DESCRIPTION = [
-	"Run one System One decision request against a configured provider (Jev, Clef, or a custom endpoint).",
-	"`questions` maps a question id to { type, instructions, criteria?, levels? }:",
-	"noul answers with a 0..1 probability; choice requires a non-empty `criteria` map of option key -> description;",
-	"score requires at least two ordered `levels` and answers with a 0..1 score plus level probabilities and legend (index i matches probability key \"i\"); `levels` is the preferred field, and a legacy `criteria: string[]` is accepted as the same list.",
-	"The provider and model default to the plugin configuration. Results return answers, provider, model, attempts, status, latencyMs, and usage when the provider reports it.",
-	"Credential, configuration, rate-limit, timeout, cancellation, network, and provider failures are returned as tool errors with a stable code."
+	"Run one decision. Call decision_list_models({}) first. Send only needed context: the selected provider receives it and may charge.",
+	"Read answers by id. An id/type-only entry is unanswered, not zero. noul is a probability, choice returns an option and probabilities, and score is 0..1 with matching index strings in probabilities and legend.",
+	"Returns actual provider/model, attempts/status/latencyMs, and optional usage. Handle JSON errors by code: fix input, refresh the catalog, or ask the user to check credentials as appropriate. Do not blindly retry cancellation or configuration errors."
 ].join(" ");
 
 /**
@@ -1832,32 +1917,34 @@ const DECISION_TOOL_DESCRIPTION = [
  * three question types and their type-specific fields, because that is the part
  * a caller cannot infer from the tool name.
  * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
+ * @param {object} ctx - plugin context with credential status access.
+ * @param {object} config - live plugin configuration.
  * @returns {object} a ToolDefinition for `ctx.tools.register`.
  */
-export function createDecisionTool(operation) {
+export function createDecisionTool(operation, ctx, config) {
 	return {
 		name: DECISION_TOOL_NAME,
 		description: DECISION_TOOL_DESCRIPTION,
 		parameters: {
 			type: "object",
 			properties: {
-				state: { type: "string", description: "Shared context the provider reasons over." },
+				state: { type: "string", description: "Shared context text for all questions." },
 				questions: {
 					type: "object",
-					description: "Question id -> question. Ids match [A-Za-z0-9_.-]{1,100}.",
+					description: "One or more questions keyed by ID matching ^[A-Za-z0-9_.-]{1,100}$.",
 					additionalProperties: {
 						type: "object",
 						properties: {
 							type: { type: "string", enum: ["noul", "choice", "score"] },
-							instructions: { type: "string" },
+							instructions: { type: "string", description: "Non-empty question instructions." },
 							criteria: {
-								description: "choice: required non-empty option key -> description map. score: the legacy spelling may pass the ordered level labels here as a string array instead of `levels`.",
+								description: "choice: non-empty option-key to text map. score: legacy string[] alternative to levels.",
 								oneOf: [
-									{ type: "object", description: "choice option map: option key -> description." },
-									{ type: "array", items: { type: "string" }, description: "score legacy levels: ordered level labels (at least two)." }
+									{ type: "object" },
+									{ type: "array", items: { type: "string" } }
 								]
 							},
-							levels: { type: "array", items: { type: "string" }, description: "score: required ordered level labels, at least two." }
+							levels: { type: "array", items: { type: "string" }, description: "score: at least two non-empty labels from low to high." }
 						},
 						required: ["type", "instructions"],
 						additionalProperties: false
@@ -1865,24 +1952,54 @@ export function createDecisionTool(operation) {
 				},
 				provider: {
 					type: "string",
-					description: "Configured provider id; defaults to the configured default provider."
+					description: "If the model ID occurs under multiple providers, copy the selected row's provider ID."
 				},
 				model: {
 					type: "string",
-					description: "Model id; defaults to the provider's remembered model or first catalog entry."
+					description: "Copy the model ID from an authorized row with ready: true."
 				}
 			},
-			required: ["state", "questions"],
+			required: ["state", "questions", "model"],
 			additionalProperties: false
 		},
 		output: {
 			schema: DECISION_TOOL_OUTPUT_SCHEMA,
-			render(_args, value) {
-				return [{ type: "text", text: JSON.stringify(value) }];
-			}
+			render: renderDecisionJson
 		},
 		async execute(args, exec) {
-			return await operation(args, { signal: exec === undefined || exec === null ? undefined : exec.signal });
+			try {
+				const request = normalizeDecisionInput(args);
+				if (request.model === undefined) throw new DecisionError(DECISION_ERROR_CODES.badRequest, "model is required");
+				const signal = isAbortSignal(exec?.signal) ? exec.signal : undefined;
+				if (signal?.aborted) throw cancelledDecisionError();
+				const matches = readAgentModelCatalog(config).filter(({ provider, model }) =>
+					model === request.model && (request.provider === undefined || provider === request.provider));
+				if (matches.length === 0) throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Model is not authorized");
+				if (matches.length > 1) {
+					throw new DecisionError(DECISION_ERROR_CODES.badRequest, "Multiple authorized providers offer this model. Specify provider using decision_list_models.");
+				}
+				const entry = matches[0];
+				const spec = { ...entry.spec };
+				const describe = async (ref) => !signal?.aborted && (await ctx.credentials.describe(ref)).configured === true;
+				let reason;
+				try {
+					reason = await raceWithAbort(agentModelNotReady({ spec, model: entry.model }, describe), signal);
+				} catch (error) {
+					if (signal?.aborted) throw cancelledDecisionError();
+					throw error;
+				}
+				if (signal?.aborted) throw cancelledDecisionError();
+				if (reason !== undefined) {
+					const code = reason === "credential-missing" || reason === "account-id-missing"
+						? DECISION_ERROR_CODES.credentialMissing : DECISION_ERROR_CODES.badConfig;
+					throw new DecisionError(code, "Authorized model is not ready");
+				}
+				return await operation({ ...request, provider: entry.provider, model: entry.model }, { signal, [AUTHORIZED_PROVIDER]: spec });
+			} catch (error) {
+				const failure = decisionToolFailure(error);
+				// The DSH failure path adds its own "Error: " prefix.
+				throw Object.assign(new Error(JSON.stringify(failure)), { code: failure.code });
+			}
 		}
 	};
 }
@@ -1893,14 +2010,116 @@ export function createDecisionTool(operation) {
  * with only configuration services) loadable.
  * @param {object} ctx - plugin context.
  * @param {(input: object, options?: object) => Promise<object>} operation - shared operation.
+ * @param {object} config - live plugin configuration.
  * @returns {(() => void)|undefined} the registry disposer when one was created.
  */
-export function registerDecisionRunTool(ctx, operation) {
+export function registerDecisionRunTool(ctx, operation, config) {
+	return registerDecisionTool(ctx, createDecisionTool(operation, ctx, config));
+}
+
+function registerDecisionTool(ctx, definition) {
 	const tools = ctx === null || typeof ctx !== "object" ? undefined : ctx.tools;
 	if (tools === undefined || typeof tools.register !== "function") return undefined;
-	const register = () => tools.register(createDecisionTool(operation));
-	if (typeof ctx.effect === "function") return ctx.effect(register, "decision-playground: decision_run tool");
+	const register = () => tools.register(definition);
+	if (typeof ctx.effect === "function") return ctx.effect(register, `decision-playground: ${definition.name} tool`);
 	return register();
+}
+
+/** One live grant snapshot shared by Agent discovery and selection. */
+export function readAgentModelCatalog(config) {
+	// The master switch is optional: configurations without it keep
+	// their per-model grants. Only an explicit `false` closes Agent access; it
+	// never edits the stored grants, so opening again restores only those rows
+	// whose own `agentEnabled` is exactly `true`.
+	const callsEnabled = config === null || typeof config !== "object" ? undefined : readField(config.agentCallsEnabled);
+	if (callsEnabled === false) return [];
+	const catalog = [];
+	for (const spec of dedupeProviders(readProviders(config)).providers) {
+		const models = Array.isArray(spec?.models) ? spec.models : [];
+		const conflicts = new Set(findDuplicateModelIds(models));
+		for (const entry of models) {
+			if (entry?.agentEnabled !== true || !isNonEmptyString(entry.id)) continue;
+			const model = entry.id.trim();
+			if (conflicts.has(model)) continue;
+			catalog.push({ spec, provider: spec.id, model, label: isNonEmptyString(entry.label) ? entry.label : model });
+		}
+	}
+	return catalog;
+}
+
+async function agentModelNotReady({ spec: stored, model }, describe) {
+	let refs;
+	let needsAccount;
+	try {
+		const spec = upgradeProviderSpec(stored);
+		if (validateProvider({ ...spec, models: [{ id: model }] }) !== undefined) return "bad-config";
+		needsAccount = spec.endpoint.includes("{accountId}");
+		// A safe stand-in validates the URL template without reading the Account ID.
+		new Request(resolveProviderUrl(spec, { model, accountId: needsAccount ? "account-id" : undefined }), {
+			method: "POST",
+			headers: buildRequestHeaders(spec, "configured-key")
+		});
+		refs = providerCredentialRefsFor(spec);
+	} catch {
+		return "bad-config";
+	}
+	if (refs.credentialRef === undefined) return "bad-config";
+	try {
+		if (!await describe(refs.credentialRef)) return "credential-missing";
+		if (needsAccount && (refs.extraCredentialRef === undefined || !await describe(refs.extraCredentialRef))) {
+			return "account-id-missing";
+		}
+	} catch {
+		return "credential-status-unavailable";
+	}
+	return undefined;
+}
+
+const DECISION_LIST_MODELS_OUTPUT_SCHEMA = {
+	type: "object",
+	properties: {
+		models: {
+			type: "array",
+			items: {
+				type: "object",
+				properties: {
+					provider: { type: "string" },
+					model: { type: "string" },
+					label: { type: "string" },
+					ready: { type: "boolean" },
+					reason: { type: "string" }
+				},
+				required: ["provider", "model", "label", "ready"],
+				additionalProperties: false
+			}
+		}
+	},
+	required: ["models"],
+	additionalProperties: false
+};
+
+function createDecisionListModelsTool(ctx, config) {
+	return {
+		name: "decision_list_models",
+		description: "List models authorized for Agent use. Ready reflects local configuration only. If empty, ask the user to grant access. If none are ready, ask the user to complete configuration. Do not probe unlisted IDs.",
+		parameters: { type: "object", properties: {}, additionalProperties: false },
+		output: { schema: DECISION_LIST_MODELS_OUTPUT_SCHEMA, render: renderDecisionJson },
+		async execute() {
+			const statuses = new Map();
+			const describe = (ref) => {
+				if (!statuses.has(ref)) {
+					statuses.set(ref, Promise.resolve().then(async () => (await ctx.credentials.describe(ref)).configured === true));
+				}
+				return statuses.get(ref);
+			};
+			const models = await Promise.all(readAgentModelCatalog(config).map(async (entry) => {
+				const { provider, model, label } = entry;
+				const reason = await agentModelNotReady(entry, describe);
+				return reason === undefined ? { provider, model, label, ready: true } : { provider, model, label, ready: false, reason };
+			}));
+			return { models };
+		}
+	};
 }
 
 /**

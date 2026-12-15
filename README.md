@@ -4,7 +4,7 @@
   <img src="icon.svg" width="96" alt="决策台图标">
 </p>
 
-把一段状态（state）和一组问题交给模型提供商，收回按题型结构化的答案。面向 DeepSeek Harness（DSH）的插件：右侧栏主面板供人操作，`decision_run` 工具供 agent 调用，两条入口共用同一条执行路径，请求体、结果归一化与错误码逐字段一致。
+把一段状态（state）和一组问题交给模型提供商，收回按题型结构化的答案。决策台是 DeepSeek Harness（DSH）插件，提供右侧栏面板和 Agent 工具。两条入口通过同一操作发送 System One 请求并归一化结果。
 
 
 ## 功能
@@ -13,7 +13,7 @@
 - **三类问题**：noul、choice、score，一次请求可带多张问题卡，Choice 选项行与 Score 档位行均可增删。
 - **提供商可增删**：Jev · TypeSafe、Clef · Cloudflare 两张预设 + 自定义 System One 兼容端点，每家维护自己的模型目录；同一 kind 可并存多家，凭据互不共享。
 - **凭据全部入凭据中心**：配置只存引用名，密钥不落明文配置、不进日志与结果。
-- **`decision_run` 工具**：agent 直接发起一次决策请求，与面板共用同一操作。
+- **Agent 工具**：由设置页独立授权区控制总开关和逐模型权限，只发现并调用已授权的模型。
 - **适配层**：System One 契约、响应归一化、稳定错误码、三档重试、独立超时、1 MiB 响应体上限。
 
 ## 安装
@@ -32,7 +32,7 @@ dsh.cmd plugin --profile web remove dsh-decision-console
 dsh.cmd plugin --profile web add "file:C:/path/to/decision-playground"
 ```
 
-**安装或升级后要重启 Host（重开应用，或重开该 profile 的 Web 进程）再刷新页面。** Host 半的 `decision_run` 工具与 `/api/decision-playground/run` 路由在插件 apply 时注册，已在运行的旧进程不会自动换新文件；重启后右侧栏「＋」列表里才会出现「决策台」。
+**安装或升级后重启 Host，再刷新页面。** 重开应用或该 profile 的 Web 进程后，右侧栏「＋」列表可打开「决策台」，Host 会注册 `decision_list_models`、`decision_run` 和面板运行路由。
 
 ## 使用
 
@@ -59,30 +59,42 @@ dsh.cmd plugin --profile web add "file:C:/path/to/decision-playground"
 
 两条入口同一套发送前校验：choice 的选项不能为空、key 不能重复；score 的档位至少 2 项；问题说明必填。非法输入返回 `bad-request`，拒绝发生在发起请求之前。
 
-### `decision_run` 工具
+### Agent 工具
+
+**从 1.5.1 升级到 1.6.0。** Agent 不再沿用手动面板的默认模型。升级后，请在设置页底部的「允许 Agent 调用」区打开总开关，勾选要授权的模型并保存。旧调用方须为 `decision_run` 传入 `model`；同一模型 ID 出现在多个已授权的提供商下时，还须传入 `provider`。右侧栏手动面板仍可使用全部已配置的模型，原有默认项和凭据不变。
+
+先调用 `decision_list_models({})`，从用户已授权且总开关允许的目录中选择 `ready: true` 的模型。`ready` 只反映本地配置和凭据是否就绪，不验证远端端点或密钥是否有效。目录为空时请用户到独立授权区检查总开关、勾选并保存；全部未就绪时请用户检查配置（可参考 `reason`）。只使用目录列出的 ID。运行会把决策上下文发送给所选提供商，并可能计费，请只提交所需信息。
+
+以下是示例目录。
+
+```json
+{"models":[{"provider":"clef","model":"clef-flash","label":"Clef Flash","ready":true}]}
+```
+
+将目录中的 `model` 复制到 `decision_run`。以下示例假设 `clef-flash` 在授权目录中只有一家提供商。
 
 ```json
 {
-  "state": "The build is green.",
+  "model": "clef-flash",
+  "state": "所有单元测试通过，集成测试尚未运行。",
   "questions": {
-    "ready": { "type": "noul", "instructions": "Is the change ready to ship?" },
-    "pick": { "type": "choice", "instructions": "Which option?", "criteria": { "ship": "Ship now", "wait": "Wait" } },
-    "risk": { "type": "score", "instructions": "Rate the risk", "levels": ["low", "medium", "high"] }
-  },
-  "provider": "clef",
-  "model": "clef-flash"
+    "ready": {"type":"noul","instructions":"现在适合发布吗？"},
+    "next": {"type":"choice","instructions":"下一步做什么？","criteria":{"test":"补集成测试","ship":"发布"}},
+    "risk": {"type":"score","instructions":"评估发布风险。","levels":["低","中","高"]}
+  }
 }
 ```
 
-- `provider` / `model` 可省略：provider 取请求值 → 默认 Provider → 唯一一家；model 取请求值 → 该家默认模型 → 模型目录首项。
-- 返回 `{ answers, usage?, provider, model, attempts, status, latencyMs }`；`answers` 按请求顺序，没答到的问题给 `{id, type}` 壳。
-- 失败以 tool error 返回，消息带稳定错误码；凭据值和 account id 不出现在工具结果、日志或错误文本里。
+- `model` 必填。多个已授权提供商列出同一 `model` 时，还须传对应的 `provider` ID，即使其中只有一家就绪。
+- `state` 是共享文本。`questions` 至少一题，ID 匹配 `^[A-Za-z0-9_.-]{1,100}$`，每题需要 `type` 和非空 `instructions`。`noul` 给出概率，`choice.criteria` 是非空的选项键到说明的映射，`score.levels` 从低到高列出至少两个非空标签（也兼容旧写法 `criteria: string[]`）。
+- 按 `answers[].id` 取答案。仅含 `id` 和 `type` 表示未答，不能按 0 处理。`choice` 给出选中项与各选项概率。`score` 给出 0–1 分值，`probabilities` 和 `legend` 使用同一套下标字符串。结果还包含实际使用的 `provider`、`model`、`attempts`、`status`、`latencyMs`，以及可选的 `usage`。
+- `decision_run` 进入插件执行后产生的错误，文本携带 JSON `{code, message, details}`（DSH 可在前面加 `Error: `）。DSH 自己的参数预检、策略拒绝或派发前取消可能使用宿主的错误格式。收到插件错误后，按 `code` 处理。`bad-request` 修正输入或补上重名对应的 `provider`，`bad-config` 刷新目录并请用户检查授权或配置，`credential-missing` / `invalid-credential` 请用户检查凭据。不要盲目重试取消或配置错误。
 
 ### 设置页
 
 **插件 → 已安装插件 → 打开「决策台」详情页 → 「包含的组件」→ 点组件名「决策台 ›」**。
 
-页面分三层：顶部默认项（默认 Provider、超时毫秒），中间提供商折叠行（显示名 · 凭据状态，右侧编辑 / 删除），底部「＋ 添加模型提供商」。预设提供商只是预填表单，所有字段仍可改；自定义提供商填 Provider ID、显示名、API 地址、端点路径与模型目录。Provider ID 以小写字母开头，只允许小写字母、数字、`.`、`-`、`_`，全局唯一。列表里的编辑 / 删除按钮按行本身定位，删掉上面的行不会串到别的行；该行已变化或不存在时会提示重新打开当前行再保存。内容完全相同的两行无法区分，只能在修复视图里处理。
+页面从上到下依次是：顶部默认项（默认 Provider、超时毫秒），提供商列表（折叠行显示名 · 凭据状态，右侧编辑 / 删除），「＋ 添加模型提供商」入口，以及最下方独立的「允许 Agent 调用」区。预设提供商只是预填表单，所有字段仍可改；自定义提供商填 Provider ID、显示名、API 地址、端点路径与模型目录。Provider ID 以小写字母开头，只允许小写字母、数字、`.`、`-`、`_`，全局唯一。列表里的编辑 / 删除按钮按行本身定位，删掉上面的行不会串到别的行；该行已变化或不存在时会提示重新打开当前行再保存。内容完全相同的两行无法区分，只能在修复视图里处理。
 
 存量配置里出现重复 Provider ID，或有行带不合法的 Provider ID 时，提供商列表上方会出现修复视图。
 
@@ -91,6 +103,8 @@ dsh.cmd plugin --profile web add "file:C:/path/to/decision-playground"
 选好之后列表又变了（例如另一次编辑、删除或修复），需要按当前列表重新选择。修复和删除都会关闭已打开的编辑面板并丢弃暂存值，需要时重新打开那一行。
 
 Host 仍会拒绝含不合法或重复 ID 的写入。
+
+**允许 Agent 调用。** 授权区在设置页最下方，位于提供商列表和「＋ 添加模型提供商」入口之后。打开总开关、勾选模型并点本区保存，两项才一起生效；总开关和勾选分别暂存，未点本区保存不改变当前权限。只开总开关不会授权未勾选的模型。关闭总开关并保存后，Agent 不能发现或调用模型，但已有勾选保留；重新开启并保存后恢复这些模型的授权。旧配置未设置总开关时，已有勾选继续有效；没有勾选时开关默认关闭。新增模型先保存提供商条目，再在本区勾选并保存；更改模型 ID 或删除后重建同 ID，原授权不会继承，也要重新勾选并保存。本区不改手动面板、已配置条目、默认 Provider / 模型或凭据。
 
 ## 提供商与协议
 
@@ -131,7 +145,7 @@ Host 仍会拒绝含不合法或重复 ID 的写入。
 
 ## 当前限制
 
-- **Jev 与自定义端点没有做过真实调用。** Clef 的 `clef` / `clef-flash` / `clef-omni` 三条路径各实测 HTTP 200（含经 `decision_run` 工具路径的调用）；Jev 按开发期裁定未发真实请求，自定义 System One 端点没有现成环境。
+- **Jev 与自定义端点尚未做过真实调用。** 早期验证中，Clef 的 `clef` / `clef-flash` / `clef-omni` 三条路径各返回过 HTTP 200，其中 `clef-flash` 也经当时的 `decision_run` 工具链路验证。
 - v2 范围未实现：box 题型、图片输入、历史持久化、批量测试集。
 - GUI 效果的最终确认靠人工目检，清单在 [docs/DETAIL.md](docs/DETAIL.md) 的「人类目检清单」各节。
 
@@ -142,7 +156,7 @@ Host 仍会拒绝含不合法或重复 ID 的写入。
 ```
 package.json          # exports 与 dsh.bundle.patch / dsh.client 声明
 cordis.patch.yml      # 配置行：defaultProvider / defaultModels / timeoutMs / providers
-index.js              # Host 半：适配层、decision_run 工具、/api/decision-playground/run 路由
+index.js              # Host 半：适配层、Agent 工具、/api/decision-playground/run 路由
 client.js             # Client 半：右侧栏 tab、面板、设置页
 locale/zh.json        # 中文元数据（en.json 英文）
 docs/DETAIL.md        # 使用与实现详情
