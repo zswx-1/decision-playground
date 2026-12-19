@@ -1089,10 +1089,139 @@ window.__ModuleLoader__.load({
 			const task = (configWrites.get(form) ?? Promise.resolve()).then(() => {
 				const snapshot = form.getSnapshot();
 				const value = snapshot?.status === 'ready' && snapshot.writable === true ? snapshot.value : undefined;
-				return write(value, (ops) => form.mutate(ops, snapshot.revision));
+				return write(value, async (ops) => {
+					const accepted = await form.mutate(ops, snapshot.revision);
+					// The queue serializes this layer's own writes, so an accepted mutate is the
+					// latest generation and its settlement folds into the mirror synchronously:
+					// the revision read here is the one this write produced. Recording every
+					// accepted revision (settings, timeout, other providers, model memory) keeps
+					// the plugin's own unrelated writes from looking like external updates.
+					if (accepted !== false) rememberExplainedRevision(form);
+					return accepted;
+				});
 			});
 			configWrites.set(form, task.then(() => {}, () => {}));
 			return task;
+		}
+
+		// Panels are separate component instances, so the ordering of the
+		// "remember the successful model" writes cannot live in per-panel refs.
+		// Every run takes a start token, the default it started from, and the form
+		// revision at that moment; the dequeued write yields to newer successful runs
+		// and conservatively skips when revisions it cannot account for landed in
+		// between (external updates), even when they restored an equal value.
+		const modelMemory = new WeakMap();
+
+		function modelMemoryState(form) {
+			let state = modelMemory.get(form);
+			if (state === undefined) {
+				state = { runs: 0, providers: new Map(), revisions: new Set() };
+				modelMemory.set(form, state);
+			}
+			return state;
+		}
+
+		/**
+		 * Record the revision one accepted write of this layer produced. The set is
+		 * bounded: past 512 entries the oldest are dropped down to 256, which only
+		 * makes very old runs skip conservatively.
+		 * @param {object} form - the shared configuration form.
+		 * @returns {void}
+		 */
+		function rememberExplainedRevision(form) {
+			const revision = form.getSnapshot()?.revision;
+			if (typeof revision !== 'number' || !Number.isFinite(revision)) return;
+			const { revisions } = modelMemoryState(form);
+			revisions.add(revision);
+			if (revisions.size <= 512) return;
+			let drop = revisions.size - 256;
+			for (const oldest of revisions) {
+				if (drop <= 0) break;
+				revisions.delete(oldest);
+				drop -= 1;
+			}
+		}
+
+		/**
+		 * Stamp one decision run with its shared ordering token and, from one and
+		 * the same snapshot, the remembered default and form revision it starts
+		 * from. Hosts without a revision number leave it undefined and the gate
+		 * falls back to the value comparison alone.
+		 * @param {object} form - the shared configuration form.
+		 * @param {string} providerId - the run's provider.
+		 * @returns {{token: number, baseline: string|undefined, startRevision: number|undefined}} the run's stamp.
+		 */
+		function beginModelMemoryRun(form, providerId) {
+			const state = modelMemoryState(form);
+			state.runs += 1;
+			const snapshot = form.getSnapshot();
+			const value = snapshot?.value;
+			const defaults = value !== null && typeof value === 'object' ? value.defaultModels : undefined;
+			const baseline = defaults !== null && typeof defaults === 'object' ? defaults[providerId] : undefined;
+			const revision = snapshot?.revision;
+			const startRevision = typeof revision === 'number' && Number.isFinite(revision) ? revision : undefined;
+			return { token: state.runs, baseline, startRevision };
+		}
+
+		/**
+		 * Record a successful run. Failed or cancelled runs never call this, so
+		 * they never block an older success from being remembered.
+		 * @param {object} form - the shared configuration form.
+		 * @param {string} providerId - the run's provider.
+		 * @param {{token: number}} run - the run's stamp.
+		 * @returns {void}
+		 */
+		function markModelMemorySuccess(form, providerId, run) {
+			const state = modelMemoryState(form);
+			const record = state.providers.get(providerId) ?? { succeeded: 0, written: undefined };
+			if (run.token > record.succeeded) record.succeeded = run.token;
+			state.providers.set(providerId, record);
+		}
+
+		/**
+		 * Gate one dequeued memory write. A newer successful run for the same
+		 * provider supersedes it. Otherwise the current default must still equal
+		 * the run's start baseline (or this layer's latest accepted write), and
+		 * when the Host numbers revisions every revision after the run's start
+		 * must be one this layer's own accepted writes produced: an unexplained
+		 * revision means an external update landed meanwhile, even if it restored
+		 * an equal value, so the write is skipped conservatively. Skipping is
+		 * best effort only -- the next run starts from the fresh snapshot.
+		 * @param {object} form - the shared configuration form.
+		 * @param {string} providerId - the run's provider.
+		 * @param {{token: number, baseline: string|undefined, startRevision: number|undefined}} run - the run's stamp.
+		 * @param {object|undefined} current - the live configuration value.
+		 * @returns {boolean} whether the caller may mutate.
+		 */
+		function mayRememberModel(form, providerId, run, current) {
+			if (current === undefined || current === null) return false;
+			const state = modelMemoryState(form);
+			const record = state.providers.get(providerId);
+			if (record !== undefined && run.token < record.succeeded) return false;
+			const defaults = current.defaultModels;
+			const existing = defaults !== null && typeof defaults === 'object' ? defaults[providerId] : undefined;
+			if (existing !== run.baseline && (record === undefined || record.written === undefined || existing !== record.written)) return false;
+			const currentRevision = form.getSnapshot()?.revision;
+			if (run.startRevision === undefined || typeof currentRevision !== 'number' || !Number.isFinite(currentRevision)) return true;
+			for (let revision = run.startRevision + 1; revision <= currentRevision; revision += 1) {
+				if (!state.revisions.has(revision)) return false;
+			}
+			return true;
+		}
+
+		/**
+		 * Remember the value the Host accepted, so later dequeued writes can tell
+		 * this layer's own writes apart from external ones.
+		 * @param {object} form - the shared configuration form.
+		 * @param {string} providerId - the run's provider.
+		 * @param {string} modelId - the accepted model id.
+		 * @returns {void}
+		 */
+		function commitModelMemory(form, providerId, modelId) {
+			const state = modelMemoryState(form);
+			const record = state.providers.get(providerId) ?? { succeeded: 0, written: undefined };
+			record.written = modelId;
+			state.providers.set(providerId, record);
 		}
 
 		function providerWrite(value, providers, changedIds, fallbackId) {
@@ -3461,8 +3590,6 @@ window.__ModuleLoader__.load({
 			const [lastRun, setLastRun] = useState(null);
 			/** Controller of the run in flight; the submit button aborts it while running. */
 			const runAbort = useRef(null);
-			/** Latest successful user intent allowed to remember each provider's model. */
-			const latestSuccessfulRun = useRef(new Map());
 			/** Row lifecycles derived from the existing provider snapshots, not render counts. */
 			const providerLifecycles = useRef({ rows: new Map(), generations: new Map() });
 			const currentRows = new Map(providers.map((provider) => [provider.id, JSON.stringify(draftOf(provider, false))]));
@@ -3556,6 +3683,7 @@ window.__ModuleLoader__.load({
 				const requestQuestions = snapshotCards(cards);
 				const requestProviderIdentity = activeProvider === undefined ? undefined : JSON.stringify(draftOf(activeProvider, false));
 				const requestProviderLifecycle = activeProviderLifecycle;
+				const memoryRun = beginModelMemoryRun(configForm, activeProviderId);
 				const controller = new AbortController();
 				runAbort.current = controller;
 				setErrorKey(null);
@@ -3564,22 +3692,22 @@ window.__ModuleLoader__.load({
 				try {
 					const response = await bridge.run(payload.value, controller.signal);
 					if (response !== null && typeof response === 'object' && response.ok === true) {
-						const successfulRun = (latestSuccessfulRun.current.get(activeProviderId) ?? 0) + 1;
-						latestSuccessfulRun.current.set(activeProviderId, successfulRun);
 						setLastRun({ questions: requestQuestions, value: response.value });
 						if (runAbort.current === controller) runAbort.current = null;
 						setRunning(false);
+						markModelMemorySuccess(configForm, activeProviderId, memoryRun);
 						// The answer is already complete. Remembering its model is an independent
 						// best-effort write and must never hold the visible run state open.
-						void queueConfigWrite(configForm, (current, mutate) => {
-								if (successfulRun !== latestSuccessfulRun.current.get(activeProviderId)) return;
-								const currentProvider = dedupeProvidersById(current?.providers).find((row) => row.id === activeProviderId);
-								if (!controller.signal.aborted && currentProvider !== undefined
+						void queueConfigWrite(configForm, async (current, mutate) => {
+							const currentProvider = dedupeProvidersById(current?.providers).find((row) => row.id === activeProviderId);
+							if (mayRememberModel(configForm, activeProviderId, memoryRun, current)
+								&& !controller.signal.aborted && currentProvider !== undefined
 								&& lifecycle.generations.get(activeProviderId) === requestProviderLifecycle
 								&& JSON.stringify(draftOf(currentProvider, false)) === requestProviderIdentity
-									&& modelEntriesOf(currentProvider).some((model) => model.id === activeModelId)) {
-									return mutate([{ op: 'set', path: ['defaultModels'], value: { ...current.defaultModels, [activeProviderId]: activeModelId } }]);
-								}
+								&& modelEntriesOf(currentProvider).some((model) => model.id === activeModelId)) {
+								const accepted = await mutate([{ op: 'set', path: ['defaultModels'], value: { ...current.defaultModels, [activeProviderId]: activeModelId } }]);
+								if (accepted !== false) commitModelMemory(configForm, activeProviderId, activeModelId);
+							}
 						}).catch(() => {
 							/* Remembering the selection is best effort; the run already succeeded. */
 						});

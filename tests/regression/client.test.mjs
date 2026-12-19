@@ -1327,6 +1327,231 @@ test('a successful run still writes a legal model already equal to the saved def
   assert.equal(ui.value().defaultModels.alpha, 'old')
 })
 
+test('an external default model update during a run is not overwritten when the run succeeds', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const pending = Promise.withResolvers()
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1', beta: 'b1' }), { run: () => pending.promise })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  // A legitimate external update moves the default while the request is in flight.
+  ui.publish(config([active, beta], 'alpha', { alpha: 'm3', beta: 'b1' }))
+  pending.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  await nextTurn()
+  // The answer stays visible immediately; the stale memory write must not run.
+  assert.equal(resultProps(panel).run.value.answers[0].noul, 0.5)
+  assert.equal(ui.mutations.length, 0)
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  // A newer run starts from the external value and still remembers its model.
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value.alpha), ['m2'])
+})
+
+test('an older panel run that settles after a newer one does not rewrite the default model', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const older = Promise.withResolvers()
+  const newer = Promise.withResolvers()
+  const requested = []
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    run: (_channel, _route, request) => {
+      requested.push(request.model)
+      return request.model === 'm2' ? older.promise : newer.promise
+    }
+  })
+  const panelA = ui.panel()
+  const panelB = ui.panel()
+  change(panelA, 'dp-q-0-instructions', 'Ready?')
+  change(panelA, 'dp-run-model', 'm2')
+  change(panelB, 'dp-q-0-instructions', 'Ready?')
+  change(panelB, 'dp-run-model', 'm3')
+  pressId(panelA, 'dp-run-submit')
+  pressId(panelB, 'dp-run-submit')
+  assert.deepEqual(requested, ['m2', 'm3'])
+  // The newer request settles first and remembers m3.
+  newer.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.7 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  // The older request settles later; its stale memory write must be skipped.
+  older.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.3 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value.alpha), ['m3'])
+  // Both panels keep their own successful answers visible.
+  assert.equal(resultProps(panelA).run.value.answers[0].noul, 0.3)
+  assert.equal(resultProps(panelB).run.value.answers[0].noul, 0.7)
+})
+
+test('two panel runs settling in start order remember the newer model', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const older = Promise.withResolvers()
+  const newer = Promise.withResolvers()
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    run: (_channel, _route, request) => request.model === 'm2' ? older.promise : newer.promise
+  })
+  const panelA = ui.panel()
+  const panelB = ui.panel()
+  change(panelA, 'dp-q-0-instructions', 'Ready?')
+  change(panelA, 'dp-run-model', 'm2')
+  change(panelB, 'dp-q-0-instructions', 'Ready?')
+  change(panelB, 'dp-run-model', 'm3')
+  pressId(panelA, 'dp-run-submit')
+  pressId(panelB, 'dp-run-submit')
+  older.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.3 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+  newer.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.7 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value.alpha), ['m2', 'm3'])
+})
+
+test('an external default model round trip during a run is not mistaken for an untouched default', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const pending = Promise.withResolvers()
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1', beta: 'b1' }), { queued: true, run: () => pending.promise })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  // An external writer moves the default away and back while the request is in flight.
+  await ui.form.mutate([{ op: 'set', path: ['defaultModels'], value: { alpha: 'm3', beta: 'b1' } }])
+  await ui.form.mutate([{ op: 'set', path: ['defaultModels'], value: { alpha: 'm1', beta: 'b1' } }])
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+  pending.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(resultProps(panel).run.value.answers[0].noul, 0.5)
+  // The equal final value hides the round trip from a pure value compare; the run must not write.
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+})
+
+test('an external write equal to the remembered value is not mistaken for the layer\'s own write', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const pending = Promise.withResolvers()
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    queued: true,
+    run: (_channel, _route, request) => request.model === 'm3'
+      ? pending.promise
+      : Promise.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  // The coordination layer's own write landed: the default is m2.
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+  assert.equal(ui.mutations.length, 1)
+  // A newer run starts; an external write lands on that same value while it is in flight.
+  change(panel, 'dp-run-model', 'm3')
+  pressId(panel, 'dp-run-submit')
+  await ui.form.mutate([{ op: 'set', path: ['defaultModels'], value: { alpha: 'm2' } }])
+  assert.equal(ui.mutations.length, 2)
+  pending.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.7 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(resultProps(panel).run.value.answers[0].noul, 0.7)
+  // Same value, different origin: the newer run must not overwrite the external write.
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+})
+
+test('an unrelated external write during a run conservatively skips memory and the next run heals', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2')
+  const pending = Promise.withResolvers()
+  const initial = { ...config([active], 'alpha', { alpha: 'm1' }), timeoutMs: 30000 }
+  const ui = setup(initial, { queued: true, run: () => pending.promise })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  // An external write that never touches defaultModels still advances the revision.
+  await ui.form.mutate([{ op: 'set', path: ['timeoutMs'], value: 41000 }])
+  pending.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  await nextTurn()
+  // Best-effort boundary: an unexplained revision, even from an unrelated field, makes this
+  // run skip its memory write rather than risk overwriting an external update.
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+  assert.equal(ui.value().timeoutMs, 41000)
+  // The next successful run starts from the fresh snapshot and remembers normally.
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+  assert.equal(ui.mutations.length, 2)
+})
+
+test('a refused model memory write neither commits nor blocks the next successful run', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  let refused = false
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    queued: true,
+    beforeMutate: () => {
+      if (refused) return true
+      refused = true
+      return false
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+  change(panel, 'dp-run-model', 'm3')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+})
+
+test('queued panels settling out of order still keep the newer run\'s model', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const older = Promise.withResolvers()
+  const newer = Promise.withResolvers()
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    queued: true,
+    run: (_channel, _route, request) => request.model === 'm2' ? older.promise : newer.promise
+  })
+  const panelA = ui.panel()
+  const panelB = ui.panel()
+  change(panelA, 'dp-q-0-instructions', 'Ready?')
+  change(panelA, 'dp-run-model', 'm2')
+  change(panelB, 'dp-q-0-instructions', 'Ready?')
+  change(panelB, 'dp-run-model', 'm3')
+  pressId(panelA, 'dp-run-submit')
+  pressId(panelB, 'dp-run-submit')
+  newer.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.7 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  older.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.3 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value.alpha), ['m3'])
+  assert.equal(resultProps(panelA).run.value.answers[0].noul, 0.3)
+  assert.equal(resultProps(panelB).run.value.answers[0].noul, 0.7)
+})
+
 test('a failed adjacent run keeps its failure state and does not schedule model memory', async () => {
   const ui = setup(config([alpha]), {
     run: async () => ({ ok: false, error: { code: 'bad-config', message: 'invalid', details: {} } })
