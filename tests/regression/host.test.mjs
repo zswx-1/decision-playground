@@ -169,6 +169,41 @@ const pendingBody = (status, headers) => new Response(new ReadableStream(), { st
 const operationFor = (opts) => createDecisionOperation((req, overrides) => runDecision(req, { ...opts, ...overrides }));
 const bridgeFor = (opts) => createDecisionBridge(operationFor(opts));
 
+test("unknown, empty, and malformed endpoint placeholders fail before credentials or fetch", async () => {
+  const placeholders = ["{account-id}", "{account_id}", "{1foo}", "{}", "{ model }", "{{model}}", "{model", "model}", "{model}{}", "{foo bar}"];
+  for (const placeholder of placeholders) {
+    let resolves = 0;
+    let fetches = 0;
+    const spec = { ...provider, endpoint: `/decision/${placeholder}` };
+    await assert.rejects(runDecision(request, {
+      providers: [spec],
+      resolveCredential: async () => { resolves++; return "offline-test-value"; },
+      fetch: async () => { fetches++; return ok(); }
+    }), { code: "bad-config" });
+    assert.equal(resolves, 0, placeholder);
+    assert.equal(fetches, 0, placeholder);
+  }
+});
+
+test("valid model and accountId placeholders still expand and reach fake fetch", async () => {
+  let requestedUrl = "";
+  let resolves = 0;
+  const spec = {
+    ...provider,
+    kind: "clef",
+    endpoint: "/accounts/{accountId}/run/{model}",
+    extraCredentialRef: "FIXTURE_ACCOUNT"
+  };
+  const result = await runDecision({ ...request, model: "fixture-model" }, {
+    providers: [spec],
+    resolveCredential: async (ref) => { resolves++; return ref === "FIXTURE_ACCOUNT" ? "offline-account" : "offline-test-value"; },
+    fetch: async (url) => { requestedUrl = String(url); return ok(); }
+  });
+  assert.equal(requestedUrl, "https://fixture.invalid/accounts/offline-account/run/fixture-model");
+  assert.equal(result.attempts, 1);
+  assert.equal(resolves, 2);
+});
+
 test("configured and direct request timeouts stay within the Node timer range", async (t) => {
   const delays = [];
   t.mock.method(globalThis, "setTimeout", (_callback, delay) => { delays.push(delay); });

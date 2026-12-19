@@ -557,7 +557,7 @@ window.__ModuleLoader__.load({
 .dp-results-empty { padding: 14px; color: var(--dsw-alias-label-secondary); }
 .dp-results-error { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
 .dp-play .dp-error { line-height: 1.5; }
-@media (max-width: 520px) {
+@container dp-play (max-width: 520px) {
   .dp-opt-row { grid-template-columns: minmax(0, 1fr) auto; }
   .dp-opt-row .dp-opt-desc { grid-column: 1 / -1; grid-row: 2; }
   .dp-play-toolbar .dp-field { flex-basis: 100%; }
@@ -2103,12 +2103,31 @@ window.__ModuleLoader__.load({
 			async function clearCredential(ref) {
 				// A reference outside the Host grammar has no stored record and no clear path.
 				if (!isCredentialRef(ref)) return;
-				if (!draft.isNew) {
-					const liveProviders = writableConfig(configForm)?.providers;
-					if (!Array.isArray(liveProviders) || indexOfProvider(liveProviders, openIdentity) === -1) {
-						setError(t('providerChanged'));
-						return;
-					}
+				setError(null);
+				setNotice(null);
+				const liveProviders = writableConfig(configForm)?.providers;
+				const latestDraft = operationGeneration.latestDraft;
+				const currentIndex = latestDraft !== null && !latestDraft.isNew
+					? indexOfProvider(Array.isArray(liveProviders) ? liveProviders : [], openIdentity)
+					: -1;
+				const latestRefs = latestDraft === null ? {} : credentialRefsOf(latestDraft);
+				if (!Array.isArray(liveProviders) || latestDraft === null
+					|| (ref !== latestRefs.credentialRef && ref !== latestRefs.extraCredentialRef)
+					|| (!latestDraft.isNew && currentIndex === -1)) {
+					setError(t('providerChanged'));
+					return;
+				}
+				if (latestDraft.isNew && liveProviders.some((row) => row.id === latestDraft.id)) {
+					setError(t('duplicateId'));
+					return;
+				}
+				// Recheck ownership against the latest saved rows immediately before unset.
+				// A new draft has no saved row of its own, so every stored row is an owner;
+				// for an existing editor only its own current row is excluded.
+				const otherRows = liveProviders.filter((_, index) => index !== currentIndex);
+				if (credentialRefsInUse(otherRows).has(ref)) {
+					setError(t('credentialRefChanged'));
+					return;
 				}
 				const token = beginOperation();
 				function targetStillCurrent() {
@@ -2119,8 +2138,6 @@ window.__ModuleLoader__.load({
 					const rows = writableConfig(configForm)?.providers;
 					return latest.isNew || (Array.isArray(rows) && indexOfProvider(rows, openIdentity) !== -1);
 				}
-				setError(null);
-				setNotice(null);
 				try {
 					const response = await remote.credentials.unset(ref);
 					if (response?.ok === true) setCredentialTick((tick) => tick + 1);
@@ -2172,13 +2189,13 @@ window.__ModuleLoader__.load({
 			}
 
 			if (snapshot === undefined) {
-				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-empty' }, t('loadFailed')));
+				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-empty', role: 'alert' }, t('loadFailed')));
 			}
 			if (snapshot.status === 'loading') {
-				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-empty' }, t('loading')));
+				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-empty', role: 'status' }, t('loading')));
 			}
 			if (snapshot.status === 'unavailable') {
-				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-hint' }, t('unavailable')));
+				return h('div', { className: 'dp-page' }, h('div', { className: 'dp-hint', role: 'alert' }, t('unavailable')));
 			}
 
 			const uniqueProviders = dedupeProvidersById(providers);
@@ -2367,6 +2384,7 @@ window.__ModuleLoader__.load({
 			 * so a retry cannot revoke a value a new row just started using.
 			 */
 			const refsInUseNow = credentialRefsInUse(providers);
+			const newDraftIdInUse = adding && providers.some((row) => row.id === draft.id);
 			const activeResidualRefs = residualRefs.filter((ref) => !isSharedRef(ref) && !refsInUseNow.has(ref));
 			const retainedResidualRefs = Array.from(new Set([
 				...retainedRefs,
@@ -2391,7 +2409,7 @@ window.__ModuleLoader__.load({
 								: storedLabel),
 					ref === undefined ? null : h('code', { style: { fontSize: '11px' } }, ref),
 					state.source === undefined ? null : h('span', null, t('credSource') + ' ' + state.source),
-					state.state !== 'stored' || ref === undefined
+					state.state !== 'stored' || ref === undefined || (adding && (newDraftIdInUse || refsInUseNow.has(ref)))
 						? null
 						: h('button', {
 							type: 'button',
@@ -2461,6 +2479,7 @@ window.__ModuleLoader__.load({
 							className: 'dp-btn dp-btn-danger',
 							disabled: !writable,
 							title: t('removeModel'),
+							'aria-label': t('removeModel') + ' ' + (index + 1),
 							onClick: () => changeDraft({ ...spec, models: spec.models.filter((_, position) => position !== index) })
 						}, '🗑')
 					));
@@ -2893,7 +2912,7 @@ window.__ModuleLoader__.load({
 				globalRow,
 				Object.entries(globalFeedback).map(([field, feedback]) => feedback && (feedback.error || (feedback.draftId === operationGeneration.draftId
 					&& (field !== 'timeoutMs' || (feedback.timeoutGeneration === timeoutEdit.generation && feedback.fieldValue === storedTimeout))))
-					? h('div', { key: field, className: feedback.error ? 'dp-error' : 'dp-ok' },
+					? h('div', { key: field, className: feedback.error ? 'dp-error' : 'dp-ok', role: feedback.error ? 'alert' : 'status' },
 						t(field) + ' · ', t(feedback.error ? 'saveRefused' : 'globalSaved')) : null),
 				h('div', { className: 'dp-section' },
 					h('div', { className: 'dp-section-label' }, t('providersTitle')),
@@ -2903,10 +2922,11 @@ window.__ModuleLoader__.load({
 						adding ? newProviderForm() : draft !== null && openRow === -1 ? editorPanel() : null
 					)
 				),
-				credentialError !== null ? h('div', { className: 'dp-error' }, credentialError) : null,
+				credentialError !== null ? h('div', { className: 'dp-error', role: 'alert' }, credentialError) : null,
 				activeResidualRefs.length === 0 && retainedResidualRefs.length === 0 ? null : h('div', {
 					id: 'dp-residual-credentials',
-					className: activeResidualRefs.length > 0 ? 'dp-error' : 'dp-ok'
+					className: activeResidualRefs.length > 0 ? 'dp-error' : 'dp-ok',
+					role: activeResidualRefs.length > 0 ? 'alert' : 'status'
 				},
 					activeResidualRefs.length === 0 ? null : h('div', null, t('credentialCleanupFailed')),
 					activeResidualRefs.length === 0 ? null : h('div', { className: 'dp-residual-refs' }, activeResidualRefs.map((ref) => h('span', { key: 'active-' + ref },
@@ -2940,10 +2960,10 @@ window.__ModuleLoader__.load({
 						onClick: () => { void retryCredentialCleanup(); }
 					}, t('retryCredentialCleanup'))
 				),
-				notice === 'credentialInputsUnsaved' ? h('div', { className: 'dp-hint' }, t(notice)) : null,
+				notice === 'credentialInputsUnsaved' ? h('div', { className: 'dp-hint', role: 'status' }, t(notice)) : null,
 				notice !== null && notice !== 'credentialInputsUnsaved' && error === null && credentialSaveFailures.length === 0
-					? h('div', { className: 'dp-ok' }, notice) : null,
-				error !== null && draft === null ? h('div', { className: 'dp-error' }, error) : null,
+					? h('div', { className: 'dp-ok', role: 'status' }, notice) : null,
+				error !== null && draft === null ? h('div', { className: 'dp-error', role: 'alert' }, error) : null,
 				h('div', { className: 'dp-add' },
 					h('div', { className: 'dp-footer' },
 						h('button', {
@@ -3372,7 +3392,7 @@ window.__ModuleLoader__.load({
 		 * @returns {object} React element.
 		 */
 		function ResultPane({ run, running, t }) {
-			if (running === true) return h('div', { className: 'dp-results-empty' }, t('resultsPending'));
+			if (running === true) return h('div', { className: 'dp-results-empty', role: 'status' }, t('resultsPending'));
 			if (run === null) return h('div', { className: 'dp-results-empty' }, t('resultsEmpty'));
 			if (run.error !== undefined) {
 				const status = run.error.details !== null && typeof run.error.details === 'object' && typeof run.error.details.status === 'number'
@@ -3441,6 +3461,18 @@ window.__ModuleLoader__.load({
 			const [lastRun, setLastRun] = useState(null);
 			/** Controller of the run in flight; the submit button aborts it while running. */
 			const runAbort = useRef(null);
+			/** Latest successful user intent allowed to remember each provider's model. */
+			const latestSuccessfulRun = useRef(new Map());
+			/** Row lifecycles derived from the existing provider snapshots, not render counts. */
+			const providerLifecycles = useRef({ rows: new Map(), generations: new Map() });
+			const currentRows = new Map(providers.map((provider) => [provider.id, JSON.stringify(draftOf(provider, false))]));
+			const lifecycle = providerLifecycles.current;
+			for (const [id, identity] of currentRows) {
+				if (lifecycle.rows.get(id) !== identity) {
+					lifecycle.generations.set(id, (lifecycle.generations.get(id) ?? 0) + 1);
+				}
+			}
+			lifecycle.rows = currentRows;
 
 			useEffect(() => () => {
 				const active = runAbort.current;
@@ -3451,6 +3483,7 @@ window.__ModuleLoader__.load({
 				?? providers.find((provider) => value !== undefined && provider.id === value.defaultProvider)
 				?? providers[0];
 			const activeProviderId = activeProvider === undefined ? '' : activeProvider.id;
+			const activeProviderLifecycle = lifecycle.generations.get(activeProviderId);
 			const models = modelEntriesOf(activeProvider);
 			const activeModelId = modelIdFor(activeProvider, defaultModels, modelId);
 			const canRun = running !== true && activeProvider !== undefined && activeModelId !== '';
@@ -3522,6 +3555,7 @@ window.__ModuleLoader__.load({
 				}
 				const requestQuestions = snapshotCards(cards);
 				const requestProviderIdentity = activeProvider === undefined ? undefined : JSON.stringify(draftOf(activeProvider, false));
+				const requestProviderLifecycle = activeProviderLifecycle;
 				const controller = new AbortController();
 				runAbort.current = controller;
 				setErrorKey(null);
@@ -3530,21 +3564,25 @@ window.__ModuleLoader__.load({
 				try {
 					const response = await bridge.run(payload.value, controller.signal);
 					if (response !== null && typeof response === 'object' && response.ok === true) {
+						const successfulRun = (latestSuccessfulRun.current.get(activeProviderId) ?? 0) + 1;
+						latestSuccessfulRun.current.set(activeProviderId, successfulRun);
 						setLastRun({ questions: requestQuestions, value: response.value });
-						try {
-							await queueConfigWrite(configForm, (current, mutate) => {
+						if (runAbort.current === controller) runAbort.current = null;
+						setRunning(false);
+						// The answer is already complete. Remembering its model is an independent
+						// best-effort write and must never hold the visible run state open.
+						void queueConfigWrite(configForm, (current, mutate) => {
+								if (successfulRun !== latestSuccessfulRun.current.get(activeProviderId)) return;
 								const currentProvider = dedupeProvidersById(current?.providers).find((row) => row.id === activeProviderId);
-								const latestModel = current?.defaultModels?.[activeProviderId];
 								if (!controller.signal.aborted && currentProvider !== undefined
+								&& lifecycle.generations.get(activeProviderId) === requestProviderLifecycle
 								&& JSON.stringify(draftOf(currentProvider, false)) === requestProviderIdentity
-									&& modelEntriesOf(currentProvider).some((model) => model.id === activeModelId)
-									&& latestModel === defaultModels[activeProviderId]) {
+									&& modelEntriesOf(currentProvider).some((model) => model.id === activeModelId)) {
 									return mutate([{ op: 'set', path: ['defaultModels'], value: { ...current.defaultModels, [activeProviderId]: activeModelId } }]);
 								}
-							});
-						} catch {
+						}).catch(() => {
 							/* Remembering the selection is best effort; the run already succeeded. */
-						}
+						});
 					} else {
 						const failure = response !== null && typeof response === 'object' && response.error !== undefined
 							? response.error
@@ -3776,11 +3814,11 @@ window.__ModuleLoader__.load({
 						onClick: () => { if (running === true) cancelDecision(); else void runDecision(); }
 					}, running ? t('cancel') : t('run'))
 				),
-				errorKey === null ? null : h('div', { className: 'dp-error' }, t(errorKey)),
+				errorKey === null ? null : h('div', { className: 'dp-error', role: 'alert' }, t(errorKey)),
 				h('div', { className: 'dp-play-grid' },
 					h('div', { className: 'dp-play-main' },
 						h('div', { className: 'dp-card dp-play-card' },
-							h('div', { className: 'dp-section-label' }, t('stateLabel')),
+						h('label', { className: 'dp-section-label', htmlFor: 'dp-run-state' }, t('stateLabel')),
 							h('textarea', {
 								id: 'dp-run-state',
 								className: 'dp-textarea',

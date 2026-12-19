@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { setup, nextTurn, deferred, byId, button, row, click, change, text, elements } from './client-harness.mjs'
 
@@ -20,6 +21,53 @@ const agentSwitch = (render) => byId(render(), 'dp-agent-calls-enabled')
 const agentFieldset = (render) => byId(render(), 'dp-agent-models')
 const agentSaveButton = (render) => byId(render(), 'dp-agent-save')
 const agentCancelButton = (render) => byId(render(), 'dp-agent-cancel')
+const resultProps = (render) => [...elements(render())].find((node) => Object.hasOwn(node.props, 'run') && Object.hasOwn(node.props, 'running'))?.props
+
+test('the narrow decision-panel layout queries its named panel container', () => {
+  const source = readFileSync(new URL('../../client.js', import.meta.url), 'utf8')
+  const panel = source.slice(source.indexOf('/* ---- M4: right-sidebar decision panel'))
+  assert.match(panel, /\.dp-play \{ container-type: inline-size; container-name: dp-play;/)
+  assert.match(panel, /@container dp-play \(max-width: 520px\) \{\s*\.dp-opt-row/)
+  assert.doesNotMatch(panel, /@media \(max-width: 520px\)/)
+})
+
+test('package, lockfile, and public current-version copy agree on the accepted 1.6.1 release', () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const pkg = JSON.parse(read('../../package.json'))
+  const lock = JSON.parse(read('../../package-lock.json'))
+  assert.equal(pkg.version, '1.6.1')
+  assert.equal(lock.version, pkg.version)
+  assert.equal(lock.packages[''].version, pkg.version)
+  assert.match(read('../../README.md'), /从 1\.5\.1 升级到 1\.6\.1/)
+  const detail = read('../../docs/DETAIL.md')
+  assert.match(detail, /\| M5 \| 独立授权区、逐模型授权、工具目录与显式选模 \| 1\.6\.1 \|/)
+  assert.match(detail, /1\.6\.0 起 Agent 工具入口/)
+  assert.match(detail, /从 1\.5\.1 升级到 1\.6\.1/)
+})
+
+test('state, model deletion, save, read, and validation feedback expose accessible semantics', async () => {
+  const ui = setup(config([alpha, beta]))
+  edit(ui.settings, 'Alpha')
+  const remove = [...elements(ui.settings())].find((node) => node.type === 'button' && text(node) === '🗑')
+  assert.equal(remove.props['aria-label'], 'removeModel 1')
+  change(ui.settings, 'dp-name', 'Alpha updated')
+  press(ui.settings, 'save')
+  await nextTurn()
+  const saved = [...elements(ui.settings())].find((node) => node.props.className === 'dp-ok' && text(node) === 'globalSaved')
+  assert.equal(saved.props.role, 'status')
+
+  const panel = ui.panel()
+  const stateLabel = [...elements(panel())].find((node) => node.type === 'label' && node.props.htmlFor === 'dp-run-state')
+  assert.equal(text(stateLabel), 'stateLabel')
+  pressId(panel, 'dp-run-submit')
+  const validation = [...elements(panel())].find((node) => node.props.className === 'dp-error' && text(node) === 'missingInstructions')
+  assert.equal(validation.props.role, 'alert')
+
+  const readFailure = setup(config([alpha]), { beforeDescribe: () => false })
+  await nextTurn()
+  const readError = [...elements(readFailure.settings())].find((node) => node.props.className === 'dp-error' && text(node) === 'credChecksFailed')
+  assert.equal(readError.props.role, 'alert')
+})
 const agentBoxes = (render) => [...elements(agentFieldset(render))].filter((node) => node.type === 'input' && node.props.type === 'checkbox')
 const setAgentSwitch = (render, checked) => {
   const node = agentSwitch(render)
@@ -785,6 +833,93 @@ test('late credential clearing refreshes Alpha without changing the Beta draft',
   assert.doesNotMatch(text(ui.settings()), /credentialCleared/)
 })
 
+test('a new draft cannot clear a saved row\'s derived credential, even through a stale handler', async () => {
+  const storedAlpha = { ...alpha, credentialRef: undefined }
+  const ref = 'DECISION_PLAYGROUND_ALPHA_8ed3f6_API_KEY'
+  const ui = setup(config([beta]), { configured: [ref] })
+  press(ui.settings, 'addProvider')
+  press(ui.settings, 'customApi')
+  change(ui.settings, 'dp-new-id', 'alpha')
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  const staleClear = button(ui.settings(), 'clearCredential')
+  assert.ok(staleClear && !staleClear.props.disabled)
+
+  ui.publish(config([storedAlpha, beta]))
+  assert.equal(button(ui.settings(), 'clearCredential'), undefined)
+  click(staleClear, 'stale new-draft clear')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [])
+  assert.match(text(ui.settings()), /duplicateId/)
+})
+
+test('a new native Clef draft colliding with the saved row cannot clear shared credentials', async () => {
+  const clef = { ...provider('clef', 'Clef', 'clef'), kind: 'clef', credentialRef: 'CLOUDFLARE_AUTH_TOKEN', extraCredentialRef: 'CLOUDFLARE_ACCOUNT_ID' }
+  const ui = setup(config([clef]), { configured: ['CLOUDFLARE_AUTH_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'] })
+  await nextTurn()
+  press(ui.settings, 'addProvider')
+  press(ui.settings, 'Clef · Cloudflare')
+  change(ui.settings, 'dp-new-id', 'clef')
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  assert.match(text(ui.settings()), /apiKeySaved/)
+  assert.equal(button(ui.settings(), 'clearCredential'), undefined)
+  assert.deepEqual(ui.unsets, [])
+})
+
+test('a duplicate new-draft ID hides clear even when the saved row uses a different explicit reference', async () => {
+  const derivedRef = 'DECISION_PLAYGROUND_ALPHA_8ed3f6_API_KEY'
+  const ui = setup(config([alpha]), { configured: [derivedRef] })
+  await nextTurn()
+  press(ui.settings, 'addProvider')
+  press(ui.settings, 'customApi')
+  change(ui.settings, 'dp-new-id', 'alpha')
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  assert.match(text(ui.settings()), /apiKeySaved/)
+  assert.equal(button(ui.settings(), 'clearCredential'), undefined)
+  assert.deepEqual(ui.unsets, [])
+})
+
+test('a unique new draft reports credential ownership rather than a duplicate ID', async () => {
+  const ref = 'DECISION_PLAYGROUND_GAMMA_be9d58_API_KEY'
+  const ui = setup(config([alpha]), { configured: [ref] })
+  await nextTurn()
+  press(ui.settings, 'addProvider')
+  press(ui.settings, 'customApi')
+  change(ui.settings, 'dp-new-id', 'gamma')
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  const staleClear = button(ui.settings(), 'clearCredential')
+  assert.ok(staleClear && !staleClear.props.disabled)
+  ui.publish(config([{ ...alpha, credentialRef: ref }]))
+  click(staleClear, 'stale unique-draft clear')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [])
+  assert.match(text(ui.settings()), /credentialRefChanged/)
+  assert.doesNotMatch(text(ui.settings()), /duplicateId/)
+})
+
+test('explicit clear rechecks other saved rows and allows the clear after they stop using the reference', async () => {
+  const sharedBeta = { ...beta, credentialRef: alpha.credentialRef }
+  const ui = setup(config([alpha, sharedBeta]), { configured: [alpha.credentialRef] })
+  await nextTurn()
+  edit(ui.settings, 'Alpha')
+  press(ui.settings, 'clearCredential')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [])
+  assert.match(text(ui.settings()), /credentialRefChanged/)
+
+  ui.publish(config([alpha, beta]))
+  press(ui.settings, 'clearCredential')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [alpha.credentialRef])
+})
+
 test('credential status includes the 65th reference and permits clearing it', async () => {
   const providers = Array.from({ length: 65 }, (_, i) => provider(`p${i + 1}`, `Provider ${i + 1}`))
   const last = providers.at(-1)
@@ -909,6 +1044,317 @@ test('a successful old request does not remember its model for a replacement end
   gate.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
   await nextTurn()
   assert.deepEqual(ui.value(), latest)
+  assert.equal(ui.mutations.length, 0)
+})
+
+for (const outcome of ['pending', 'rejected']) {
+  test(`a successful answer is visible and runnable while model memory is ${outcome}`, async () => {
+    const active = provider('alpha', 'Alpha', 'm1', 'm2')
+    const memory = Promise.withResolvers()
+    const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+      beforeMutate: () => memory.promise,
+      run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+    })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'm2')
+    change(panel, 'dp-q-0-instructions', 'Ready?')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+
+    let result = resultProps(panel)
+    assert.equal(result.running, false)
+    assert.equal(result.run.value.answers[0].noul, 0.5)
+    assert.equal(byId(panel(), 'dp-run-submit').props['aria-busy'], false)
+    assert.equal(text(byId(panel(), 'dp-run-submit')), 'run')
+
+    if (outcome === 'rejected') {
+      memory.reject(new Error('best-effort memory failed'))
+      await nextTurn()
+      result = resultProps(panel)
+      assert.equal(result.running, false)
+      assert.equal(result.run.value.answers[0].noul, 0.5)
+      assert.equal(ui.value().defaultModels.alpha, 'm1')
+    }
+  })
+}
+
+test('a later successful model is remembered after the earlier memory write settles', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const firstWrite = Promise.withResolvers()
+  const requestedModels = []
+  const writeAttempts = []
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    beforeMutate: (ops) => {
+      writeAttempts.push(ops[0].value.alpha)
+      return writeAttempts.length === 1 ? firstWrite.promise : true
+    },
+    run: async (_channel, _route, request) => {
+      requestedModels.push(request.model)
+      return { ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } }
+    }
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(writeAttempts, ['m2'])
+
+  change(panel, 'dp-run-model', 'm3')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.equal(resultProps(panel).running, false)
+  assert.equal(resultProps(panel).run.value.answers[0].noul, 0.5)
+  assert.equal(byId(panel(), 'dp-run-submit').props['aria-busy'], false)
+  firstWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(requestedModels, ['m2', 'm3'])
+  assert.deepEqual(writeAttempts, ['m2', 'm3'])
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+})
+
+test('deleting and recreating an identical provider expires its old model memory', async () => {
+  const alphaModels = provider('alpha', 'Alpha', 'm1', 'm2')
+  const betaModels = provider('beta', 'Beta', 'b1')
+  const initial = config([alphaModels, betaModels], 'alpha', { alpha: 'm1', beta: 'b1' })
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(initial, {
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(ops[0].value.alpha)
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  ui.publish({ ...initial, providers: [betaModels] })
+  panel()
+  ui.publish({ ...initial, providers: [provider('alpha', 'Alpha', 'm1', 'm2'), betaModels] })
+  panel()
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, [])
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+})
+
+test('rerenders and content-equal saves preserve a provider row lifecycle', async () => {
+  const alphaModels = provider('alpha', 'Alpha', 'm1', 'm2')
+  const betaModels = provider('beta', 'Beta', 'b1')
+  const initial = config([alphaModels, betaModels], 'alpha', { alpha: 'm1', beta: 'b1' })
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(initial, {
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(ops[0].value.alpha)
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  panel()
+  panel()
+  ui.publish({ ...initial, providers: [provider('alpha', 'Alpha', 'm1', 'm2'), provider('beta', 'Beta', 'b1')] })
+  panel()
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, ['m2'])
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+})
+
+test('an older queued memory write cannot overwrite the latest successful generation', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1', beta: 'new' }), {
+    queued: true,
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(ops[0].value.alpha)
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  change(panel, 'dp-run-model', 'm3')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, ['m3'])
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  assert.equal(ui.value().defaultProvider, 'beta')
+})
+
+test('queued model memories for different providers both commit', async () => {
+  const alphaModels = provider('alpha', 'Alpha', 'a1', 'a2')
+  const betaModels = provider('beta', 'Beta', 'b1', 'b2')
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(config([alphaModels, betaModels], 'alpha', { alpha: 'a1', beta: 'b1' }), {
+    queued: true,
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(structuredClone(ops[0].value))
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'a2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  change(panel, 'dp-run-provider', 'beta')
+  change(panel, 'dp-run-model', 'b2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, [{ alpha: 'a2', beta: 'b1' }, { alpha: 'a2', beta: 'b2' }])
+  assert.deepEqual(ui.value().defaultModels, { alpha: 'a2', beta: 'b2' })
+  assert.equal(ui.value().defaultProvider, 'beta')
+})
+
+test('interleaved providers and a third Alpha success keep only each provider\'s latest model', async () => {
+  const alphaModels = provider('alpha', 'Alpha', 'a1', 'a2', 'a3', 'a4')
+  const betaModels = provider('beta', 'Beta', 'b1', 'b2', 'b3')
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(config([alphaModels, betaModels], 'alpha', { alpha: 'a1', beta: 'b1' }), {
+    queued: true,
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(structuredClone(ops[0].value))
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  for (const [providerId, model] of [['alpha', 'a2'], ['beta', 'b2'], ['alpha', 'a3'], ['beta', 'b3'], ['alpha', 'a4']]) {
+    change(panel, 'dp-run-provider', providerId)
+    change(panel, 'dp-run-model', model)
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+  }
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, [{ alpha: 'a1', beta: 'b3' }, { alpha: 'a4', beta: 'b3' }])
+  assert.deepEqual(ui.value().defaultModels, { alpha: 'a4', beta: 'b3' })
+  assert.equal(ui.value().defaultProvider, 'beta')
+})
+
+for (const outcome of ['failure', 'cancellation']) {
+  test(`${outcome} does not advance a provider's successful memory generation`, async () => {
+    const alphaModels = provider('alpha', 'Alpha', 'a1', 'a2', 'a3')
+    const betaModels = provider('beta', 'Beta', 'b1')
+    const globalWrite = Promise.withResolvers()
+    const memoryAttempts = []
+    let writes = 0
+    const ui = setup(config([alphaModels, betaModels], 'alpha', { alpha: 'a1', beta: 'b1' }), {
+      queued: true,
+      beforeMutate: (ops) => {
+        if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(ops[0].value.alpha)
+        return ++writes === 1 ? globalWrite.promise : true
+      },
+      run: (_channel, _route, request, signal) => {
+        if (request.model === 'a2') return Promise.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+        if (outcome === 'failure') return Promise.resolve({ ok: false, error: { code: 'bad-config', message: 'invalid', details: {} } })
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+      }
+    })
+    change(ui.settings, 'dp-default-provider', 'beta')
+    await nextTurn()
+    const panel = ui.panel()
+    change(panel, 'dp-q-0-instructions', 'Ready?')
+    change(panel, 'dp-run-model', 'a2')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    change(panel, 'dp-run-model', 'a3')
+    pressId(panel, 'dp-run-submit')
+    if (outcome === 'cancellation') pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    assert.equal(resultProps(panel).run.error.code, outcome === 'failure' ? 'bad-config' : 'cancelled')
+    globalWrite.resolve(true)
+    await nextTurn()
+    await nextTurn()
+    assert.deepEqual(memoryAttempts, ['a2'])
+    assert.equal(ui.value().defaultModels.alpha, 'a2')
+  })
+}
+
+test('a successful run still writes a legal model already equal to the saved default', async () => {
+  const ui = setup(config([alpha], 'alpha', { alpha: 'old' }), {
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.mutations[0], [{ op: 'set', path: ['defaultModels'], value: { alpha: 'old' } }])
+  assert.equal(ui.value().defaultModels.alpha, 'old')
+})
+
+test('a failed adjacent run keeps its failure state and does not schedule model memory', async () => {
+  const ui = setup(config([alpha]), {
+    run: async () => ({ ok: false, error: { code: 'bad-config', message: 'invalid', details: {} } })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.equal(resultProps(panel).running, false)
+  assert.equal(resultProps(panel).run.error.code, 'bad-config')
+  assert.equal(byId(panel(), 'dp-run-submit').props['aria-busy'], false)
+  assert.equal(ui.mutations.length, 0)
+})
+
+test('cancelling an adjacent run still surfaces cancellation and ends the running state', async () => {
+  const ui = setup(config([alpha]), {
+    run: (_channel, _route, _request, signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  pressId(panel, 'dp-run-submit')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.equal(resultProps(panel).running, false)
+  assert.equal(resultProps(panel).run.error.code, 'cancelled')
+  assert.equal(byId(panel(), 'dp-run-submit').props['aria-busy'], false)
   assert.equal(ui.mutations.length, 0)
 })
 

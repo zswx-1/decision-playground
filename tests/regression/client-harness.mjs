@@ -46,7 +46,7 @@ function hooks() {
   } }
 }
 
-export function setup(initial, { beforeMutate, beforeSet, beforeUnset, run, configured = [], queued = false, writable = true } = {}) {
+export function setup(initial, { beforeDescribe, beforeMutate, beforeSet, beforeUnset, run, configured = [], queued = false, writable = true } = {}) {
   const { react, mount } = hooks()
   const slots = new Map()
   const listeners = new Set()
@@ -113,6 +113,7 @@ export function setup(initial, { beforeMutate, beforeSet, beforeUnset, run, conf
   const credentials = {
     async describe(refs) {
       descriptions.push([...refs])
+      if (beforeDescribe && await beforeDescribe(refs) === false) return { ok: false, error: { message: 'credChecksFailed' } }
       if (refs.length > 64) return { ok: false, error: { message: 'Too many references' } }
       return { ok: true, value: Object.fromEntries(refs.filter((ref) => stored.has(ref)).map((ref) => [ref, { configured: true, source: 'stored', writable: true }])) }
     },

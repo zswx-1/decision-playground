@@ -701,7 +701,7 @@ function assertSafePathSegment(label, value) {
  */
 export function expandEndpoint(template, values = {}) {
 	const text = String(template === undefined || template === null ? "" : template);
-	for (const match of text.matchAll(/\{([A-Za-z][A-Za-z0-9]*)\}/g)) {
+	for (const match of text.matchAll(/\{([^{}]*)\}/g)) {
 		if (match[1] !== "model" && match[1] !== "accountId") {
 			throw new DecisionError(DECISION_ERROR_CODES.badConfig, `Unsupported endpoint placeholder {${match[1]}}`);
 		}
@@ -727,6 +727,9 @@ export function expandEndpoint(template, values = {}) {
 	const substituted = text
 		.replace(/\{model\}/g, trimmedModel)
 		.replace(/\{accountId\}/g, trimmedAccountId);
+	if (/[{}]/.test(substituted)) {
+		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Endpoint contains an unsupported or malformed placeholder");
+	}
 	if (/[\s]/.test(substituted)) {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "Model or account id contains whitespace and cannot be used in a URL path");
 	}
@@ -1518,6 +1521,9 @@ export async function runDecision(request, options = {}) {
 	if (model === "") {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, `No model is selected for provider "${providerId}"`);
 	}
+	// Placeholder syntax is configuration, not credential state. Validate it before
+	// resolving any secret; the real account id is substituted after credential read.
+	expandEndpoint(spec.endpoint, { model, accountId: "account-id" });
 	const resolver = typeof settings.resolveCredential === "function"
 		? settings.resolveCredential
 		: isObject(settings.credentials) && typeof settings.credentials.resolve === "function"
