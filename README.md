@@ -161,9 +161,9 @@ client.js             # Client 半：右侧栏 tab、面板、设置页
 locale/zh.json        # 中文元数据（en.json 英文）
 docs/DETAIL.md        # 使用与实现详情
 icon.svg
-LICENSE               # MIT 许可证
+LICENSE               # MITNC-1.0 许可证
 ```
 
 ## 许可证
 
-[MIT](LICENSE)。
+[MITNC-1.0](LICENSE)（MIT + NO CLAUDE，自定义 source-available 许可证；SPDX 标识为 `LicenseRef-MITNC-1.0`）。
