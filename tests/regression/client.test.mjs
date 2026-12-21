@@ -1,0 +1,2027 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import { setup, nextTurn, deferred, byId, button, row, click, change, text, elements } from './client-harness.mjs'
+
+const provider = (id, displayName, ...models) => ({
+  id, displayName, kind: 'system-one', baseUrl: 'https://example.invalid', endpoint: '/v1/systemone',
+  credentialRef: `TEST_${id.toUpperCase()}_KEY`, models: models.map((id) => ({ id, label: id }))
+})
+const alpha = provider('alpha', 'Alpha', 'old')
+const beta = provider('beta', 'Beta', 'new')
+const config = (providers, defaultProvider = providers[0]?.id ?? '', defaultModels = {}) => ({ providers, defaultProvider, defaultModels })
+const press = (render, label) => click(button(render(), label), label)
+const pressId = (render, id) => click(byId(render(), id), id)
+const edit = (render, name) => click(button(row(render(), name), 'edit'), `Edit ${name}`)
+const field = (render, id) => byId(render(), id)?.props.value
+
+const modelField = (render, key) => [...elements(render())].find((node) => node.props['aria-label'] === `${key} 1`)
+const agentTree = (render) => byId(render(), 'dp-agent-access')
+const agentSwitch = (render) => byId(render(), 'dp-agent-calls-enabled')
+const agentFieldset = (render) => byId(render(), 'dp-agent-models')
+const agentSaveButton = (render) => byId(render(), 'dp-agent-save')
+const agentCancelButton = (render) => byId(render(), 'dp-agent-cancel')
+const resultProps = (render) => [...elements(render())].find((node) => Object.hasOwn(node.props, 'run') && Object.hasOwn(node.props, 'running'))?.props
+
+test('the narrow decision-panel layout queries its named panel container', () => {
+  const source = readFileSync(new URL('../../client.js', import.meta.url), 'utf8')
+  const panel = source.slice(source.indexOf('/* ---- M4: right-sidebar decision panel'))
+  assert.match(panel, /\.dp-play \{ container-type: inline-size; container-name: dp-play;/)
+  assert.match(panel, /@container dp-play \(max-width: 520px\) \{\s*\.dp-opt-row/)
+  assert.doesNotMatch(panel, /@media \(max-width: 520px\)/)
+})
+
+test('package, lockfile, and public current-version copy agree on the accepted 1.6.1 release', () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const pkg = JSON.parse(read('../../package.json'))
+  const lock = JSON.parse(read('../../package-lock.json'))
+  assert.equal(pkg.version, '1.6.1')
+  assert.equal(lock.version, pkg.version)
+  assert.equal(lock.packages[''].version, pkg.version)
+  assert.match(read('../../README.md'), /从 1\.5\.1 升级到 1\.6\.1/)
+  const detail = read('../../docs/DETAIL.md')
+  assert.match(detail, /\| M5 \| 独立授权区、逐模型授权、工具目录与显式选模 \| 1\.6\.1 \|/)
+  assert.match(detail, /1\.6\.0 起 Agent 工具入口/)
+  assert.match(detail, /从 1\.5\.1 升级到 1\.6\.1/)
+})
+
+test('state, model deletion, save, read, and validation feedback expose accessible semantics', async () => {
+  const ui = setup(config([alpha, beta]))
+  edit(ui.settings, 'Alpha')
+  const remove = [...elements(ui.settings())].find((node) => node.type === 'button' && text(node) === '🗑')
+  assert.equal(remove.props['aria-label'], 'removeModel 1')
+  change(ui.settings, 'dp-name', 'Alpha updated')
+  press(ui.settings, 'save')
+  await nextTurn()
+  const saved = [...elements(ui.settings())].find((node) => node.props.className === 'dp-ok' && text(node) === 'globalSaved')
+  assert.equal(saved.props.role, 'status')
+
+  const panel = ui.panel()
+  const stateLabel = [...elements(panel())].find((node) => node.type === 'label' && node.props.htmlFor === 'dp-run-state')
+  assert.equal(text(stateLabel), 'stateLabel')
+  pressId(panel, 'dp-run-submit')
+  const validation = [...elements(panel())].find((node) => node.props.className === 'dp-error' && text(node) === 'missingInstructions')
+  assert.equal(validation.props.role, 'alert')
+
+  const readFailure = setup(config([alpha]), { beforeDescribe: () => false })
+  await nextTurn()
+  const readError = [...elements(readFailure.settings())].find((node) => node.props.className === 'dp-error' && text(node) === 'credChecksFailed')
+  assert.equal(readError.props.role, 'alert')
+})
+const agentBoxes = (render) => [...elements(agentFieldset(render))].filter((node) => node.type === 'input' && node.props.type === 'checkbox')
+const setAgentSwitch = (render, checked) => {
+  const node = agentSwitch(render)
+  assert.ok(node && !node.props.disabled, 'Agent switch must be enabled')
+  node.props.onChange({ target: { checked } })
+}
+const setAgentCheck = (render, index, checked) => {
+  const node = agentBoxes(render)[index]
+  assert.ok(node && !node.props.disabled, `Agent checkbox ${index} must be enabled`)
+  node.props.onChange({ target: { checked } })
+}
+const saveAgent = (render) => click(agentSaveButton(render), 'dp-agent-save')
+const cancelAgent = (render) => click(agentCancelButton(render), 'dp-agent-cancel')
+
+test('a legacy duplicate catalog allows pure revocation from the Agent section without normalizing rows', async () => {
+  const models = [
+    { id: 'x', label: ' X ' },
+    { id: ' x ', label: 'Alias', agentEnabled: false },
+    { id: ' y ', label: ' Y ', agentEnabled: true }
+  ]
+  const initial = config([{ ...alpha, models }], alpha.id, { alpha: ' y ' })
+  const ui = setup(initial, { queued: true })
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  const boxes = agentBoxes(ui.settings)
+  assert.equal(boxes.length, 3)
+  assert.deepEqual(boxes.map((node) => node.props.checked), [false, false, true])
+  assert.deepEqual(boxes.map((node) => node.props.disabled), [true, true, false])
+  assert.equal(boxes[0].props['aria-description'], 'agentConflictHint')
+  // A revocation is accepted; trying to enable a duplicate is ignored and locked.
+  boxes[2].props.onChange({ target: { checked: false } })
+  boxes[0].props.onChange({ target: { checked: true } })
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  const expectedProviders = [{ ...alpha, models: [...models.slice(0, 2), { id: ' y ', label: ' Y ' }] }]
+  assert.deepEqual(ui.mutations[0], [
+    { op: 'set', path: ['providers'], value: expectedProviders },
+    { op: 'set', path: ['agentCallsEnabled'], value: true }
+  ])
+  assert.deepEqual(ui.hostValue(), { ...initial, providers: expectedProviders, agentCallsEnabled: true })
+  assert.match(text(ui.settings()), /agentSaved/)
+  assert.doesNotMatch(text(ui.settings()), /providerDraftUnsaved/)
+  // The legacy duplicate catalog remains visible in the provider editor.
+  edit(ui.settings, 'Alpha')
+  assert.match(text(ui.settings()), /duplicateModelId/)
+  assert.ok(![...elements(ui.settings())].some((node) => node.props.className === 'dp-model-agent'))
+})
+
+test('duplicate model IDs cannot be newly enabled while an existing duplicate grant can be revoked', async () => {
+  const models = [
+    { id: 'x', label: 'X', agentEnabled: true },
+    { id: 'x', label: 'X alias' },
+    { id: 'y', label: 'Y' }
+  ]
+  const initial = config([{ ...alpha, models }], alpha.id)
+  const ui = setup(initial)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  let boxes = agentBoxes(ui.settings)
+  assert.equal(boxes.length, 3)
+  assert.deepEqual(boxes.map((node) => node.props.checked), [true, false, false])
+  assert.deepEqual(boxes.map((node) => node.props.disabled), [false, true, false])
+  assert.equal(boxes[0].props['aria-description'], 'agentConflictHint')
+  boxes[1].props.onChange({ target: { checked: true } })
+  boxes = agentBoxes(ui.settings)
+  assert.equal(boxes[1].props.checked, false)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  setAgentCheck(ui.settings, 0, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  const expected = [{ ...alpha, models: [{ id: 'x', label: 'X' }, { id: 'x', label: 'X alias' }, { id: 'y', label: 'Y' }] }]
+  assert.deepEqual(ui.hostValue(), { ...initial, providers: expected, agentCallsEnabled: true })
+  assert.deepEqual(ui.mutations[0], [
+    { op: 'set', path: ['providers'], value: expected },
+    { op: 'set', path: ['agentCallsEnabled'], value: true }
+  ])
+  boxes = agentBoxes(ui.settings)
+  assert.equal(boxes[0].props.checked, false)
+  assert.equal(boxes[0].props.disabled, true)
+})
+
+test('saved model grants are opt-in, persist on save, survive label edits and clear on ID changes', async () => {
+  const ui = setup(config([alpha]))
+  let tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.checked === false && node.props.disabled === true))
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  setAgentSwitch(ui.settings, true)
+  tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.disabled === false))
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+  assert.deepEqual(ui.hostValue().providers[0].models, [{ id: 'old', label: 'old', agentEnabled: true }])
+  assert.match(text(ui.settings()), /agentSaved/)
+  // The provider editor has no inline authorization checkbox; its ID hint stays.
+  edit(ui.settings, 'Alpha')
+  assert.equal(modelField(ui.settings, 'modelId').props.type, 'text')
+  assert.equal(modelField(ui.settings, 'modelId').props['aria-description'], 'agentGrantReset')
+  assert.equal([...elements(ui.settings())].filter((node) => node.type === 'input' && node.props.type === 'checkbox').length, 2)
+  modelField(ui.settings, 'modelName').props.onChange({ target: { value: 'renamed label' } })
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'old', label: 'renamed label', agentEnabled: true }])
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  // Changing the model ID clears its grant in the saved configuration.
+  edit(ui.settings, 'Alpha')
+  modelField(ui.settings, 'modelId').props.onChange({ target: { value: 'renamed-id' } })
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'renamed-id', label: 'renamed label' }])
+  assert.equal(ui.value().agentCallsEnabled, true)
+  tree = ui.settings()
+  assert.match(agentBoxes(ui.settings)[0].props['aria-label'], /renamed-id/)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+})
+
+test('cancel discards independent grant edits and recreating the same model requires fresh authorization', async () => {
+  const authorized = { ...alpha, models: [{ ...alpha.models[0], agentEnabled: true }] }
+  const ui = setup({ ...config([authorized]), agentCallsEnabled: true })
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  setAgentCheck(ui.settings, 0, false)
+  setAgentSwitch(ui.settings, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  cancelAgent(ui.settings)
+  assert.equal(ui.mutations.length, 0)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  setAgentSwitch(ui.settings, false)
+  cancelAgent(ui.settings)
+  assert.equal(ui.mutations.length, 0)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  edit(ui.settings, 'Alpha')
+  click([...elements(ui.settings())].find((node) => node.props.title === 'removeModel'))
+  press(ui.settings, 'addModel')
+  modelField(ui.settings, 'modelId').props.onChange({ target: { value: 'old' } })
+  // The independent section still reflects the saved model until the editor commits.
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.value().providers[0].models, alpha.models)
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+})
+
+test('a refused Agent save keeps switch and checks staged for retry', async () => {
+  let attempts = 0
+  const ui = setup(config([alpha]), { beforeMutate: () => ++attempts > 1 })
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  let tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(agentSwitch(ui.settings).props.disabled, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, false)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, false)
+  assert.match(text(ui.settings()), /saveRefused/)
+  assert.ok([...elements(tree)].some((node) => node.props.id === 'dp-agent-feedback' && node.props.role === 'alert' && text(node) === 'saveRefused'))
+  assert.deepEqual(ui.value().providers[0].models, alpha.models)
+  assert.equal(Object.hasOwn(ui.value(), 'agentCallsEnabled'), false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  tree = ui.settings()
+  assert.match(text(ui.settings()), /agentSaved/)
+  assert.doesNotMatch(text(ui.settings()), /saveRefused/)
+})
+
+test('cancel is disabled while an Agent save is pending and works after refusal', async () => {
+  let attempts = 0
+  const gate = deferred()
+  const ui = setup(config([alpha]), {
+    queued: true,
+    beforeMutate: () => {
+      attempts++
+      return attempts === 1 ? gate.promise : true
+    }
+  })
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  const oldCancel = agentCancelButton(ui.settings)
+  assert.equal(oldCancel.props.disabled, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  let tree = ui.settings()
+  assert.equal(agentCancelButton(() => tree).props.disabled, true)
+  assert.equal(agentSaveButton(() => tree).props.disabled, true)
+  assert.equal(agentSwitch(() => tree).props.disabled, true)
+  // The handler captured before the pending render is inert as well.
+  oldCancel.props.onClick()
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(agentCancelButton(ui.settings).props.disabled, true)
+  gate.resolve(false)
+  await nextTurn()
+  tree = ui.settings()
+  assert.match(text(tree), /saveRefused/)
+  assert.equal(agentCancelButton(() => tree).props.disabled, false)
+  assert.equal(agentSaveButton(() => tree).props.disabled, false)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  cancelAgent(ui.settings)
+  await nextTurn()
+  tree = ui.settings()
+  assert.equal(agentSwitch(() => tree).props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, true)
+  assert.doesNotMatch(text(tree), /saveRefused/)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  assert.equal(agentCancelButton(ui.settings).props.disabled, true)
+  assert.equal(ui.mutations.length, 1)
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  assert.match(text(ui.settings()), /agentSaved/)
+})
+
+test('missing or explicit Agent call flag never grants a model and false keeps checks disabled', async () => {
+  let ui = setup(config([alpha]))
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.equal(agentSwitch(ui.settings).props.disabled, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, true)
+  assert.equal(agentFieldset(ui.settings).props.disabled, true)
+  setAgentSwitch(ui.settings, true)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentFieldset(ui.settings).props.disabled, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), { ...config([alpha]), agentCallsEnabled: true })
+  assert.equal(Object.hasOwn(ui.value().providers[0].models[0], 'agentEnabled'), false)
+  assert.deepEqual(ui.mutations, [[{ op: 'set', path: ['agentCallsEnabled'], value: true }]])
+
+  const explicitOn = setup({ ...config([alpha]), agentCallsEnabled: true })
+  assert.equal(agentSwitch(explicitOn.settings).props.checked, true)
+  assert.equal(agentBoxes(explicitOn.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(explicitOn.settings)[0].props.disabled, false)
+  assert.equal(agentSaveButton(explicitOn.settings).props.disabled, true)
+  assert.equal(explicitOn.mutations.length, 0)
+
+  const legacy = {
+    ...config([alpha]),
+    agentCallsEnabled: false,
+    providers: [{ ...alpha, models: [{ ...alpha.models[0], agentEnabled: true }] }]
+  }
+  ui = setup(legacy)
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, true)
+  assert.equal(agentFieldset(ui.settings).props.disabled, true)
+  assert.equal(agentSwitch(ui.settings).props['aria-describedby'], 'dp-agent-off-hint')
+  assert.match(text(ui.settings()), /agentOffHint/)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  setAgentSwitch(ui.settings, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(agentBoxes(ui.settings)[0].props.disabled, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.value().agentCallsEnabled, true)
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  assert.deepEqual(ui.mutations, [[{ op: 'set', path: ['agentCallsEnabled'], value: true }]])
+})
+
+test('turning Agent calls off keeps checked models disabled and turning back on restores them', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const initial = {
+    ...config([multi], 'multi', { multi: 'one' }),
+    providers: [{ ...multi, models: [{ id: 'one', label: 'one', agentEnabled: true }, { id: 'two', label: 'two' }] }]
+  }
+  const ui = setup(initial)
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  setAgentSwitch(ui.settings, false)
+  let tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.equal(agentFieldset(ui.settings).props.disabled, true)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.disabled === true))
+  assert.equal(agentSwitch(ui.settings).props['aria-describedby'], 'dp-agent-off-hint')
+  assert.equal(agentSaveButton(ui.settings).props.disabled, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), { ...initial, agentCallsEnabled: false })
+  assert.deepEqual(ui.value().providers, initial.providers)
+  assert.deepEqual(ui.mutations, [[{ op: 'set', path: ['agentCallsEnabled'], value: false }]])
+  // Saved off with legacy checks still renders them checked and disabled.
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.disabled === true))
+  setAgentSwitch(ui.settings, true)
+  tree = ui.settings()
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.equal(agentFieldset(ui.settings).props.disabled, false)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  assert.ok(agentBoxes(ui.settings).every((node) => node.props.disabled === false))
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), { ...initial, agentCallsEnabled: true })
+  assert.deepEqual(ui.value().providers, initial.providers)
+  assert.equal(ui.mutations.length, 2)
+  assert.deepEqual(ui.mutations[1], [{ op: 'set', path: ['agentCallsEnabled'], value: true }])
+  // Off then on within one draft leaves no net change to save.
+  setAgentSwitch(ui.settings, false)
+  setAgentSwitch(ui.settings, true)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  assert.equal(agentCancelButton(ui.settings).props.disabled, false)
+  cancelAgent(ui.settings)
+  assert.equal(ui.mutations.length, 2)
+})
+
+test('Agent save is independent of provider drafts, defaults, and credentials', async () => {
+  const multi = provider('multi2', 'Multi', 'one', 'two')
+  const other = provider('beta2', 'Beta', 'b')
+  const withModels = { ...multi, models: [{ id: 'one', label: 'one' }, { id: 'two', label: 'two' }] }
+  const initial = { ...config([withModels, other], 'multi2', { multi2: 'one' }), timeoutMs: 17000 }
+  const ui = setup(initial, { configured: [multi.credentialRef], queued: true })
+  await nextTurn()
+  edit(ui.settings, 'Beta')
+  change(ui.settings, 'dp-name', 'Beta draft')
+  change(ui.settings, 'dp-secret', 'beta-staged')
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  cancelAgent(ui.settings)
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(field(ui.settings, 'dp-name'), 'Beta draft')
+  assert.equal(field(ui.settings, 'dp-secret'), 'beta-staged')
+  assert.equal(ui.mutations.length, 0)
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  const ops = ui.mutations[0]
+  assert.deepEqual(ops.map((op) => op.path), [['providers'], ['agentCallsEnabled']])
+  assert.doesNotMatch(JSON.stringify(ops), /defaultModels|defaultProvider|timeoutMs/)
+  assert.doesNotMatch(JSON.stringify(ops), /beta-staged|submitted-value/)
+  assert.ok(!ops.some((op) => ['defaultModels', 'defaultProvider', 'timeoutMs'].includes(op.path[0])))
+  assert.equal(ui.hostValue().timeoutMs, 17000)
+  assert.equal(ui.hostValue().defaultProvider, 'multi2')
+  assert.deepEqual(ui.hostValue().defaultModels, { multi2: 'one' })
+  assert.deepEqual(ui.value().providers.map((entry) => entry.displayName), ['Multi', 'Beta'])
+  assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
+  assert.equal(field(ui.settings, 'dp-name'), 'Beta draft')
+  assert.equal(field(ui.settings, 'dp-secret'), 'beta-staged')
+  assert.match(text(ui.settings()), /agentSaved/)
+  assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+  assert.deepEqual(ui.sets, [])
+  assert.deepEqual(ui.unsets, [])
+  press(ui.settings, 'cancel')
+  assert.equal(field(ui.settings, 'dp-name'), undefined)
+  assert.match(text(ui.settings()), /agentSaved/)
+})
+
+test('a staged Agent draft expires on a hot catalog update and cannot overwrite a revocation', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const initial = {
+    ...config([multi], 'multi', { multi: 'one' }),
+    agentCallsEnabled: true,
+    providers: [{ ...multi, models: [{ id: 'one', label: 'one', agentEnabled: true }, { id: 'two', label: 'two' }] }]
+  }
+  const ui = setup(initial)
+  setAgentCheck(ui.settings, 1, true)
+  assert.equal(agentBoxes(ui.settings)[1].props.checked, true)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, false)
+  const revoked = { ...initial, providers: [{ ...multi, models: [{ id: 'one', label: 'one' }, { id: 'two', label: 'two' }] }] }
+  ui.publish(revoked)
+  let tree = ui.settings()
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[1].props.checked, false)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  assert.match(text(ui.settings()), /agentDraftChanged/)
+  assert.ok([...elements(tree)].some((node) => node.props.id === 'dp-agent-feedback' && node.props.role === 'alert' && text(node) === 'agentDraftChanged'))
+  assert.equal(ui.mutations.length, 0)
+  setAgentCheck(ui.settings, 1, true)
+  assert.doesNotMatch(text(ui.settings()), /agentDraftChanged/)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'one', label: 'one' }, { id: 'two', label: 'two', agentEnabled: true }])
+  assert.equal(ui.value().agentCallsEnabled, true)
+})
+
+test('an Agent save preserves newer defaults, provider metadata, and manual model choices', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const withModels = { ...multi, models: [{ id: 'one', label: 'one' }, { id: 'two', label: 'two' }] }
+  const initial = { ...config([withModels], 'multi', { multi: 'one' }), timeoutMs: 15000 }
+  const ui = setup(initial, { queued: true })
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 1, true)
+  const latest = {
+    ...initial,
+    defaultModels: { multi: 'two' },
+    defaultProvider: 'multi',
+    timeoutMs: 19000,
+    providers: [{ ...withModels, displayName: 'Multi renamed' }]
+  }
+  ui.publish(latest)
+  assert.equal(agentBoxes(ui.settings)[1].props.checked, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.mutations[0].map((op) => op.path), [['providers'], ['agentCallsEnabled']])
+  assert.equal(ui.hostValue().defaultModels.multi, 'two')
+  assert.equal(ui.hostValue().timeoutMs, 19000)
+  assert.equal(ui.hostValue().providers[0].displayName, 'Multi renamed')
+  assert.equal(ui.hostValue().providers[0].models[1].agentEnabled, true)
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+})
+
+test('an open provider draft preserves grants saved or revoked in the Agent section', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const initial = {
+    ...config([multi], 'multi', { multi: 'one' }),
+    providers: [{ ...multi, models: [{ id: 'one', label: 'one', agentEnabled: true }, { id: 'two', label: 'two' }] }]
+  }
+  const ui = setup(initial)
+  edit(ui.settings, 'Multi')
+  change(ui.settings, 'dp-name', 'Multi edited')
+  assert.equal(agentSwitch(ui.settings).props.checked, true)
+  assert.deepEqual(agentBoxes(ui.settings).map((node) => node.props.checked), [true, false])
+  setAgentCheck(ui.settings, 0, false)
+  setAgentCheck(ui.settings, 1, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'one', label: 'one' }, { id: 'two', label: 'two', agentEnabled: true }])
+  assert.equal(field(ui.settings, 'dp-name'), 'Multi edited')
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+  assert.equal(agentBoxes(ui.settings)[1].props.checked, true)
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().providers[0].displayName, 'Multi edited')
+  assert.deepEqual(ui.value().providers[0].models, [{ id: 'one', label: 'one' }, { id: 'two', label: 'two', agentEnabled: true }])
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+})
+
+test('the Agent section is labelled, grouped, scrollable, and read-only aware', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const initial = {
+    ...config([multi, beta], 'multi', { multi: 'one' }),
+    agentCallsEnabled: true,
+    providers: [{ ...multi, models: [{ id: 'one', label: 'one', agentEnabled: true }, { id: 'two', label: 'two' }] }, beta]
+  }
+  const ui = setup(initial)
+  const tree = ui.settings()
+  const access = agentTree(() => tree)
+  assert.equal(tree.children.at(-1), access)
+  const list = [...elements(tree)]
+  assert.ok(list.indexOf(button(tree, 'addProvider')) < list.indexOf(access))
+  const sw = agentSwitch(ui.settings)
+  assert.equal(sw.props.type, 'checkbox')
+  assert.equal(sw.props.role, 'switch')
+  assert.equal(sw.props.checked, true)
+  const title = [...elements(access)].find((node) => node.type === 'label' && node.props.id === 'dp-agent-switch-label')
+  assert.equal(title.props.htmlFor, 'dp-agent-calls-enabled')
+  assert.equal(text(title), 'agentEnabled')
+  assert.equal(sw.props['aria-labelledby'], 'dp-agent-switch-label')
+  const fieldset = [...elements(access)].find((node) => node.type === 'fieldset')
+  assert.ok(fieldset)
+  assert.equal(fieldset.props.id, 'dp-agent-models')
+  const legend = [...elements(fieldset)].find((node) => node.type === 'legend')
+  assert.equal(legend.props.id, 'dp-agent-models-legend')
+  assert.equal(text(legend), 'agentModelsLegend')
+  const scroller = byId(tree, 'dp-agent-models-scroll')
+  assert.equal(scroller.props.tabIndex, 0)
+  assert.equal(scroller.props.role, 'group')
+  assert.equal(scroller.props['aria-labelledby'], 'dp-agent-models-legend')
+  const scrollerEls = [...elements(scroller)]
+  const groups = scrollerEls.filter((node) => node !== scroller && node.props.role === 'group')
+  assert.equal(groups.length, 2)
+  groups.forEach((group) => assert.ok(group.props['aria-labelledby']))
+  assert.deepEqual(scrollerEls.filter((node) => String(node.props.className || '').startsWith('dp-agent-provider')).map(text), ['Multi', 'Beta'])
+  const rows = scrollerEls.filter((node) => node.type === 'label' && String(node.props.className || '').startsWith('dp-agent-row'))
+  assert.equal(rows.length, 3)
+  assert.match(text(rows[0]), /one\s*Multi · multi\/one/)
+  assert.match(text(rows[1]), /two\s*Multi · multi\/two/)
+  assert.match(text(rows[2]), /new\s*Beta · beta\/new/)
+  assert.equal(byId(tree, 'dp-agent-check-0-0').props.type, 'checkbox')
+  assert.equal(byId(tree, 'dp-agent-check-0-0').props['aria-label'], 'one · Multi · multi/one')
+  assert.equal(byId(tree, 'dp-agent-save').props.type, 'button')
+  assert.equal(text(byId(tree, 'dp-agent-save')), 'save')
+  assert.equal(text(byId(tree, 'dp-agent-cancel')), 'cancel')
+  const readOnly = setup(initial, { writable: false })
+  assert.equal(agentSwitch(readOnly.settings).props.disabled, true)
+  assert.ok(agentBoxes(readOnly.settings).every((node) => node.props.disabled === true))
+  assert.equal(agentSaveButton(readOnly.settings).props.disabled, true)
+  assert.equal(agentCancelButton(readOnly.settings).props.disabled, true)
+})
+
+test('an external row removal cannot redirect an open editor into Beta', async () => {
+  const ui = setup(config([alpha, beta]))
+  edit(ui.settings, 'Alpha')
+  change(ui.settings, 'dp-name', 'Alpha draft')
+  ui.publish(config([beta]))
+  const save = button(ui.settings(), 'save')
+  if (save && !save.props.disabled) click(save)
+  await nextTurn()
+  assert.deepEqual(ui.value().providers, [beta])
+  assert.equal(ui.mutations.length, 0)
+  assert.match(text(ui.settings()), /conflict|changed|structure|stale/i)
+})
+
+for (const deleted of [false, true]) {
+  test(`Clef success respects a newer Jev default${deleted ? ' and Clef removal' : ''}`, async () => {
+    const clef = { ...provider('clef', 'Clef', 'first', 'chosen'), kind: 'clef' }
+    const jev = { ...provider('jev', 'Jev', 'before', 'after'), kind: 'jev' }
+    const gate = deferred()
+    const requests = []
+    const ui = setup(config([clef, jev], 'clef', { clef: 'first', jev: 'before' }), {
+      run: (_channel, _route, request) => { requests.push(request); return gate.promise }
+    })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'chosen')
+    change(panel, 'dp-q-0-instructions', 'Is this a test?')
+    pressId(panel, 'dp-run-submit')
+    assert.equal(requests.length, 1)
+    const latest = deleted ? config([jev], 'jev', { jev: 'after' }) : config([clef, jev], 'clef', { clef: 'first', jev: 'after' })
+    ui.publish(latest)
+    gate.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+    await nextTurn()
+    assert.deepEqual(ui.value(), { ...latest, defaultModels: deleted ? { jev: 'after' } : { clef: 'chosen', jev: 'after' } })
+  })
+}
+
+function fillCreate(render) {
+  press(render, 'addProvider')
+  press(render, 'customApi')
+  change(render, 'dp-new-name', 'New provider')
+  change(render, 'dp-new-id', 'new-provider')
+  change(render, 'dp-new-base-url', 'https://new.example.invalid')
+  change(render, 'dp-new-secret', 'submitted-value')
+}
+
+for (const stage of ['configuration', 'credential']) {
+  test(`typing during the ${stage} save keeps the same draft as an existing row`, async () => {
+    const gate = deferred()
+    const pause = () => gate.promise
+    const ui = setup(config([beta]), stage === 'configuration' ? { beforeMutate: pause } : { beforeSet: pause })
+    fillCreate(ui.settings)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.ok(stage === 'configuration' ? ui.mutations.length : ui.sets.length, `Pending ${stage} write`)
+    const secret = byId(ui.settings(), 'dp-secret') ? 'dp-secret' : 'dp-new-secret'
+    change(ui.settings, secret, 'typed-while-saving')
+    gate.resolve(true)
+    await nextTurn()
+    assert.equal(field(ui.settings, 'dp-new-id'), undefined)
+    assert.equal(field(ui.settings, 'dp-secret'), 'typed-while-saving')
+    assert.ok(ui.sets.every(([, value]) => value === 'submitted-value'))
+    assert.doesNotMatch(JSON.stringify(ui.mutations), /submitted-value|typed-while-saving/)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.deepEqual(ui.value().providers.map(({ id }) => id), ['beta', 'new-provider'])
+    assert.equal(ui.sets.at(-1)?.[1], 'typed-while-saving')
+    assert.equal(ui.refusals.length, 0)
+  })
+}
+
+for (const action of ['switch', 'close']) {
+  test(`a delayed create result leaves the editor alone after ${action}`, async () => {
+    const gate = deferred()
+    const ui = setup(config([beta]), { beforeSet: () => gate.promise })
+    fillCreate(ui.settings)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.sets.length, 1)
+    if (action === 'switch') {
+      edit(ui.settings, 'Beta')
+      change(ui.settings, 'dp-secret', 'beta-draft')
+    } else {
+      press(ui.settings, 'cancel')
+    }
+    gate.resolve(false)
+    await nextTurn()
+    assert.equal(field(ui.settings, 'dp-new-id'), undefined)
+    assert.equal(field(ui.settings, 'dp-name'), action === 'switch' ? 'Beta' : undefined)
+    assert.equal(field(ui.settings, 'dp-secret'), action === 'switch' ? 'beta-draft' : undefined)
+    assert.equal(byId(ui.settings(), 'dp-credential-save-failed'), undefined)
+    assert.deepEqual(ui.value().providers.map(({ id }) => id), ['beta', 'new-provider'])
+    assert.deepEqual(ui.sets, [[ui.value().providers[1].credentialRef, 'submitted-value']])
+  })
+}
+
+test('keeping Beta in a duplicate repair atomically reconciles its default model', async () => {
+  const kept = { ...beta, id: alpha.id }
+  const ui = setup(config([alpha, kept], alpha.id, { alpha: 'old' }))
+  change(ui.settings, 'dp-dup-keep-1', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.refusals.length, 0)
+  assert.deepEqual(ui.value(), config([kept], alpha.id, { alpha: 'new' }))
+})
+
+test('repair can empty a legacy list and preserves credentials of invalid IDs', async () => {
+  const first = provider('1old', 'Legacy one', 'one')
+  const second = { ...provider('2old', 'Legacy two', 'two'), kind: 'clef', extraCredentialRef: 'LEGACY_ACCOUNT' }
+  const ui = setup(config([first, second], first.id, { [first.id]: 'one', [second.id]: 'two' }), {
+    configured: [first.credentialRef, second.credentialRef, second.extraCredentialRef]
+  })
+  const repair = byId(ui.settings(), 'dp-duplicate-providers')
+  assert.match(text(repair), /1old/)
+  assert.match(text(repair), /2old/)
+  assert.equal(ui.mutations.length, 0)
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.refusals.length, 0)
+  assert.deepEqual(ui.value(), config([]))
+  assert.deepEqual(ui.unsets, [])
+})
+
+test('an external reorder invalidates the previous duplicate repair choice', async () => {
+  const kept = { ...beta, id: alpha.id, models: [{ id: 'first', label: 'First' }, ...beta.models] }
+  const ui = setup(config([alpha, kept], alpha.id, { alpha: 'new' }))
+  change(ui.settings, 'dp-dup-keep-1', '')
+  ui.publish(config([kept, alpha], alpha.id, { alpha: 'new' }))
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 0)
+  change(ui.settings, 'dp-dup-keep-0', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.value(), config([kept], kept.id, { alpha: 'new' }))
+})
+
+for (const mixed of [false, true]) {
+  test(`explicit repair removes all invalid IDs${mixed ? ' and resolves a legal duplicate' : ''}`, async () => {
+    const kept = mixed ? { ...beta, id: 'a' } : beta
+    const bad = [provider('1old', 'Legacy one', 'old')]
+    const others = mixed ? [{ ...alpha, id: 'a' }, kept] : [provider('2old', 'Legacy two'), kept]
+    const ui = setup(config([...bad, ...others], '1old', { '1old': 'old', [kept.id]: 'new' }))
+    const tree = ui.settings()
+    assert.match(text(byId(tree, 'dp-duplicate-providers')), /1old/)
+    if (mixed) {
+      pressId(ui.settings, 'dp-dup-apply')
+      await nextTurn()
+      assert.equal(ui.mutations.length, 0)
+      change(ui.settings, 'dp-dup-keep-2', '')
+    } else {
+      assert.match(text(byId(tree, 'dp-duplicate-providers')), /2old/)
+    }
+    assert.equal(ui.mutations.length, 0)
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.refusals.length, 0)
+    assert.deepEqual(ui.value(), config([kept], kept.id, { [kept.id]: 'new' }))
+  })
+}
+
+test('deleting Gamma preserves an empty default and replaces a removed default', async () => {
+  const gamma = provider('gamma', 'Gamma', 'third')
+  for (const defaultProvider of ['', gamma.id]) {
+    const ui = setup(config([alpha, beta, gamma], defaultProvider, { gamma: 'third' }))
+    click(button(row(ui.settings(), 'Gamma'), 'remove'))
+    await nextTurn()
+    assert.deepEqual(ui.value(), config([alpha, beta], defaultProvider === '' ? '' : alpha.id))
+  }
+})
+
+test('duplicate repair preserves an empty provider default', async () => {
+  const kept = { ...beta, id: alpha.id }
+  const ui = setup(config([alpha, kept], '', { alpha: 'old' }))
+  change(ui.settings, 'dp-dup-keep-1', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.deepEqual(ui.value(), config([kept], '', { alpha: 'new' }))
+})
+
+for (const action of ['cancel', 'switch', 'retry then switch']) {
+  test(`a late credential success refreshes Alpha after ${action}`, async () => {
+    const gate = deferred()
+    const retry = action === 'retry then switch'
+    let attempts = 0
+    const ui = setup(config([alpha, beta]), { beforeSet: () => ++attempts === 1 && retry ? false : gate.promise })
+    await nextTurn()
+    assert.match(text(row(ui.settings(), 'Alpha')), /credUnset/)
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-secret', 'alpha-draft')
+    press(ui.settings, 'save')
+    await nextTurn()
+    if (retry) {
+      pressId(ui.settings, 'dp-retry-credential-save')
+      await nextTurn()
+    }
+    assert.equal(ui.sets.length, retry ? 2 : 1)
+    if (action === 'cancel') {
+      press(ui.settings, 'cancel')
+    } else {
+      edit(ui.settings, 'Beta')
+      change(ui.settings, 'dp-secret', 'beta-draft')
+    }
+    const descriptionsBefore = ui.descriptions.length
+    gate.resolve(true)
+    await nextTurn()
+    ui.settings()
+    await nextTurn()
+    assert.equal(field(ui.settings, 'dp-name'), action === 'cancel' ? undefined : 'Beta')
+    assert.equal(field(ui.settings, 'dp-secret'), action === 'cancel' ? undefined : 'beta-draft')
+    assert.ok(ui.descriptions.slice(descriptionsBefore).flat().includes(alpha.credentialRef))
+    assert.match(text(row(ui.settings(), 'Alpha')), /credStored/)
+    edit(ui.settings, 'Alpha')
+    const clear = button(ui.settings(), 'clearCredential')
+    assert.ok(clear && !clear.props.disabled)
+  })
+}
+
+test('removing a legacy empty ID preserves the no-default option', async () => {
+  const legacy = provider('', 'Legacy row', 'old')
+  for (const repair of [false, true]) {
+    const ui = setup(config([legacy, beta], '', { '': 'old' }))
+    if (repair) {
+      assert.equal(byId(ui.settings(), 'dp-dup-undo'), undefined)
+      pressId(ui.settings, 'dp-dup-apply')
+    } else {
+      click(button(row(ui.settings(), 'Legacy row'), 'remove'))
+    }
+    await nextTurn()
+    assert.deepEqual(ui.value(), config([beta], ''))
+    if (repair) assert.match(text(ui.settings()), /duplicateRepaired/)
+  }
+})
+
+test('late credential clearing refreshes Alpha without changing the Beta draft', async () => {
+  const gate = deferred()
+  const ui = setup(config([alpha, beta]), { configured: [alpha.credentialRef], beforeUnset: () => gate.promise })
+  await nextTurn()
+  assert.match(text(row(ui.settings(), 'Alpha')), /credStored/)
+  edit(ui.settings, 'Alpha')
+  press(ui.settings, 'clearCredential')
+  edit(ui.settings, 'Beta')
+  change(ui.settings, 'dp-secret', 'beta-draft')
+  gate.resolve(true)
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [alpha.credentialRef])
+  assert.match(text(row(ui.settings(), 'Alpha')), /credUnset/)
+  assert.equal(field(ui.settings, 'dp-secret'), 'beta-draft')
+  assert.doesNotMatch(text(ui.settings()), /credentialCleared/)
+})
+
+test('a new draft cannot clear a saved row\'s derived credential, even through a stale handler', async () => {
+  const storedAlpha = { ...alpha, credentialRef: undefined }
+  const ref = 'DECISION_PLAYGROUND_ALPHA_8ed3f6_API_KEY'
+  const ui = setup(config([beta]), { configured: [ref] })
+  press(ui.settings, 'addProvider')
+  press(ui.settings, 'customApi')
+  change(ui.settings, 'dp-new-id', 'alpha')
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  const staleClear = button(ui.settings(), 'clearCredential')
+  assert.ok(staleClear && !staleClear.props.disabled)
+
+  ui.publish(config([storedAlpha, beta]))
+  assert.equal(button(ui.settings(), 'clearCredential'), undefined)
+  click(staleClear, 'stale new-draft clear')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [])
+  assert.match(text(ui.settings()), /duplicateId/)
+})
+
+test('a new native Clef draft colliding with the saved row cannot clear shared credentials', async () => {
+  const clef = { ...provider('clef', 'Clef', 'clef'), kind: 'clef', credentialRef: 'CLOUDFLARE_AUTH_TOKEN', extraCredentialRef: 'CLOUDFLARE_ACCOUNT_ID' }
+  const ui = setup(config([clef]), { configured: ['CLOUDFLARE_AUTH_TOKEN', 'CLOUDFLARE_ACCOUNT_ID'] })
+  await nextTurn()
+  press(ui.settings, 'addProvider')
+  press(ui.settings, 'Clef · Cloudflare')
+  change(ui.settings, 'dp-new-id', 'clef')
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  assert.match(text(ui.settings()), /apiKeySaved/)
+  assert.equal(button(ui.settings(), 'clearCredential'), undefined)
+  assert.deepEqual(ui.unsets, [])
+})
+
+test('a duplicate new-draft ID hides clear even when the saved row uses a different explicit reference', async () => {
+  const derivedRef = 'DECISION_PLAYGROUND_ALPHA_8ed3f6_API_KEY'
+  const ui = setup(config([alpha]), { configured: [derivedRef] })
+  await nextTurn()
+  press(ui.settings, 'addProvider')
+  press(ui.settings, 'customApi')
+  change(ui.settings, 'dp-new-id', 'alpha')
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  assert.match(text(ui.settings()), /apiKeySaved/)
+  assert.equal(button(ui.settings(), 'clearCredential'), undefined)
+  assert.deepEqual(ui.unsets, [])
+})
+
+test('a unique new draft reports credential ownership rather than a duplicate ID', async () => {
+  const ref = 'DECISION_PLAYGROUND_GAMMA_be9d58_API_KEY'
+  const ui = setup(config([alpha]), { configured: [ref] })
+  await nextTurn()
+  press(ui.settings, 'addProvider')
+  press(ui.settings, 'customApi')
+  change(ui.settings, 'dp-new-id', 'gamma')
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  const staleClear = button(ui.settings(), 'clearCredential')
+  assert.ok(staleClear && !staleClear.props.disabled)
+  ui.publish(config([{ ...alpha, credentialRef: ref }]))
+  click(staleClear, 'stale unique-draft clear')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [])
+  assert.match(text(ui.settings()), /credentialRefChanged/)
+  assert.doesNotMatch(text(ui.settings()), /duplicateId/)
+})
+
+test('explicit clear rechecks other saved rows and allows the clear after they stop using the reference', async () => {
+  const sharedBeta = { ...beta, credentialRef: alpha.credentialRef }
+  const ui = setup(config([alpha, sharedBeta]), { configured: [alpha.credentialRef] })
+  await nextTurn()
+  edit(ui.settings, 'Alpha')
+  press(ui.settings, 'clearCredential')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [])
+  assert.match(text(ui.settings()), /credentialRefChanged/)
+
+  ui.publish(config([alpha, beta]))
+  press(ui.settings, 'clearCredential')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [alpha.credentialRef])
+})
+
+test('credential status includes the 65th reference and permits clearing it', async () => {
+  const providers = Array.from({ length: 65 }, (_, i) => provider(`p${i + 1}`, `Provider ${i + 1}`))
+  const last = providers.at(-1)
+  const ui = setup(config(providers), { configured: [last.credentialRef] })
+  await nextTurn()
+  assert.ok(ui.descriptions.every((batch) => batch.length <= 64))
+  assert.deepEqual(new Set(ui.descriptions.flat()), new Set(providers.map(({ credentialRef }) => credentialRef)))
+  assert.match(text(row(ui.settings(), last.displayName)), /credStored/)
+  edit(ui.settings, last.displayName)
+  press(ui.settings, 'clearCredential')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [last.credentialRef])
+  ui.settings() // Commit the post-clear render and let its describe effect settle.
+  await nextTurn()
+  assert.match(text(row(ui.settings(), last.displayName)), /credUnset/)
+})
+
+for (const stage of ['configuration', 'credential']) {
+  test(`ordinary draft edits during ${stage} save preserve an independent credential failure`, async () => {
+    const gate = deferred()
+    const ui = setup(config([alpha]), {
+      beforeMutate: stage === 'configuration' ? () => gate.promise : undefined,
+      beforeSet: stage === 'configuration' ? () => false : () => gate.promise
+    })
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-name', 'Submitted Alpha')
+    change(ui.settings, 'dp-secret', 'staged-key')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.sets.length, stage === 'configuration' ? 0 : 1)
+    change(ui.settings, 'dp-name', 'Later Alpha')
+    gate.resolve(stage === 'configuration')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key']])
+    assert.equal(ui.value().providers[0].displayName, 'Submitted Alpha')
+    assert.equal(field(ui.settings, 'dp-name'), 'Later Alpha')
+    assert.equal(field(ui.settings, 'dp-secret'), 'staged-key')
+    assert.ok(byId(ui.settings(), 'dp-retry-credential-save'))
+  })
+}
+
+for (const editWhen of ['before retry', 'during retry', 'never']) {
+  test(`credential retry respects configuration edits (${editWhen})`, async () => {
+    const gate = deferred()
+    let attempts = 0
+    const ui = setup(config([alpha]), { beforeSet: () => ++attempts === 1 ? false : gate.promise })
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-name', 'Submitted Alpha')
+    change(ui.settings, 'dp-secret', 'staged-key')
+    press(ui.settings, 'save')
+    await nextTurn()
+    if (editWhen === 'before retry') change(ui.settings, 'dp-name', 'Later Alpha')
+    pressId(ui.settings, 'dp-retry-credential-save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key'], [alpha.credentialRef, 'staged-key']])
+    if (editWhen === 'during retry') change(ui.settings, 'dp-name', 'Later Alpha')
+    gate.resolve(true)
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.value().providers[0].displayName, 'Submitted Alpha')
+    assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+    if (editWhen === 'never') {
+      assert.equal(field(ui.settings, 'dp-name'), undefined)
+    } else {
+      assert.equal(field(ui.settings, 'dp-name'), 'Later Alpha')
+      assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+      press(ui.settings, 'save')
+      await nextTurn()
+      assert.equal(ui.value().providers[0].displayName, 'Later Alpha')
+      assert.equal(ui.sets.length, 2)
+    }
+  })
+}
+
+for (const externalChange of ['remove', 'replace', 'change reference', 'after final write starts', 'none']) {
+  test(`Clef validates the target between credential writes (${externalChange})`, async () => {
+    const clef = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+    const gate = deferred()
+    const delayedRef = externalChange === 'after final write starts' ? clef.extraCredentialRef : clef.credentialRef
+    const ui = setup(config([clef, beta]), { beforeSet: (ref) => ref === delayedRef ? gate.promise : true })
+    edit(ui.settings, clef.displayName)
+    change(ui.settings, 'dp-secret', 'staged-token')
+    change(ui.settings, 'dp-account', 'staged-account')
+    press(ui.settings, 'save')
+    await nextTurn()
+    const firstWrite = [clef.credentialRef, 'staged-token']
+    const bothWrites = [firstWrite, [clef.extraCredentialRef, 'staged-account']]
+    const started = externalChange === 'after final write starts' ? bothWrites : [firstWrite]
+    assert.deepEqual(ui.sets, started)
+    const saved = ui.value()
+    const target = saved.providers[0]
+    if (externalChange === 'remove' || externalChange === 'after final write starts') ui.publish(config([beta]))
+    if (externalChange === 'replace') ui.publish({ ...saved, providers: [{ ...target, baseUrl: 'https://replacement.invalid' }, beta] })
+    if (externalChange === 'change reference') ui.publish({ ...saved, providers: [{ ...target, extraCredentialRef: 'TEST_OTHER_ACCOUNT' }, beta] })
+    gate.resolve(true)
+    await nextTurn()
+    if (externalChange === 'none') {
+      assert.deepEqual(ui.sets, bothWrites)
+      assert.match(text(ui.settings()), /globalSaved/)
+    } else {
+      assert.deepEqual(ui.sets, started)
+      assert.match(text(ui.settings()), /providerChanged|credentialRefChanged/)
+      assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+    }
+  })
+}
+
+test('a successful old request does not remember its model for a replacement endpoint', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2')
+  const gate = deferred()
+  const requests = []
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1' }), {
+    run: (_channel, _route, request) => { requests.push(request); return gate.promise }
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  change(panel, 'dp-q-0-instructions', 'Test the selected model')
+  pressId(panel, 'dp-run-submit')
+  assert.equal(requests[0]?.model, 'm2')
+  const latest = config([{ ...active, baseUrl: 'https://replacement.invalid' }, beta], 'alpha', { alpha: 'm1', beta: 'new' })
+  ui.publish(latest)
+  gate.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  assert.deepEqual(ui.value(), latest)
+  assert.equal(ui.mutations.length, 0)
+})
+
+for (const outcome of ['pending', 'rejected']) {
+  test(`a successful answer is visible and runnable while model memory is ${outcome}`, async () => {
+    const active = provider('alpha', 'Alpha', 'm1', 'm2')
+    const memory = Promise.withResolvers()
+    const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+      beforeMutate: () => memory.promise,
+      run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+    })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'm2')
+    change(panel, 'dp-q-0-instructions', 'Ready?')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+
+    let result = resultProps(panel)
+    assert.equal(result.running, false)
+    assert.equal(result.run.value.answers[0].noul, 0.5)
+    assert.equal(byId(panel(), 'dp-run-submit').props['aria-busy'], false)
+    assert.equal(text(byId(panel(), 'dp-run-submit')), 'run')
+
+    if (outcome === 'rejected') {
+      memory.reject(new Error('best-effort memory failed'))
+      await nextTurn()
+      result = resultProps(panel)
+      assert.equal(result.running, false)
+      assert.equal(result.run.value.answers[0].noul, 0.5)
+      assert.equal(ui.value().defaultModels.alpha, 'm1')
+    }
+  })
+}
+
+test('a later successful model is remembered after the earlier memory write settles', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const firstWrite = Promise.withResolvers()
+  const requestedModels = []
+  const writeAttempts = []
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    beforeMutate: (ops) => {
+      writeAttempts.push(ops[0].value.alpha)
+      return writeAttempts.length === 1 ? firstWrite.promise : true
+    },
+    run: async (_channel, _route, request) => {
+      requestedModels.push(request.model)
+      return { ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } }
+    }
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(writeAttempts, ['m2'])
+
+  change(panel, 'dp-run-model', 'm3')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.equal(resultProps(panel).running, false)
+  assert.equal(resultProps(panel).run.value.answers[0].noul, 0.5)
+  assert.equal(byId(panel(), 'dp-run-submit').props['aria-busy'], false)
+  firstWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(requestedModels, ['m2', 'm3'])
+  assert.deepEqual(writeAttempts, ['m2', 'm3'])
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+})
+
+test('deleting and recreating an identical provider expires its old model memory', async () => {
+  const alphaModels = provider('alpha', 'Alpha', 'm1', 'm2')
+  const betaModels = provider('beta', 'Beta', 'b1')
+  const initial = config([alphaModels, betaModels], 'alpha', { alpha: 'm1', beta: 'b1' })
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(initial, {
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(ops[0].value.alpha)
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  ui.publish({ ...initial, providers: [betaModels] })
+  panel()
+  ui.publish({ ...initial, providers: [provider('alpha', 'Alpha', 'm1', 'm2'), betaModels] })
+  panel()
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, [])
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+})
+
+test('rerenders and content-equal saves preserve a provider row lifecycle', async () => {
+  const alphaModels = provider('alpha', 'Alpha', 'm1', 'm2')
+  const betaModels = provider('beta', 'Beta', 'b1')
+  const initial = config([alphaModels, betaModels], 'alpha', { alpha: 'm1', beta: 'b1' })
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(initial, {
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(ops[0].value.alpha)
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  panel()
+  panel()
+  ui.publish({ ...initial, providers: [provider('alpha', 'Alpha', 'm1', 'm2'), provider('beta', 'Beta', 'b1')] })
+  panel()
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, ['m2'])
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+})
+
+test('an older queued memory write cannot overwrite the latest successful generation', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1', beta: 'new' }), {
+    queued: true,
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(ops[0].value.alpha)
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  change(panel, 'dp-run-model', 'm3')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, ['m3'])
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  assert.equal(ui.value().defaultProvider, 'beta')
+})
+
+test('queued model memories for different providers both commit', async () => {
+  const alphaModels = provider('alpha', 'Alpha', 'a1', 'a2')
+  const betaModels = provider('beta', 'Beta', 'b1', 'b2')
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(config([alphaModels, betaModels], 'alpha', { alpha: 'a1', beta: 'b1' }), {
+    queued: true,
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(structuredClone(ops[0].value))
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'a2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  change(panel, 'dp-run-provider', 'beta')
+  change(panel, 'dp-run-model', 'b2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, [{ alpha: 'a2', beta: 'b1' }, { alpha: 'a2', beta: 'b2' }])
+  assert.deepEqual(ui.value().defaultModels, { alpha: 'a2', beta: 'b2' })
+  assert.equal(ui.value().defaultProvider, 'beta')
+})
+
+test('interleaved providers and a third Alpha success keep only each provider\'s latest model', async () => {
+  const alphaModels = provider('alpha', 'Alpha', 'a1', 'a2', 'a3', 'a4')
+  const betaModels = provider('beta', 'Beta', 'b1', 'b2', 'b3')
+  const globalWrite = Promise.withResolvers()
+  const memoryAttempts = []
+  let writes = 0
+  const ui = setup(config([alphaModels, betaModels], 'alpha', { alpha: 'a1', beta: 'b1' }), {
+    queued: true,
+    beforeMutate: (ops) => {
+      if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(structuredClone(ops[0].value))
+      return ++writes === 1 ? globalWrite.promise : true
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  for (const [providerId, model] of [['alpha', 'a2'], ['beta', 'b2'], ['alpha', 'a3'], ['beta', 'b3'], ['alpha', 'a4']]) {
+    change(panel, 'dp-run-provider', providerId)
+    change(panel, 'dp-run-model', model)
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+  }
+  globalWrite.resolve(true)
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(memoryAttempts, [{ alpha: 'a1', beta: 'b3' }, { alpha: 'a4', beta: 'b3' }])
+  assert.deepEqual(ui.value().defaultModels, { alpha: 'a4', beta: 'b3' })
+  assert.equal(ui.value().defaultProvider, 'beta')
+})
+
+for (const outcome of ['failure', 'cancellation']) {
+  test(`${outcome} does not advance a provider's successful memory generation`, async () => {
+    const alphaModels = provider('alpha', 'Alpha', 'a1', 'a2', 'a3')
+    const betaModels = provider('beta', 'Beta', 'b1')
+    const globalWrite = Promise.withResolvers()
+    const memoryAttempts = []
+    let writes = 0
+    const ui = setup(config([alphaModels, betaModels], 'alpha', { alpha: 'a1', beta: 'b1' }), {
+      queued: true,
+      beforeMutate: (ops) => {
+        if (ops[0].path[0] === 'defaultModels') memoryAttempts.push(ops[0].value.alpha)
+        return ++writes === 1 ? globalWrite.promise : true
+      },
+      run: (_channel, _route, request, signal) => {
+        if (request.model === 'a2') return Promise.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+        if (outcome === 'failure') return Promise.resolve({ ok: false, error: { code: 'bad-config', message: 'invalid', details: {} } })
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }))
+      }
+    })
+    change(ui.settings, 'dp-default-provider', 'beta')
+    await nextTurn()
+    const panel = ui.panel()
+    change(panel, 'dp-q-0-instructions', 'Ready?')
+    change(panel, 'dp-run-model', 'a2')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    change(panel, 'dp-run-model', 'a3')
+    pressId(panel, 'dp-run-submit')
+    if (outcome === 'cancellation') pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    assert.equal(resultProps(panel).run.error.code, outcome === 'failure' ? 'bad-config' : 'cancelled')
+    globalWrite.resolve(true)
+    await nextTurn()
+    await nextTurn()
+    assert.deepEqual(memoryAttempts, ['a2'])
+    assert.equal(ui.value().defaultModels.alpha, 'a2')
+  })
+}
+
+test('a successful run still writes a legal model already equal to the saved default', async () => {
+  const ui = setup(config([alpha], 'alpha', { alpha: 'old' }), {
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.mutations[0], [{ op: 'set', path: ['defaultModels'], value: { alpha: 'old' } }])
+  assert.equal(ui.value().defaultModels.alpha, 'old')
+})
+
+test('an external default model update during a run is not overwritten when the run succeeds', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const pending = Promise.withResolvers()
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1', beta: 'b1' }), { run: () => pending.promise })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  // A legitimate external update moves the default while the request is in flight.
+  ui.publish(config([active, beta], 'alpha', { alpha: 'm3', beta: 'b1' }))
+  pending.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  await nextTurn()
+  // The answer stays visible immediately; the stale memory write must not run.
+  assert.equal(resultProps(panel).run.value.answers[0].noul, 0.5)
+  assert.equal(ui.mutations.length, 0)
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  // A newer run starts from the external value and still remembers its model.
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value.alpha), ['m2'])
+})
+
+test('an older panel run that settles after a newer one does not rewrite the default model', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const older = Promise.withResolvers()
+  const newer = Promise.withResolvers()
+  const requested = []
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    run: (_channel, _route, request) => {
+      requested.push(request.model)
+      return request.model === 'm2' ? older.promise : newer.promise
+    }
+  })
+  const panelA = ui.panel()
+  const panelB = ui.panel()
+  change(panelA, 'dp-q-0-instructions', 'Ready?')
+  change(panelA, 'dp-run-model', 'm2')
+  change(panelB, 'dp-q-0-instructions', 'Ready?')
+  change(panelB, 'dp-run-model', 'm3')
+  pressId(panelA, 'dp-run-submit')
+  pressId(panelB, 'dp-run-submit')
+  assert.deepEqual(requested, ['m2', 'm3'])
+  // The newer request settles first and remembers m3.
+  newer.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.7 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  // The older request settles later; its stale memory write must be skipped.
+  older.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.3 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value.alpha), ['m3'])
+  // Both panels keep their own successful answers visible.
+  assert.equal(resultProps(panelA).run.value.answers[0].noul, 0.3)
+  assert.equal(resultProps(panelB).run.value.answers[0].noul, 0.7)
+})
+
+test('two panel runs settling in start order remember the newer model', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const older = Promise.withResolvers()
+  const newer = Promise.withResolvers()
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    run: (_channel, _route, request) => request.model === 'm2' ? older.promise : newer.promise
+  })
+  const panelA = ui.panel()
+  const panelB = ui.panel()
+  change(panelA, 'dp-q-0-instructions', 'Ready?')
+  change(panelA, 'dp-run-model', 'm2')
+  change(panelB, 'dp-q-0-instructions', 'Ready?')
+  change(panelB, 'dp-run-model', 'm3')
+  pressId(panelA, 'dp-run-submit')
+  pressId(panelB, 'dp-run-submit')
+  older.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.3 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+  newer.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.7 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value.alpha), ['m2', 'm3'])
+})
+
+test('an external default model round trip during a run is not mistaken for an untouched default', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const pending = Promise.withResolvers()
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1', beta: 'b1' }), { queued: true, run: () => pending.promise })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  // An external writer moves the default away and back while the request is in flight.
+  await ui.form.mutate([{ op: 'set', path: ['defaultModels'], value: { alpha: 'm3', beta: 'b1' } }])
+  await ui.form.mutate([{ op: 'set', path: ['defaultModels'], value: { alpha: 'm1', beta: 'b1' } }])
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+  pending.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(resultProps(panel).run.value.answers[0].noul, 0.5)
+  // The equal final value hides the round trip from a pure value compare; the run must not write.
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+})
+
+test('an external write equal to the remembered value is not mistaken for the layer\'s own write', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const pending = Promise.withResolvers()
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    queued: true,
+    run: (_channel, _route, request) => request.model === 'm3'
+      ? pending.promise
+      : Promise.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  // The coordination layer's own write landed: the default is m2.
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+  assert.equal(ui.mutations.length, 1)
+  // A newer run starts; an external write lands on that same value while it is in flight.
+  change(panel, 'dp-run-model', 'm3')
+  pressId(panel, 'dp-run-submit')
+  await ui.form.mutate([{ op: 'set', path: ['defaultModels'], value: { alpha: 'm2' } }])
+  assert.equal(ui.mutations.length, 2)
+  pending.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.7 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(resultProps(panel).run.value.answers[0].noul, 0.7)
+  // Same value, different origin: the newer run must not overwrite the external write.
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+})
+
+test('an unrelated external write during a run conservatively skips memory and the next run heals', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2')
+  const pending = Promise.withResolvers()
+  const initial = { ...config([active], 'alpha', { alpha: 'm1' }), timeoutMs: 30000 }
+  const ui = setup(initial, { queued: true, run: () => pending.promise })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  // An external write that never touches defaultModels still advances the revision.
+  await ui.form.mutate([{ op: 'set', path: ['timeoutMs'], value: 41000 }])
+  pending.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  await nextTurn()
+  // Best-effort boundary: an unexplained revision, even from an unrelated field, makes this
+  // run skip its memory write rather than risk overwriting an external update.
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+  assert.equal(ui.value().timeoutMs, 41000)
+  // The next successful run starts from the fresh snapshot and remembers normally.
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm2')
+  assert.equal(ui.mutations.length, 2)
+})
+
+test('a refused model memory write neither commits nor blocks the next successful run', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  let refused = false
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    queued: true,
+    beforeMutate: () => {
+      if (refused) return true
+      refused = true
+      return false
+    },
+    run: async () => ({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  change(panel, 'dp-run-model', 'm2')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.value().defaultModels.alpha, 'm1')
+  change(panel, 'dp-run-model', 'm3')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+})
+
+test('queued panels settling out of order still keep the newer run\'s model', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2', 'm3')
+  const older = Promise.withResolvers()
+  const newer = Promise.withResolvers()
+  const ui = setup(config([active], 'alpha', { alpha: 'm1' }), {
+    queued: true,
+    run: (_channel, _route, request) => request.model === 'm2' ? older.promise : newer.promise
+  })
+  const panelA = ui.panel()
+  const panelB = ui.panel()
+  change(panelA, 'dp-q-0-instructions', 'Ready?')
+  change(panelA, 'dp-run-model', 'm2')
+  change(panelB, 'dp-q-0-instructions', 'Ready?')
+  change(panelB, 'dp-run-model', 'm3')
+  pressId(panelA, 'dp-run-submit')
+  pressId(panelB, 'dp-run-submit')
+  newer.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.7 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  older.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.3 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.value().defaultModels.alpha, 'm3')
+  assert.deepEqual(ui.mutations.map(([op]) => op.value.alpha), ['m3'])
+  assert.equal(resultProps(panelA).run.value.answers[0].noul, 0.3)
+  assert.equal(resultProps(panelB).run.value.answers[0].noul, 0.7)
+})
+
+test('a failed adjacent run keeps its failure state and does not schedule model memory', async () => {
+  const ui = setup(config([alpha]), {
+    run: async () => ({ ok: false, error: { code: 'bad-config', message: 'invalid', details: {} } })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.equal(resultProps(panel).running, false)
+  assert.equal(resultProps(panel).run.error.code, 'bad-config')
+  assert.equal(byId(panel(), 'dp-run-submit').props['aria-busy'], false)
+  assert.equal(ui.mutations.length, 0)
+})
+
+test('cancelling an adjacent run still surfaces cancellation and ends the running state', async () => {
+  const ui = setup(config([alpha]), {
+    run: (_channel, _route, _request, signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    })
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  pressId(panel, 'dp-run-submit')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.equal(resultProps(panel).running, false)
+  assert.equal(resultProps(panel).run.error.code, 'cancelled')
+  assert.equal(byId(panel(), 'dp-run-submit').props['aria-busy'], false)
+  assert.equal(ui.mutations.length, 0)
+})
+
+for (const action of ['global default', 'clear credential']) {
+  test(`${action} reports success while an editor is open and clears it on cancel`, async () => {
+    const ui = setup(config([alpha, beta]), { configured: [alpha.credentialRef] })
+    await nextTurn()
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-name', 'Alpha draft')
+    const notice = action === 'global default' ? /globalSaved/ : /credentialCleared/
+    if (action === 'global default') change(ui.settings, 'dp-default-provider', 'beta')
+    else press(ui.settings, 'clearCredential')
+    await nextTurn()
+    if (action === 'global default') assert.equal(ui.value().defaultProvider, 'beta')
+    else assert.deepEqual(ui.unsets, [alpha.credentialRef])
+    assert.equal(field(ui.settings, 'dp-name'), 'Alpha draft')
+    assert.match(text(ui.settings()), notice)
+    press(ui.settings, 'cancel')
+    assert.doesNotMatch(text(ui.settings()), notice)
+  })
+}
+
+test('clearing a saved credential reports success while preserving a newly staged key', async () => {
+  const gate = deferred()
+  const ui = setup(config([alpha, beta]), { configured: [alpha.credentialRef], beforeUnset: () => gate.promise })
+  await nextTurn()
+  assert.match(text(row(ui.settings(), 'Alpha')), /credStored/)
+  edit(ui.settings, 'Alpha')
+  press(ui.settings, 'clearCredential')
+  await nextTurn()
+  assert.deepEqual(ui.unsets, [alpha.credentialRef])
+  change(ui.settings, 'dp-secret', 'new-staged-key')
+  gate.resolve(true)
+  await nextTurn()
+  ui.settings()
+  await nextTurn()
+  assert.match(text(row(ui.settings(), 'Alpha')), /credUnset/)
+  assert.equal(field(ui.settings, 'dp-secret'), 'new-staged-key')
+  assert.deepEqual(ui.sets, [])
+  assert.match(text(ui.settings()), /credentialCleared/)
+  press(ui.settings, 'cancel')
+  assert.doesNotMatch(text(ui.settings()), /credentialCleared/)
+})
+
+test('credential retry closes an editor whose display name was restored to the saved value', async () => {
+  let attempts = 0
+  const ui = setup(config([alpha]), { beforeSet: () => ++attempts > 1 })
+  edit(ui.settings, 'Alpha')
+  change(ui.settings, 'dp-name', '  Alpha  ')
+  change(ui.settings, 'dp-secret', 'staged-key')
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(ui.value().providers[0].displayName, 'Alpha')
+  assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key']])
+  change(ui.settings, 'dp-name', 'Changed')
+  change(ui.settings, 'dp-name', '  Alpha  ')
+  pressId(ui.settings, 'dp-retry-credential-save')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.value().providers[0].displayName, 'Alpha')
+  assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key'], [alpha.credentialRef, 'staged-key']])
+  assert.equal(field(ui.settings, 'dp-name'), undefined)
+  assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+  assert.match(text(ui.settings()), /globalSaved/)
+})
+
+for (const scenario of ['', ' with an invalid draft', ' after restoring the original reference', ' after clearing the pending account']) {
+  test(`Clef retries only the newer account after token success${scenario}`, async () => {
+    const editName = scenario === ' with an invalid draft'
+    const replaceRef = scenario === ' after restoring the original reference'
+    const clearAccount = scenario === ' after clearing the pending account'
+    const clef = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+    const gate = deferred()
+    const initial = config([clef])
+    let writes = 0
+    const ui = setup(initial, { beforeSet: () => {
+      writes++
+      if (writes <= 2) return false
+      return writes === 4 ? gate.promise : true
+    } })
+    const token = [clef.credentialRef, 'staged-token']
+    const account = [clef.extraCredentialRef, 'staged-account']
+    const failed = () => byId(ui.settings(), 'dp-credential-save-failed')
+    edit(ui.settings, clef.displayName)
+    change(ui.settings, 'dp-secret', token[1])
+    change(ui.settings, 'dp-account', account[1])
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [token, account])
+    assert.match(text(failed()), /TEST_CLEF_TOKEN/)
+    assert.match(text(failed()), /TEST_CLEF_ACCOUNT/)
+    pressId(ui.settings, 'dp-retry-credential-save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [token, account, token, account])
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    change(ui.settings, 'dp-account', clearAccount ? '' : 'newer-account')
+    if (editName) change(ui.settings, 'dp-name', '')
+    const saved = ui.value()
+    if (replaceRef) {
+      assert.match(text(failed()), /TEST_CLEF_ACCOUNT/)
+      assert.doesNotMatch(text(failed()), /TEST_CLEF_TOKEN/)
+      ui.publish({ ...saved, providers: [{ ...saved.providers[0], extraCredentialRef: 'TEST_REPLACEMENT_ACCOUNT' }] })
+    }
+    gate.resolve(false)
+    await nextTurn()
+    if (replaceRef) {
+      assert.match(text(ui.settings()), /credentialRefChanged/)
+      assert.deepEqual(ui.sets, [token, account, token, account])
+      ui.publish(saved)
+    }
+    if (clearAccount) {
+      assert.equal(field(ui.settings, 'dp-account'), '')
+      assert.match(text(failed()), /TEST_CLEF_ACCOUNT/)
+      assert.doesNotMatch(text(failed()), /TEST_CLEF_TOKEN/)
+      assert.equal(byId(ui.settings(), 'dp-retry-credential-save')?.props.disabled, true)
+      assert.deepEqual(ui.sets, [token, account, token, account])
+      change(ui.settings, 'dp-account', 'newer-account')
+    }
+    assert.equal(field(ui.settings, 'dp-account'), 'newer-account')
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    assert.match(text(failed()), /TEST_CLEF_ACCOUNT/)
+    assert.doesNotMatch(text(failed()), /TEST_CLEF_TOKEN/)
+    pressId(ui.settings, 'dp-retry-credential-save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [token, account, token, account, [clef.extraCredentialRef, 'newer-account']])
+    assert.equal(failed(), undefined)
+    assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.value().providers[0].displayName, clef.displayName)
+    if (editName) {
+      assert.equal(field(ui.settings, 'dp-name'), '')
+      assert.equal(field(ui.settings, 'dp-account'), '')
+      assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+    }
+  })
+}
+
+for (const { scenario, beforeAccount, finalValue } of [
+  { scenario: 'edited while pending', finalValue: 'newer-account' },
+  { scenario: 'edited then restored while pending', finalValue: 'staged-account' },
+  { scenario: 'cleared while pending', finalValue: '' },
+  { scenario: 'edited before dispatch', beforeAccount: true, finalValue: 'newer-account' }
+]) {
+  for (const retry of [false, true]) {
+    const restored = finalValue === 'staged-account'
+    test(`Clef ${retry ? 'retry' : 'save'} ${restored ? 'does not resend' : 'keeps the unsaved value of'} Account ${scenario}`, async () => {
+      const clef = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+      const gate = deferred()
+      const token = [clef.credentialRef, 'staged-token']
+      const account = [clef.extraCredentialRef, 'staged-account']
+      const firstWrites = retry ? [token, account] : []
+      let writes = 0
+      const ui = setup(config([clef]), { beforeSet: () => {
+        writes++
+        if (writes <= firstWrites.length) return false
+        return writes === firstWrites.length + (beforeAccount ? 1 : 2) ? gate.promise : true
+      } })
+      edit(ui.settings, clef.displayName)
+      change(ui.settings, 'dp-secret', token[1])
+      change(ui.settings, 'dp-account', account[1])
+      press(ui.settings, 'save')
+      await nextTurn()
+      if (retry) {
+        assert.deepEqual(ui.sets, firstWrites)
+        assert.match(text(byId(ui.settings(), 'dp-credential-save-failed')), /TEST_CLEF_TOKEN.*TEST_CLEF_ACCOUNT/)
+        pressId(ui.settings, 'dp-retry-credential-save')
+        await nextTurn()
+      }
+      const expectedWrites = beforeAccount ? [...firstWrites, token] : [...firstWrites, token, account]
+      assert.deepEqual(ui.sets, expectedWrites)
+      change(ui.settings, 'dp-account', 'intermediate-account')
+      change(ui.settings, 'dp-account', finalValue)
+      if (restored) change(ui.settings, 'dp-name', 'Later Clef')
+      gate.resolve(true)
+      await nextTurn()
+      assert.deepEqual(ui.sets, expectedWrites)
+      assert.equal(ui.mutations.length, 1)
+      assert.equal(field(ui.settings, 'dp-secret'), '')
+      if (!restored) assert.equal(field(ui.settings, 'dp-account'), finalValue)
+      const tree = ui.settings()
+      const failed = byId(tree, 'dp-credential-save-failed')
+      if (!restored) assert.match(text(tree), /credentialInputsUnsaved/)
+      assert.doesNotMatch(text(tree), /globalSaved/)
+      assert.deepEqual(ui.unsets, [])
+      if (retry && beforeAccount) {
+        assert.match(text(failed), /TEST_CLEF_ACCOUNT/)
+        assert.doesNotMatch(text(failed), /TEST_CLEF_TOKEN/)
+        pressId(ui.settings, 'dp-retry-credential-save')
+        await nextTurn()
+        assert.deepEqual(ui.sets, [...expectedWrites, [clef.extraCredentialRef, finalValue]])
+        assert.equal(ui.mutations.length, 1)
+      }
+      assert.equal(text(byId(ui.settings(), 'dp-credential-save-failed')), '')
+      assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+      if (restored) {
+        assert.equal(field(ui.settings, 'dp-name'), 'Later Clef')
+        press(ui.settings, 'save')
+        await nextTurn()
+        assert.equal(ui.value().providers[0].displayName, 'Later Clef')
+        assert.deepEqual(ui.sets, expectedWrites)
+      }
+    })
+  }
+}
+
+test('Clef save records the rejected Token before Account settles and can retry it after target drift', async () => {
+  const clef = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+  const gate = deferred()
+  const token = [clef.credentialRef, 'staged-token']
+  const account = [clef.extraCredentialRef, 'staged-account']
+  let writes = 0
+  const ui = setup(config([clef]), { beforeSet: () => {
+    writes++
+    if (writes === 1) return false
+    return writes === 2 ? gate.promise : true
+  } })
+  const failureText = () => text(byId(ui.settings(), 'dp-credential-save-failed'))
+  edit(ui.settings, clef.displayName)
+  change(ui.settings, 'dp-secret', token[1])
+  change(ui.settings, 'dp-account', account[1])
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.sets, [token, account])
+  const whileAccountPending = failureText()
+  const saved = ui.value()
+  ui.publish({ ...saved, providers: [{ ...saved.providers[0], extraCredentialRef: 'TEST_REPLACEMENT_ACCOUNT' }] })
+  gate.resolve(true)
+  await nextTurn()
+  assert.match(text(ui.settings()), /credentialRefChanged/)
+  const driftedRetry = byId(ui.settings(), 'dp-retry-credential-save')
+  if (driftedRetry && !driftedRetry.props.disabled) {
+    click(driftedRetry)
+    await nextTurn()
+  }
+  assert.deepEqual(ui.sets, [token, account])
+  ui.publish(saved)
+  assert.equal(field(ui.settings, 'dp-secret'), token[1])
+  assert.equal(field(ui.settings, 'dp-account'), '')
+  assert.match(failureText(), /TEST_CLEF_TOKEN/, 'Token failure must survive target drift')
+  assert.doesNotMatch(failureText(), /TEST_CLEF_ACCOUNT/)
+  pressId(ui.settings, 'dp-retry-credential-save')
+  await nextTurn()
+  assert.deepEqual(ui.sets, [token, account, token])
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+  assert.equal(failureText(), '')
+  assert.match(whileAccountPending, /TEST_CLEF_TOKEN/, 'Token rejection must appear while Account is pending')
+  assert.doesNotMatch(whileAccountPending, /TEST_CLEF_ACCOUNT/)
+})
+
+const clefForRetry = { ...provider('clef-local', 'Clef local', 'one'), kind: 'clef', credentialRef: 'TEST_CLEF_TOKEN', extraCredentialRef: 'TEST_CLEF_ACCOUNT' }
+const clefToken = [clefForRetry.credentialRef, 'staged-token']
+const clefAccount = [clefForRetry.extraCredentialRef, 'staged-account']
+
+function submitClefCredentials(ui) {
+  edit(ui.settings, clefForRetry.displayName)
+  change(ui.settings, 'dp-secret', clefToken[1])
+  change(ui.settings, 'dp-account', clefAccount[1])
+  press(ui.settings, 'save')
+}
+
+for (const retry of [false, true]) {
+  test(`Clef ${retry ? 'retry' : 'save'} preserves a new Token entered while Account is pending`, async () => {
+    const gate = deferred()
+    const initialWrites = retry ? [clefToken, clefAccount] : []
+    let writes = 0
+    const ui = setup(config([clefForRetry]), { beforeSet: () => {
+      writes++
+      if (writes <= initialWrites.length) return false
+      return writes === initialWrites.length + 2 ? gate.promise : true
+    } })
+    submitClefCredentials(ui)
+    await nextTurn()
+    if (retry) {
+      assert.deepEqual(ui.sets, initialWrites)
+      pressId(ui.settings, 'dp-retry-credential-save')
+      await nextTurn()
+    }
+    const expected = [...initialWrites, clefToken, clefAccount]
+    assert.deepEqual(ui.sets, expected)
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    change(ui.settings, 'dp-secret', 'new-token')
+    gate.resolve(true)
+    await nextTurn()
+    assert.deepEqual(ui.sets, expected)
+    assert.equal(field(ui.settings, 'dp-secret'), 'new-token')
+    assert.equal(field(ui.settings, 'dp-account'), '')
+    assert.match(text(ui.settings()), /credentialInputsUnsaved/)
+    assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+    assert.equal(byId(ui.settings(), 'dp-credential-save-failed'), undefined)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [...expected, [clefForRetry.credentialRef, 'new-token']])
+  })
+}
+
+for (const action of ['save', 'retry']) {
+  test(`Clef partial ${action} retains the earlier failure of an empty Account`, async () => {
+    let writes = 0
+    const ui = setup(config([clefForRetry]), { beforeSet: () => ++writes > 2 })
+    const retryId = 'dp-retry-credential-save'
+    const failed = () => text(byId(ui.settings(), 'dp-credential-save-failed'))
+    submitClefCredentials(ui)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount])
+    assert.match(failed(), /TEST_CLEF_TOKEN.*TEST_CLEF_ACCOUNT/)
+    change(ui.settings, 'dp-account', '')
+    if (action === 'save') press(ui.settings, 'save')
+    else pressId(ui.settings, retryId)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken])
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    assert.equal(field(ui.settings, 'dp-account'), '')
+    assert.match(failed(), /TEST_CLEF_ACCOUNT/)
+    assert.doesNotMatch(failed(), /TEST_CLEF_TOKEN/)
+    assert.equal(byId(ui.settings(), retryId)?.props.disabled, true)
+    change(ui.settings, 'dp-account', 'new-account')
+    const saved = ui.value()
+    ui.publish({ ...saved, providers: [{ ...saved.providers[0], extraCredentialRef: 'TEST_REPLACEMENT_ACCOUNT' }] })
+    pressId(ui.settings, retryId)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken])
+    assert.match(text(ui.settings()), /credentialRefChanged/)
+    ui.publish(saved)
+    assert.equal(field(ui.settings, 'dp-account'), 'new-account')
+    pressId(ui.settings, retryId)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount, clefToken, [clefForRetry.extraCredentialRef, 'new-account']])
+    assert.equal(ui.mutations.length, action === 'save' ? 2 : 1)
+    assert.deepEqual(ui.unsets, [])
+    assert.equal(byId(ui.settings(), retryId), undefined)
+    assert.equal(failed(), '')
+  })
+}
+
+for (const tokenFailed of [false, true]) {
+  test(`Clef save without credential inputs keeps ${tokenFailed ? 'both failures' : 'the sole failure'}`, async () => {
+    let writes = 0
+    const ui = setup(config([clefForRetry]), { beforeSet: () => {
+      writes++
+      return writes > 2 || (writes === 1 && !tokenFailed)
+    } })
+    const retryId = 'dp-retry-credential-save'
+    const failed = () => text(byId(ui.settings(), 'dp-credential-save-failed'))
+    submitClefCredentials(ui)
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount])
+    if (tokenFailed) change(ui.settings, 'dp-secret', '')
+    change(ui.settings, 'dp-account', '')
+    assert.equal(byId(ui.settings(), retryId)?.props.disabled, true)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.deepEqual(ui.sets, [clefToken, clefAccount])
+    assert.equal(ui.mutations.length, 2)
+    assert.equal(field(ui.settings, 'dp-secret'), '')
+    assert.equal(field(ui.settings, 'dp-account'), '')
+    assert.match(failed(), /TEST_CLEF_ACCOUNT/)
+    assert.equal(failed().includes(clefToken[0]), tokenFailed)
+    assert.equal(byId(ui.settings(), retryId)?.props.disabled, true)
+    assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+    assert.deepEqual(ui.unsets, [])
+  })
+}
+
+for (const [id, path, value] of [['dp-default-provider', 'defaultProvider', 'beta'], ['dp-timeout', 'timeoutMs', 19000]]) {
+  for (const action of ['open', 'switch', 'close']) {
+    for (const accepted of [false, true]) {
+      test(`global ${path} ${accepted ? 'success stays dismissed' : 'refusal remains visible'} after editor ${action}`, async () => {
+        const gate = deferred()
+        const initial = { ...config([alpha, beta]), timeoutMs: 18000 }
+        const ui = setup(initial, { beforeMutate: () => gate.promise })
+        if (action !== 'open') edit(ui.settings, 'Alpha')
+        change(ui.settings, id, String(value))
+        if (path === 'timeoutMs') byId(ui.settings(), id).props.onBlur({ target: { value: String(value) } })
+        await nextTurn()
+        assert.deepEqual(ui.mutations, [[{ op: 'set', path: [path], value }]])
+        if (action === 'close') press(ui.settings, 'cancel')
+        else {
+          edit(ui.settings, 'Beta')
+          change(ui.settings, 'dp-name', 'Beta draft')
+        }
+        assert.doesNotMatch(text(ui.settings()), /saveRefused|globalSaved/)
+        gate.resolve(accepted)
+        await nextTurn()
+        assert.deepEqual(ui.value(), accepted ? { ...initial, [path]: value } : initial)
+        assert.equal(field(ui.settings, 'dp-name'), action === 'close' ? undefined : 'Beta draft')
+        assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+        if (accepted) assert.doesNotMatch(text(ui.settings()), /saveRefused/)
+        else assert.match(text(ui.settings()), /saveRefused/)
+      })
+    }
+  }
+}
+
+for (const action of ['stay', 'switch']) {
+  test(`provider save refusal preserves credential recovery for the same target (${action})`, async () => {
+    const gate = deferred()
+    let mutations = 0
+    let writes = 0
+    const ui = setup(config([alpha, beta]), {
+      beforeMutate: () => ++mutations === 2 ? gate.promise : true,
+      beforeSet: () => ++writes > 1
+    })
+    const failed = () => byId(ui.settings(), 'dp-credential-save-failed')
+    const retry = 'dp-retry-credential-save'
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-name', 'Saved Alpha')
+    change(ui.settings, 'dp-secret', 'staged-key')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.match(text(failed()), /TEST_ALPHA_KEY/)
+    change(ui.settings, 'dp-name', 'Unsaved Alpha')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 2)
+    if (action === 'switch') {
+      edit(ui.settings, 'Beta')
+      change(ui.settings, 'dp-secret', 'beta-draft')
+    }
+    gate.resolve(false)
+    await nextTurn()
+    assert.equal(ui.value().providers[0].displayName, 'Saved Alpha')
+    assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key']])
+    if (action === 'switch') {
+      assert.equal(field(ui.settings, 'dp-name'), 'Beta')
+      assert.equal(field(ui.settings, 'dp-secret'), 'beta-draft')
+      assert.doesNotMatch(text(ui.settings()), /saveRefused/)
+      assert.equal(failed(), undefined)
+      assert.equal(byId(ui.settings(), retry), undefined)
+    } else {
+      assert.equal(field(ui.settings, 'dp-name'), 'Unsaved Alpha')
+      assert.equal(field(ui.settings, 'dp-secret'), 'staged-key')
+      assert.match(text(ui.settings()), /saveRefused/)
+      assert.match(text(failed()), /TEST_ALPHA_KEY/)
+      pressId(ui.settings, retry)
+      await nextTurn()
+      assert.deepEqual(ui.sets, [[alpha.credentialRef, 'staged-key'], [alpha.credentialRef, 'staged-key']])
+      assert.equal(ui.mutations.length, 2)
+      assert.equal(field(ui.settings, 'dp-name'), 'Unsaved Alpha')
+      assert.equal(field(ui.settings, 'dp-secret'), '')
+      assert.equal(failed(), undefined)
+      assert.equal(byId(ui.settings(), retry), undefined)
+    }
+  })
+}
