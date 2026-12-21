@@ -21,6 +21,7 @@
  * settings page can edit them in place instead of restarting the plugin.
  */
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import z from "@deepseek-ai/schemastery";
 
 export const inject = ["credentials", "configEditor", "tools"];
@@ -493,7 +494,8 @@ export function validateProvider(spec) {
  * - write gate: the config editor resolves every candidate write through this
  *   fiber's `internal/config` waterfall before it persists the profile patch, so a
  *   candidate with an empty, malformed or repeated id is refused there
- *   (`validateProviderList`). The schema itself stays permissive on purpose:
+ *   (`validateProviderList`). Disabling Agent access alone is always available.
+ *   The schema itself stays permissive on purpose:
  *   cordis validates the stored config through the same schema at activation, and a
  *   hard schema failure would take the whole plugin down instead of the one row.
  *   This listener only exists while this instance runs, so a duplicate that is
@@ -513,6 +515,11 @@ export function apply(ctx, config) {
 	ctx.on("internal/config", (fiber, next) => {
 		const candidate = next();
 		if (fiber !== ctx.fiber) return candidate;
+		// Allow the safety switch to close even when legacy rows require repair.
+		// Compare unwrapped fields because the effective config carries live references.
+		if (readField(candidate.agentCallsEnabled) === false && readField(config.agentCallsEnabled) !== false
+			&& ["providers", "defaultProvider", "defaultModels", "timeoutMs"].every((key) =>
+				isDeepStrictEqual(readField(candidate[key]), readField(config[key])))) return candidate;
 		const problem = validateProviderList(readProviders(candidate), readProviders(config));
 		if (problem !== undefined) throw new Error(`${ENTRY_ID}: ${problem}`);
 		return candidate;
@@ -1065,8 +1072,8 @@ export function retryDecision(input) {
  * envelope `{ success, result: { answers, usage } }`. Every requested question
  * yields one entry in request order (an unanswered question becomes `{id, type}`
  * only), then any answer the provider added for an unrequested id is appended.
- * Missing optional fields stay absent; `score` probabilities/legend keys are
- * normalized to strings so a renderer can index them.
+ * Missing optional fields stay absent. Requested questions own the answer type
+ * and the allowed keys of a Choice or Score distribution.
  * @param {unknown} payload - parsed provider body.
  * @param {object[]} questions - the requested questions.
  * @returns {{answers: object[], usage?: object}} normalized answers and passthrough usage.
@@ -1098,26 +1105,38 @@ export function normalizeAnswers(payload, questions) {
 		// parsed provider body, not the prototype (R1 #9).
 		const raw = Object.hasOwn(answers, id) ? answers[id] : undefined;
 		const question = byId.get(id);
-		const type = isObject(raw) && QUESTION_TYPES.has(raw.type) ? raw.type : isObject(question) ? question.type : "noul";
+		const reportedType = isObject(raw) && QUESTION_TYPES.has(raw.type) ? raw.type : undefined;
+		const type = question?.type ?? reportedType ?? "noul";
 		if (!isObject(raw)) {
 			if (question !== undefined) normalized.push({ id, type });
 			continue;
 		}
 		const answer = { id, type };
-		if (typeof raw.choice === "string") answer.choice = raw.choice;
-		if (Number.isFinite(raw.score)) answer.score = raw.score;
-		if (typeof raw.noul === "number" && Number.isFinite(raw.noul)) answer.noul = raw.noul;
-		if (isObject(raw.probabilities)) {
+		if (reportedType !== undefined && reportedType !== type) {
+			normalized.push(answer);
+			continue;
+		}
+		const criteria = type === "choice" && isObject(question?.criteria) ? question.criteria : undefined;
+		const levels = type === "score" ? (question?.levels ?? question?.criteria) : undefined;
+		const allowsKey = (key) => {
+			if (criteria !== undefined) return Object.hasOwn(criteria, key);
+			if (Array.isArray(levels)) return /^(0|[1-9][0-9]*)$/.test(key) && Number(key) < levels.length;
+			return true;
+		};
+		if ((type === "choice" || question === undefined) && typeof raw.choice === "string" && allowsKey(raw.choice)) answer.choice = raw.choice;
+		if ((type === "score" || question === undefined) && isUnitInterval(raw.score)) answer.score = raw.score;
+		if ((type === "noul" || question === undefined) && isUnitInterval(raw.noul)) answer.noul = raw.noul;
+		if ((type !== "noul" || question === undefined) && isObject(raw.probabilities)) {
 			const probabilities = Object.create(null);
 			for (const [key, probability] of Object.entries(raw.probabilities)) {
-				if (typeof probability === "number" && Number.isFinite(probability)) probabilities[key] = probability;
+				if (allowsKey(key) && isUnitInterval(probability)) probabilities[key] = probability;
 			}
 			if (Object.keys(probabilities).length > 0) answer.probabilities = probabilities;
 		}
-		if (isObject(raw.legend)) {
+		if ((type === "score" || question === undefined) && isObject(raw.legend)) {
 			const legend = Object.create(null);
 			for (const [key, label] of Object.entries(raw.legend)) {
-				if (typeof label === "string") legend[key] = label;
+				if (allowsKey(key) && typeof label === "string") legend[key] = label;
 			}
 			if (Object.keys(legend).length > 0) answer.legend = legend;
 		}
@@ -1126,6 +1145,10 @@ export function normalizeAnswers(payload, questions) {
 	}
 	const usage = isObject(root.usage) ? root.usage : isObject(payload.usage) ? payload.usage : undefined;
 	return usage === undefined ? { answers: normalized } : { answers: normalized, usage };
+}
+
+function isUnitInterval(value) {
+	return Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
 /**
@@ -1491,7 +1514,10 @@ export async function runDecision(request, options = {}) {
 	const settings = isObject(options) ? options : {};
 	const signal = isAbortSignal(settings.signal) ? settings.signal : undefined;
 	if (signal !== undefined && signal.aborted === true) throw cancelledDecisionError();
-	const providers = dedupeProviders(settings.providers).providers;
+	const providers = dedupeProviders(settings.providers).providers.filter((row) => {
+		const id = providerIdOf(row);
+		return id !== undefined && PROVIDER_ID_PATTERN.test(id);
+	});
 	if (providers.length === 0) {
 		throw new DecisionError(DECISION_ERROR_CODES.badConfig, "No providers are configured");
 	}

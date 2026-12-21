@@ -220,7 +220,7 @@ test('cancel discards independent grant edits and recreating the same model requ
   assert.equal(agentSwitch(ui.settings).props.checked, true)
 })
 
-test('a refused Agent save keeps switch and checks staged for retry', async () => {
+test('a refused Agent save shows pending and effective access before retry commits the visible draft', async () => {
   let attempts = 0
   const ui = setup(config([alpha]), { beforeMutate: () => ++attempts > 1 })
   setAgentSwitch(ui.settings, true)
@@ -234,6 +234,10 @@ test('a refused Agent save keeps switch and checks staged for retry', async () =
   assert.equal(agentSwitch(ui.settings).props.disabled, false)
   assert.equal(agentBoxes(ui.settings)[0].props.disabled, false)
   assert.equal(agentSaveButton(ui.settings).props.disabled, false)
+  const currentStatus = byId(tree, 'dp-agent-retry-status')
+  assert.equal(text(currentStatus), 'agentEffectiveOff')
+  assert.equal(currentStatus.props.role, 'status')
+  assert.equal(text(byId(tree, 'dp-agent-check-0-0-effective')), 'agentEffectiveNotGranted')
   assert.match(text(ui.settings()), /saveRefused/)
   assert.ok([...elements(tree)].some((node) => node.props.id === 'dp-agent-feedback' && node.props.role === 'alert' && text(node) === 'saveRefused'))
   assert.deepEqual(ui.value().providers[0].models, alpha.models)
@@ -241,9 +245,12 @@ test('a refused Agent save keeps switch and checks staged for retry', async () =
   saveAgent(ui.settings)
   await nextTurn()
   assert.equal(ui.mutations.length, 2)
+  assert.deepEqual(ui.mutations[1], ui.mutations[0])
   assert.equal(ui.value().agentCallsEnabled, true)
   assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
   tree = ui.settings()
+  assert.equal(byId(tree, 'dp-agent-retry-status'), undefined)
+  assert.equal(byId(tree, 'dp-agent-check-0-0-effective'), undefined)
   assert.match(text(ui.settings()), /agentSaved/)
   assert.doesNotMatch(text(ui.settings()), /saveRefused/)
 })
@@ -282,6 +289,7 @@ test('cancel is disabled while an Agent save is pending and works after refusal'
   assert.equal(agentSaveButton(() => tree).props.disabled, false)
   assert.equal(agentSwitch(ui.settings).props.checked, true)
   assert.equal(agentBoxes(ui.settings)[0].props.checked, true)
+  assert.equal(text(byId(tree, 'dp-agent-retry-status')), 'agentEffectiveOff')
   cancelAgent(ui.settings)
   await nextTurn()
   tree = ui.settings()
@@ -289,6 +297,8 @@ test('cancel is disabled while an Agent save is pending and works after refusal'
   assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
   assert.equal(agentBoxes(ui.settings)[0].props.disabled, true)
   assert.doesNotMatch(text(tree), /saveRefused/)
+  assert.equal(byId(tree, 'dp-agent-retry-status'), undefined)
+  assert.equal(byId(tree, 'dp-agent-check-0-0-effective'), undefined)
   assert.equal(agentSaveButton(ui.settings).props.disabled, true)
   assert.equal(agentCancelButton(ui.settings).props.disabled, true)
   assert.equal(ui.mutations.length, 1)
@@ -300,6 +310,63 @@ test('cancel is disabled while an Agent save is pending and works after refusal'
   assert.equal(ui.value().agentCallsEnabled, true)
   assert.equal(ui.value().providers[0].models[0].agentEnabled, true)
   assert.match(text(ui.settings()), /agentSaved/)
+})
+
+test('after an Agent save rejection, later edits and save apply only the visible checks', async () => {
+  const multi = provider('multi', 'Multi', 'a', 'b')
+  const initial = { ...config([multi]), agentCallsEnabled: true }
+  let attempts = 0
+  const ui = setup(initial, { queued: true, beforeMutate: () => ++attempts > 1 })
+  const visibleChecks = () => agentBoxes(ui.settings).map((box) => box.props.checked)
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), initial)
+  assert.deepEqual(visibleChecks(), [true, false])
+  assert.equal(text(byId(ui.settings(), 'dp-agent-retry-status')), 'agentEffectiveOn')
+  assert.equal(text(byId(ui.settings(), 'dp-agent-check-0-0-effective')), 'agentEffectiveNotGranted')
+  setAgentCheck(ui.settings, 1, true)
+  assert.deepEqual(visibleChecks(), [true, true])
+  assert.equal(text(byId(ui.settings(), 'dp-agent-check-0-1-effective')), 'agentEffectiveNotGranted')
+  setAgentCheck(ui.settings, 0, false)
+  assert.deepEqual(visibleChecks(), [false, true])
+  assert.equal(byId(ui.settings(), 'dp-agent-check-0-0-effective'), undefined)
+  assert.equal(text(byId(ui.settings(), 'dp-agent-check-0-1-effective')), 'agentEffectiveNotGranted')
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.deepEqual(ui.hostValue(), {
+    ...initial, providers: [{ ...multi, models: [multi.models[0], { ...multi.models[1], agentEnabled: true }] }]
+  })
+  assert.deepEqual(visibleChecks(), [false, true])
+  assert.equal(byId(ui.settings(), 'dp-agent-retry-status'), undefined)
+  assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentSaved')
+})
+
+test('after a rejected Agent shutdown the visible draft can be reopened and edited', async () => {
+  const multi = provider('multi', 'Multi', 'a', 'b')
+  const initiallyGranted = [{ ...multi.models[0], agentEnabled: true }, multi.models[1]]
+  const initial = { ...config([{ ...multi, models: initiallyGranted }]), agentCallsEnabled: true }
+  let attempts = 0
+  const ui = setup(initial, { queued: true, beforeMutate: () => ++attempts > 1 })
+  setAgentSwitch(ui.settings, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue(), initial)
+  assert.equal(agentSwitch(ui.settings).props.checked, false)
+  assert.ok(agentBoxes(ui.settings).every((box) => box.props.disabled))
+  assert.equal(text(byId(ui.settings(), 'dp-agent-retry-status')), 'agentEffectiveOn')
+  setAgentSwitch(ui.settings, true)
+  setAgentCheck(ui.settings, 0, false)
+  setAgentCheck(ui.settings, 1, true)
+  assert.deepEqual(agentBoxes(ui.settings).map((box) => box.props.checked), [false, true])
+  assert.equal(text(byId(ui.settings(), 'dp-agent-check-0-0-effective')), 'agentEffectiveGranted')
+  assert.equal(text(byId(ui.settings(), 'dp-agent-check-0-1-effective')), 'agentEffectiveNotGranted')
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+  assert.deepEqual(ui.hostValue().providers[0].models, [multi.models[0], { ...multi.models[1], agentEnabled: true }])
+  assert.equal(byId(ui.settings(), 'dp-agent-retry-status'), undefined)
 })
 
 test('missing or explicit Agent call flag never grants a model and false keeps checks disabled', async () => {
@@ -2023,5 +2090,184 @@ for (const action of ['stay', 'switch']) {
       assert.equal(failed(), undefined)
       assert.equal(byId(ui.settings(), retry), undefined)
     }
+  })
+}
+
+const modelControl = (render, label, index) => [...elements(render())].find((node) => node.props['aria-label'] === `${label} ${index}`)
+function replaceEditorModel(render, index, id, label = id) {
+  const rowCount = [...elements(render())].filter((node) => node.props.title === 'removeModel').length
+  click(modelControl(render, 'removeModel', index))
+  press(render, 'addModel')
+  modelControl(render, 'modelId', rowCount).props.onChange({ target: { value: id } })
+  modelControl(render, 'modelName', rowCount).props.onChange({ target: { value: label } })
+}
+
+for (const defaultProvider of ['main', '']) {
+  test(`manual panel ignores an empty legacy provider ID (saved default: ${defaultProvider || 'none'})`, async () => {
+    const legacy = provider('', 'Legacy', 'shared')
+    const main = provider('main', 'Main', 'shared', 'second')
+    const initial = config([legacy, main], defaultProvider, { '': 'shared', main: 'second' })
+    const requests = []
+    const ui = setup(initial, { run: async (_channel, _route, request) => {
+      requests.push(request)
+      return { ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } }
+    } })
+    const panel = ui.panel()
+    const picker = byId(panel(), 'dp-run-provider')
+    assert.equal(picker.props.value, 'main')
+    assert.deepEqual([...elements(picker)].filter((node) => node.type === 'option').map(text), ['Main'])
+    assert.equal(field(panel, 'dp-run-model'), 'second')
+    change(panel, 'dp-q-0-instructions', 'Ready?')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['main', 'second']])
+    assert.equal(ui.hostValue().defaultModels.main, 'second')
+    assert.ok(row(ui.settings(), 'Legacy'))
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.deepEqual(ui.hostValue().providers, [main])
+  })
+}
+
+test('a panel with only invalid legacy provider IDs cannot send a request', async () => {
+  const providers = [provider('', 'Legacy', 'one'), provider('UPPER', 'Invalid', 'two')]
+  const requests = []
+  const ui = setup(config(providers, 'UPPER'), { run: async (...args) => { requests.push(args); return { ok: false } } })
+  const panel = ui.panel()
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  const submit = byId(panel(), 'dp-run-submit')
+  assert.equal(submit.props.disabled, true)
+  // Even a stale click must not let the Host infer a different provider.
+  submit.props.onClick()
+  await nextTurn()
+  assert.deepEqual(requests, [])
+  assert.deepEqual(ui.mutations, [])
+})
+
+test('saving a same-ID same-label replacement expires the staged Agent check', async () => {
+  const initial = { ...config([alpha, beta]), agentCallsEnabled: true }
+  const ui = setup(initial, { queued: true })
+  setAgentCheck(ui.settings, 0, true)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, false)
+  edit(ui.settings, 'Alpha')
+  replaceEditorModel(ui.settings, 1, 'old')
+  assert.deepEqual(agentBoxes(ui.settings).map((box) => box.props.checked), [true, false])
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.hostValue().providers[0].models, alpha.models)
+  assert.deepEqual(agentBoxes(ui.settings).map((box) => box.props.checked), [false, false])
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(ui.hostValue().providers[0].models, [{ ...alpha.models[0], agentEnabled: true }])
+})
+
+test('a seen external model removal cannot revive an expired grant draft when the catalog returns', async () => {
+  const multi = provider('multi', 'Multi', 'one', 'two')
+  const authorized = { ...multi, models: [{ ...multi.models[0], agentEnabled: true }, multi.models[1]] }
+  const initial = { ...config([authorized]), agentCallsEnabled: true }
+  const ui = setup(initial, { queued: true })
+  setAgentCheck(ui.settings, 1, true)
+  assert.deepEqual(agentBoxes(ui.settings).map((box) => box.props.checked), [true, true])
+  ui.publish({ ...initial, providers: [{ ...authorized, models: authorized.models.slice(0, 1) }] })
+  assert.match(text(byId(ui.settings(), 'dp-agent-feedback')), /agentDraftChanged/)
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  ui.publish(structuredClone(initial))
+  assert.deepEqual(agentBoxes(ui.settings).map((box) => box.props.checked), [true, false])
+  assert.equal(agentSaveButton(ui.settings).props.disabled, true)
+  assert.deepEqual(ui.mutations, [])
+  setAgentCheck(ui.settings, 1, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.ok(ui.hostValue().providers[0].models.every((model) => model.agentEnabled === true))
+})
+
+for (const changeKind of ['added', 'renamed ID']) {
+  test(`provider resave preserves a new grant after a model is ${changeKind === 'added' ? 'added' : 'given a new ID'} and credentials fail`, async () => {
+    let attempts = 0
+    const ui = setup({ ...config([alpha]), agentCallsEnabled: true }, {
+      queued: true, beforeSet: () => ++attempts > 1
+    })
+    edit(ui.settings, 'Alpha')
+    const index = changeKind === 'added' ? 2 : 1
+    if (changeKind === 'added') press(ui.settings, 'addModel')
+    modelControl(ui.settings, 'modelId', index).props.onChange({ target: { value: 'new-id' } })
+    change(ui.settings, 'dp-secret', 'synthetic-key')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.ok(byId(ui.settings(), 'dp-retry-credential-save'))
+    assert.deepEqual(ui.sets, [[alpha.credentialRef, 'synthetic-key']])
+    assert.equal(ui.hostValue().providers[0].models[index - 1].id, 'new-id')
+    assert.equal(agentBoxes(ui.settings)[index - 1].props.checked, false)
+    setAgentCheck(ui.settings, index - 1, true)
+    saveAgent(ui.settings)
+    await nextTurn()
+    assert.equal(ui.hostValue().providers[0].models[index - 1].agentEnabled, true)
+    change(ui.settings, 'dp-name', 'Alpha renamed')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.hostValue().providers[0].displayName, 'Alpha renamed')
+    assert.equal(ui.hostValue().providers[0].models[index - 1].agentEnabled, true)
+    assert.equal(agentBoxes(ui.settings)[index - 1].props.checked, true)
+    assert.match(text(ui.settings()), /globalSaved/)
+  })
+}
+
+test('successful credential retry retains an identical-looking model replacement until configuration is saved', async () => {
+  const authorized = { ...alpha, models: [{ ...alpha.models[0], agentEnabled: true }] }
+  let attempts = 0
+  const ui = setup({ ...config([authorized]), agentCallsEnabled: true }, {
+    queued: true, beforeSet: () => ++attempts > 1
+  })
+  edit(ui.settings, 'Alpha')
+  change(ui.settings, 'dp-secret', 'synthetic-key')
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.deepEqual(ui.hostValue().providers[0].models, authorized.models)
+  replaceEditorModel(ui.settings, 1, 'old')
+  pressId(ui.settings, 'dp-retry-credential-save')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.deepEqual(ui.sets, [[alpha.credentialRef, 'synthetic-key'], [alpha.credentialRef, 'synthetic-key']])
+  assert.deepEqual(ui.hostValue().providers[0].models, authorized.models)
+  assert.equal(byId(ui.settings(), 'dp-retry-credential-save'), undefined)
+  assert.equal(field(ui.settings, 'dp-name'), 'Alpha')
+  assert.match(text(ui.settings()), /credentialSavedDraftUnsaved/)
+  assert.doesNotMatch(text(ui.settings()), /globalSaved/)
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(ui.mutations.length, 2)
+  assert.equal(ui.sets.length, 2)
+  assert.deepEqual(ui.hostValue().providers[0].models, alpha.models)
+  assert.equal(agentBoxes(ui.settings)[0].props.checked, false)
+})
+
+for (const accepted of [true, false]) {
+  test(`a global Agent off write ${accepted ? 'preserves a legacy provider list' : 'displays the saved on state after refusal'}`, async () => {
+    const legacy = provider('', 'Legacy', 'invalid')
+    const duplicate = { ...alpha, displayName: 'Other Alpha' }
+    const authorized = { ...alpha, models: [{ ...alpha.models[0], agentEnabled: true }] }
+    const initial = { ...config([legacy, authorized, duplicate, beta], 'beta', { beta: 'new' }), agentCallsEnabled: true }
+    const ui = setup(initial, { queued: true, beforeMutate: (ops) => accepted || ops[0].path[0] !== 'agentCallsEnabled' })
+    setAgentSwitch(ui.settings, false)
+    saveAgent(ui.settings)
+    await nextTurn()
+    assert.deepEqual(ui.mutations, [[{ op: 'set', path: ['agentCallsEnabled'], value: false }]])
+    assert.deepEqual(ui.hostValue(), { ...initial, agentCallsEnabled: !accepted })
+    assert.equal(agentSwitch(ui.settings).props.checked, false)
+    const retryStatus = byId(ui.settings(), 'dp-agent-retry-status')
+    assert.equal(text(retryStatus), accepted ? '' : 'agentEffectiveOn')
+    assert.deepEqual(agentBoxes(ui.settings).map((box) => box.props.checked), [false, true, false, false])
+    const feedback = byId(ui.settings(), 'dp-agent-feedback')
+    assert.equal(text(feedback), accepted ? 'agentSaved' : 'saveRefused')
+    // An unrelated ordinary write is still rejected against the invalid catalog.
+    const timeout = byId(ui.settings(), 'dp-timeout')
+    timeout.props.onFocus?.({ target: { value: timeout.props.value } })
+    change(ui.settings, 'dp-timeout', '19000')
+    byId(ui.settings(), 'dp-timeout').props.onBlur({ target: { value: '19000' } })
+    await nextTurn()
+    assert.equal(ui.refusals.length, 1)
+    assert.deepEqual(ui.hostValue(), { ...initial, agentCallsEnabled: !accepted })
   })
 }

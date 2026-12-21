@@ -83,6 +83,10 @@ window.__ModuleLoader__.load({
 				agentConflictRefused: 'Duplicate or invalid models cannot be enabled. Fix the model IDs first.',
 				agentDraftChanged: 'The saved providers or model access changed. Review the current settings and try again.',
 				agentSaved: 'Agent access settings saved.',
+				agentEffectiveOn: 'Effective Agent access is on. The controls show unsaved changes.',
+				agentEffectiveOff: 'Effective Agent access is off. The controls show unsaved changes.',
+				agentEffectiveGranted: 'Saved model grant is enabled.',
+				agentEffectiveNotGranted: 'Saved model grant is disabled.',
 				agentOffHint: 'Turning this off keeps the model choices below but stops the Agent from discovering or calling them.',
 				duplicateModelId: 'Use a unique ID for each model in this provider.',
 				invalidId: 'Provider ID must start with a lowercase letter and use only lowercase letters, digits, dots, dashes, or underscores.',
@@ -256,6 +260,10 @@ window.__ModuleLoader__.load({
 				agentConflictRefused: '重复或无效的模型不能开放，请先调整模型 ID。',
 				agentDraftChanged: '已保存的提供商或模型授权已变化，请检查当前设置后再保存。',
 				agentSaved: 'Agent 调用设置已保存。',
+				agentEffectiveOn: 'Agent 调用当前已开启。控件显示尚未保存的设置。',
+				agentEffectiveOff: 'Agent 调用当前已关闭。控件显示尚未保存的设置。',
+				agentEffectiveGranted: '此模型已保存为授权。',
+				agentEffectiveNotGranted: '此模型尚未授权。',
 				agentOffHint: '关闭后保留下方勾选，但 Agent 无法发现或调用这些模型。',
 				duplicateModelId: '同一提供商内，每个模型必须使用不同的 ID。',
 				invalidId: 'Provider ID 需以小写字母开头，且只能包含小写字母、数字、点、短横线和下划线。',
@@ -900,7 +908,7 @@ window.__ModuleLoader__.load({
 				extraCredentialRef: spec.extraCredentialRef,
 				models: Array.isArray(spec.models) ? spec.models.map((entry, index) => ({
 					label: entry.label, id: entry.id,
-					...(includeLineage ? { dpSource: { index, id: entry.id } } : {})
+					...(includeLineage ? { dpRow: {}, dpSource: { index, id: entry.id } } : {})
 				})) : [],
 				isNew: false
 			};
@@ -1352,7 +1360,7 @@ window.__ModuleLoader__.load({
 			 */
 			const [operationGeneration] = useState(() => ({
 				epoch: 0, draftId: 0, active: 0, latestDraft: null,
-				agentDraftEdits: 0, agentSaveSeq: 0,
+				agentDraftEdits: 0, agentSaveSeq: 0, pendingAgentSave: null,
 				globalWrites: { timeoutMs: 0, defaultProvider: 0 }, credentialEdits: { secret: 0, accountId: 0 }
 			}));
 			const [latestCredentials] = useState(() => ({ secret: '', accountId: '' }));
@@ -1380,11 +1388,13 @@ window.__ModuleLoader__.load({
 			/** A draft survives hot updates only while its baseline still matches. */
 			const activeGrantDraft = grantDraft !== null && grantDraft.baseline === agentFingerprint ? grantDraft : null;
 			const staleGrantDraft = grantDraft !== null && activeGrantDraft === null;
+			const observingAgentCommit = agentSaving && operationGeneration.pendingAgentSave?.expectedFingerprint === agentFingerprint;
 			const visibleCommittedGrant = committedGrant !== null && snapshot !== undefined && snapshot.status === 'ready'
 				&& (committedGrant.revision !== undefined
 					? snapshot.revision === committedGrant.revision
 					: committedGrant.baseline === agentFingerprint) ? committedGrant : null;
-			const displayedGrant = activeGrantDraft !== null ? activeGrantDraft : visibleCommittedGrant;
+			const displayedGrant = activeGrantDraft ?? visibleCommittedGrant;
+			const showAgentRetryStatus = activeGrantDraft !== null && agentError === 'saveRefused';
 			const agentSwitchOn = displayedGrant !== null ? displayedGrant.switchOn : savedSwitchOn;
 			const agentDirty = activeGrantDraft !== null && (activeGrantDraft.switchOn !== savedSwitchOn
 				|| agentRows.some((row) => {
@@ -1401,6 +1411,14 @@ window.__ModuleLoader__.load({
 				const stored = readStoredTimeout();
 				return isValidTimeout(stored) ? stored : DEFAULT_TIMEOUT_MS;
 			}
+
+			useEffect(() => {
+				if (!staleGrantDraft) return;
+				const pendingSave = operationGeneration.pendingAgentSave;
+				if (pendingSave !== null) pendingSave.sawChangedSnapshot = true;
+				// Only a successfully acknowledged write can account for its own projection.
+				if (!observingAgentCommit) expireAgentDraft();
+			}, [staleGrantDraft, agentFingerprint, observingAgentCommit]);
 
 			useEffect(() => {
 				if (!timeoutEdit.dirty && timeoutEdit.pending === null) setTimeoutInput(String(readSavedTimeout()));
@@ -1541,8 +1559,18 @@ window.__ModuleLoader__.load({
 			}
 
 			function changeDraft(next) {
+				if (next !== null && next.models.some((model) => model.dpRow === undefined)) {
+					next = { ...next, models: next.models.map((model) => model.dpRow === undefined ? { ...model, dpRow: {} } : model) };
+				}
 				operationGeneration.latestDraft = next;
 				setDraft(next);
+			}
+
+			function expireAgentDraft() {
+				operationGeneration.agentDraftEdits += 1;
+				setGrantDraft(null);
+				setAgentNotice(null);
+				setAgentError('agentDraftChanged');
 			}
 
 			/**
@@ -1555,7 +1583,7 @@ window.__ModuleLoader__.load({
 				if (!writable || busy || operationGeneration.active > 0 || visibleCommittedGrant !== null) return;
 				setCommittedGrant(null);
 				operationGeneration.agentDraftEdits += 1;
-				setAgentError(null);
+				setAgentError((current) => current === 'saveRefused' ? current : null);
 				setAgentNotice(null);
 				setGrantDraft((current) => {
 					const active = current !== null && current.baseline === agentFingerprint ? current : null;
@@ -1591,11 +1619,22 @@ window.__ModuleLoader__.load({
 				if (!writable || busy || draftSnapshot === null || visibleCommittedGrant !== null) return;
 				const editId = operationGeneration.agentDraftEdits;
 				const sequence = ++operationGeneration.agentSaveSeq;
+				const pendingSave = { expectedFingerprint: null, sawChangedSnapshot: false };
+				operationGeneration.pendingAgentSave = pendingSave;
 				const token = beginOperation();
 				setAgentSaving(true);
 				setCommittedGrant(null);
-				setAgentError(null);
 				setAgentNotice(null);
+				function handleRefusal() {
+					const live = configForm.getSnapshot();
+					const liveValue = live?.status === 'ready' ? live.value : undefined;
+					if (pendingSave.sawChangedSnapshot || (liveValue !== undefined
+						&& agentSnapshotFingerprint(liveValue, liveValue.providers) !== draftSnapshot.baseline)) {
+						expireAgentDraft();
+					} else {
+						setAgentError('saveRefused');
+					}
+				}
 				try {
 					const result = await queueConfigWrite(configForm, async (current, mutate) => {
 						if (operationGeneration.agentDraftEdits !== editId || operationGeneration.agentSaveSeq !== sequence) return { kind: 'superseded' };
@@ -1627,6 +1666,7 @@ window.__ModuleLoader__.load({
 						const ops = [];
 						if (providerChanges.length > 0) ops.push({ op: 'set', path: ['providers'], value: nextProviders });
 						ops.push({ op: 'set', path: ['agentCallsEnabled'], value: draftSnapshot.switchOn });
+						pendingSave.expectedFingerprint = agentSnapshotFingerprint({ agentCallsEnabled: draftSnapshot.switchOn }, nextProviders);
 						const ok = await mutate(ops);
 						return ok === true ? { kind: 'saved' } : { kind: 'refused' };
 					});
@@ -1649,29 +1689,19 @@ window.__ModuleLoader__.load({
 							setCommittedGrant(null);
 						}
 						setGrantDraft(null);
+						setAgentError(null);
 						setAgentNotice(t('agentSaved'));
 					} else if (result?.kind === 'expired') {
-						operationGeneration.agentDraftEdits += 1;
-						setGrantDraft(null);
-						setAgentError(t('agentDraftChanged'));
+						expireAgentDraft();
 					} else if (result?.kind === 'conflict') {
-						setAgentError(t('agentConflictRefused'));
+						setAgentError('agentConflictRefused');
 					} else {
-						const live = configForm.getSnapshot();
-						const liveValue = live?.status === 'ready' ? live.value : undefined;
-						const liveFingerprint = liveValue === undefined ? null
-							: agentSnapshotFingerprint(liveValue, Array.isArray(liveValue.providers) ? liveValue.providers : []);
-						if (liveFingerprint !== null && liveFingerprint !== draftSnapshot.baseline) {
-							operationGeneration.agentDraftEdits += 1;
-							setGrantDraft(null);
-							setAgentError(t('agentDraftChanged'));
-						} else {
-							setAgentError(t('saveRefused'));
-						}
+						handleRefusal();
 					}
 				} catch {
-					if (operationGeneration.agentDraftEdits === editId && operationGeneration.agentSaveSeq === sequence) setAgentError(t('saveRefused'));
+					if (operationGeneration.agentDraftEdits === editId && operationGeneration.agentSaveSeq === sequence) handleRefusal();
 				} finally {
+					operationGeneration.pendingAgentSave = null;
 					setAgentSaving(false);
 					endOperation(token);
 				}
@@ -1824,22 +1854,17 @@ window.__ModuleLoader__.load({
 			 * Re-anchor lineage markers after the submitted draft was saved, so a
 			 * still-open editor (for example after a credential failure) continues to
 			 * map rows to their new saved indexes while keeping edits typed during
-			 * the write. Rows added or renamed to another ID lose lineage.
+			 * the write. Matching by draft row token includes newly committed rows,
+			 * while excluding rows added or re-identified after submission.
 			 * @param {object} submitted - draft that produced the stored row.
 			 * @param {object[]} latestModels - most recent editor models.
 			 * @returns {object[]} models with refreshed markers.
 			 */
 			function rebaseDraftSources(submitted, latestModels) {
-				const byOrigin = new Map();
-				submitted.models.forEach((entry, index) => {
-					if (entry.dpSource) byOrigin.set(entry.dpSource.index + '|' + entry.dpSource.id, index);
-				});
+				const savedIndexes = new Map(submitted.models.map((entry, index) => [entry.dpRow, index]));
 				return latestModels.map((entry) => {
-					if (!entry.dpSource) return entry;
-					const savedIndex = byOrigin.get(entry.dpSource.index + '|' + entry.dpSource.id);
-					const submittedRow = savedIndex === undefined ? undefined : submitted.models[savedIndex];
-					if (submittedRow === undefined || typeof entry.id !== 'string'
-						|| typeof submittedRow.id !== 'string' || entry.id.trim() !== submittedRow.id.trim()) {
+					const savedIndex = savedIndexes.get(entry.dpRow);
+					if (savedIndex === undefined) {
 						const { dpSource, ...rest } = entry;
 						return rest;
 					}
@@ -1857,7 +1882,7 @@ window.__ModuleLoader__.load({
 				setError(null);
 				setNotice(null);
 				try {
-					const ok = await queueConfigWrite(configForm, (current, mutate) => {
+					const ok = await queueConfigWrite(configForm, async (current, mutate) => {
 						if (token.draftId !== operationGeneration.draftId) return null;
 						if (!current || !Array.isArray(current.providers)) {
 							setError(t('saveRefused'));
@@ -1884,7 +1909,12 @@ window.__ModuleLoader__.load({
 							setError(t('duplicateId'));
 							return null;
 						}
-						return mutate(providerWrite(current, nextProviders, [stored.id], stored.id));
+						const accepted = await mutate(providerWrite(current, nextProviders, [stored.id], stored.id));
+						// A delete/recreate can keep the same saved fields while replacing
+						// the model row a pending Agent grant originally referred to.
+						if (accepted === true && grantDraft !== null
+							&& draft.models.some((entry) => entry.dpSource === undefined)) expireAgentDraft();
+						return accepted;
 					});
 					if (ok === null) return;
 					if (token.draftId !== operationGeneration.draftId) return;
@@ -1976,7 +2006,9 @@ window.__ModuleLoader__.load({
 				}
 				if (pending.length > 0) return;
 				const latest = operationGeneration.latestDraft;
-				const draftSaved = validateDraft(latest, []) === undefined && providerIdentity(storedProvider(latest)) === identity;
+				const draftSaved = validateDraft(latest, []) === undefined
+					&& latest.models.every((model, index) => model.dpSource?.index === index)
+					&& providerIdentity(storedProvider(latest)) === identity;
 				if (!draftSaved) {
 					setNotice(t(items.length > 0 ? 'credentialSavedDraftUnsaved' : 'providerDraftUnsaved'));
 					return;
@@ -2313,7 +2345,10 @@ window.__ModuleLoader__.load({
 				const models = spec.models.slice();
 				const model = models[index];
 				models[index] = { ...model, [key]: value };
-				if (key === 'id' && value.trim() !== model.id.trim()) delete models[index].dpSource;
+				if (key === 'id' && value.trim() !== model.id.trim()) {
+					delete models[index].dpSource;
+					models[index].dpRow = {};
+				}
 				changeDraft({ ...spec, models });
 			}
 
@@ -2925,8 +2960,8 @@ window.__ModuleLoader__.load({
 					}
 					group.rows.push(row);
 				}
-				const feedback = agentError !== null ? agentError
-					: staleGrantDraft ? t('agentDraftChanged') : null;
+				const feedback = agentError !== null ? t(agentError)
+					: staleGrantDraft && !observingAgentCommit ? t('agentDraftChanged') : null;
 				const scroller = h('div', {
 					id: 'dp-agent-models-scroll',
 					className: 'dp-agent-scroll',
@@ -2948,6 +2983,7 @@ window.__ModuleLoader__.load({
 							const conflictLocked = row.conflict && row.checked !== true;
 							const disabled = listDisabled || conflictLocked;
 							const controlId = 'dp-agent-check-' + row.key.replace(':', '-');
+							const savedGrantId = showAgentRetryStatus && checked !== row.checked ? controlId + '-effective' : undefined;
 							return h('label', {
 								key: row.key,
 								htmlFor: controlId,
@@ -2960,6 +2996,7 @@ window.__ModuleLoader__.load({
 									checked,
 									disabled,
 									'aria-label': row.modelLabel + ' · ' + row.meta,
+									'aria-describedby': savedGrantId,
 									'aria-description': row.conflict ? t('agentConflictHint') : undefined,
 									title: row.conflict ? t('agentConflictHint') : undefined,
 									onChange: (event) => {
@@ -2973,7 +3010,9 @@ window.__ModuleLoader__.load({
 								}),
 								h('span', { className: 'dp-agent-text' },
 									h('span', { className: 'dp-agent-model' }, row.modelLabel),
-									h('span', { className: 'dp-agent-meta' }, row.meta)
+									h('span', { className: 'dp-agent-meta' }, row.meta),
+									savedGrantId === undefined ? null : h('span', { id: savedGrantId, className: 'dp-agent-meta' },
+										t(row.checked ? 'agentEffectiveGranted' : 'agentEffectiveNotGranted'))
 								)
 							);
 						})
@@ -2993,7 +3032,8 @@ window.__ModuleLoader__.load({
 							checked: agentSwitchOn,
 							disabled: !writable || busy || visibleCommittedGrant !== null,
 							'aria-labelledby': 'dp-agent-switch-label',
-							'aria-describedby': agentSwitchOn ? undefined : 'dp-agent-off-hint',
+							'aria-describedby': [showAgentRetryStatus ? 'dp-agent-retry-status' : null,
+								agentSwitchOn ? null : 'dp-agent-off-hint'].filter(Boolean).join(' ') || undefined,
 							onChange: (event) => {
 								if (!writable || busy || visibleCommittedGrant !== null) return;
 								const nextOn = event.target.checked;
@@ -3001,6 +3041,8 @@ window.__ModuleLoader__.load({
 							}
 						})
 					),
+					showAgentRetryStatus ? h('div', { id: 'dp-agent-retry-status', className: 'dp-agent-off-hint', role: 'status' },
+						t(savedSwitchOn ? 'agentEffectiveOn' : 'agentEffectiveOff')) : null,
 					agentSwitchOn ? null : h('div', { id: 'dp-agent-off-hint', className: 'dp-agent-off-hint' }, t('agentOffHint')),
 					h('fieldset', {
 						id: 'dp-agent-models',
@@ -3340,10 +3382,7 @@ window.__ModuleLoader__.load({
 		function buildRunPayload(state, cards, providerId, modelId) {
 			const questions = questionsToRecord(cards);
 			if (!questions.ok) return questions;
-			const request = { state: typeof state === 'string' ? state : '', questions: questions.value };
-			if (providerId !== '') request.provider = providerId;
-			if (modelId !== '') request.model = modelId;
-			return { ok: true, value: request };
+			return { ok: true, value: { state: typeof state === 'string' ? state : '', questions: questions.value, provider: providerId, model: modelId } };
 		}
 
 		/**
@@ -3577,12 +3616,12 @@ window.__ModuleLoader__.load({
 			const { configForm, bridge, t } = props;
 			const snapshot = useSnapshot(configForm);
 			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
-			const providers = value !== undefined && Array.isArray(value.providers) ? dedupeProvidersById(value.providers) : [];
+			const providers = dedupeProvidersById(value?.providers).filter((provider) => isProviderId(provider.id));
 			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
 			const writable = snapshot !== undefined && snapshot.writable === true;
 
 			const [providerId, setProviderId] = useState('');
-			const [modelId, setModelId] = useState('');
+			const [modelSelection, setModelSelection] = useState(null);
 			const [cards, setCards] = useState(() => [blankQuestion('q1')]);
 			const [stateText, setStateText] = useState('');
 			const [running, setRunning] = useState(false);
@@ -3612,7 +3651,8 @@ window.__ModuleLoader__.load({
 			const activeProviderId = activeProvider === undefined ? '' : activeProvider.id;
 			const activeProviderLifecycle = lifecycle.generations.get(activeProviderId);
 			const models = modelEntriesOf(activeProvider);
-			const activeModelId = modelIdFor(activeProvider, defaultModels, modelId);
+			const currentModelId = modelSelection?.providerId === activeProviderId ? modelSelection.modelId : '';
+			const activeModelId = modelIdFor(activeProvider, defaultModels, currentModelId);
 			const canRun = running !== true && activeProvider !== undefined && activeModelId !== '';
 
 			/** @param {object} card @param {object} patch @returns {void} */
@@ -3655,10 +3695,8 @@ window.__ModuleLoader__.load({
 
 			/** @param {object} event @returns {void} */
 			function changeProvider(event) {
-				const nextId = event.target.value;
-				const next = providers.find((provider) => provider.id === nextId);
-				setProviderId(nextId);
-				setModelId(modelIdFor(next, defaultModels, ''));
+				setProviderId(event.target.value);
+				setModelSelection(null);
 			}
 
 			/** @returns {void} */
@@ -3673,7 +3711,7 @@ window.__ModuleLoader__.load({
 			 * @returns {Promise<void>} settles after the run.
 			 */
 			async function runDecision() {
-				if (running === true) return;
+				if (!canRun) return;
 				const payload = buildRunPayload(stateText, cards, activeProviderId, activeModelId);
 				if (!payload.ok) {
 					setErrorKey(payload.error);
@@ -3926,7 +3964,7 @@ window.__ModuleLoader__.load({
 							className: 'dp-select',
 							value: activeModelId,
 							disabled: running === true || models.length === 0,
-							onChange: (event) => setModelId(event.target.value)
+							onChange: (event) => setModelSelection({ providerId: activeProviderId, modelId: event.target.value })
 						},
 							models.length === 0
 								? h('option', { value: '' }, t('noModels'))

@@ -73,6 +73,43 @@ test("config writes allow unchanged legacy catalogs while validating edits again
   write({ providers: [repaired, { ...b, models: [models[0]] }, c] });
 });
 
+for (const [defect, legacyId, repairedId] of [
+  ["an empty provider ID", "", "repaired"],
+  ["duplicate provider IDs", "fixture", "other"]
+]) {
+  test(`Agent calls can be disabled with ${defect} in the saved providers`, () => {
+    const legacy = { ...provider, id: legacyId, displayName: "Legacy" };
+    const saved = { providers: [grantedProvider, legacy], agentCallsEnabled: true };
+    const config = {
+      providers: { get: () => saved.providers },
+      agentCallsEnabled: { get: () => saved.agentCallsEnabled }
+    };
+    let hook;
+    const ctx = {
+      fiber: {}, inject() {}, logger: { warn() {} },
+      on(name, fn) { if (name === "internal/config") hook = fn; }
+    };
+    apply(ctx, config);
+    const validate = (candidate) => hook(ctx.fiber, () => candidate);
+    const before = structuredClone(saved.providers);
+    const disable = { ...saved, agentCallsEnabled: false, providers: structuredClone(before) };
+    const modified = { ...legacy, displayName: "Changed legacy row" };
+    assert.throws(() => validate({ ...disable, providers: [grantedProvider, modified] }), /provider id/i);
+    assert.throws(() => validate({ ...disable, defaultProvider: "elsewhere" }), /provider id/i);
+    const accepted = validate(disable);
+    assert.equal(readField(accepted.agentCallsEnabled), false);
+    assert.deepEqual(readProviders(accepted), before);
+    assert.deepEqual(saved.providers, before);
+    assert.equal(saved.agentCallsEnabled, true);
+
+    Object.assign(saved, accepted);
+    assert.deepEqual(readAgentModelCatalog(config), []);
+    const repaired = { ...saved, providers: [grantedProvider, { ...legacy, id: repairedId }] };
+    Object.assign(saved, validate(repaired));
+    assert.throws(() => validate({ ...saved, providers: before }), /provider id/i);
+  });
+}
+
 test("apply registers and releases live read-only Agent model discovery", async (t) => {
   const registered = new Map();
   const disposers = [];
@@ -507,25 +544,37 @@ test("panel uses its default provider and remembered model without an Agent gran
     ...provider, id: "panel-default", baseUrl: "https://panel-default.invalid",
     credentialRef: "PANEL_KEY", models: [provider.models[0], { id: "panel-remembered" }]
   };
+  const resolutions = [];
+  const legacy = { ...provider, id: "Legacy.ID", displayName: "Legacy" };
   const runner = createDecisionRunner({ credentials: { resolve(ref) {
-    assert.equal(ref, "PANEL_KEY");
+    resolutions.push(ref);
     return "offline-test-value";
   } } }, {
-    providers: [grantedProvider, panelProvider],
+    providers: [{ ...legacy, id: "" }, legacy, grantedProvider, panelProvider],
     defaultProvider: panelProvider.id, defaultModels: { [panelProvider.id]: "panel-remembered" }
   });
-  const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
-    assert.equal(String(url), "https://panel-default.invalid/decision");
-    assert.equal(JSON.parse(init.body).model, "panel-remembered");
-    return ok();
-  });
+  const fetch = t.mock.method(globalThis, "fetch", async () => ok());
   const bridge = createDecisionBridge(createDecisionOperation(runner));
+  for (const invalid of ["", " "]) {
+    const rejected = await bridge(DECISION_RPC_ENDPOINT, { ...input, provider: invalid });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, "bad-request");
+  }
+  const legacyReply = await bridge(DECISION_RPC_ENDPOINT, { ...input, provider: legacy.id });
+  assert.deepEqual(resolutions, []);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(legacyReply.ok, false);
+  assert.match(legacyReply.error.code, /^bad-(request|config)$/);
   const reply = await bridge(DECISION_RPC_ENDPOINT, input);
   assert.equal(reply.ok, true, JSON.stringify(reply));
   assert.equal(reply.value.provider, panelProvider.id);
   assert.equal(reply.value.model, "panel-remembered");
   assert.deepEqual(reply.value.answers, [{ id: "ready", type: "noul", noul: 0.5 }]);
   assert.equal(fetch.mock.callCount(), 1);
+  const [url, init] = fetch.mock.calls[0].arguments;
+  assert.equal(String(url), "https://panel-default.invalid/decision");
+  assert.equal(JSON.parse(init.body).model, "panel-remembered");
+  assert.deepEqual(resolutions, ["PANEL_KEY"]);
 });
 
 test("decision_run exposes discovery and result guidance separately from its result schema", () => {
@@ -779,6 +828,101 @@ test("valid direct and enveloped responses still normalize and provider failure 
   await assert.rejects(runDecision(request, options(async () => Response.json({ success: false }), {
     providers: [{ ...provider, retryPolicy: "none" }]
   })), { code: "provider-error", status: 200 });
+});
+
+const providerAnswerQuestions = {
+  readiness: question,
+  next: { type: "choice", instructions: "Next?", criteria: { stay: "Stay", go: "Go", hold: "Hold" } },
+  risk: { type: "score", instructions: "Risk?", criteria: ["Low", "High"] }
+};
+
+for (const [name, id, raw, expected] of [
+  ["out-of-range score", "risk", { type: "score", score: 7 }, {}],
+  ["out-of-range noul", "readiness", { type: "noul", noul: 1.25 }, {}],
+  ["out-of-range probabilities", "next",
+    { type: "choice", choice: "go", probabilities: { stay: -1, go: 2, hold: 0.5 } },
+    { choice: "go", probabilities: { hold: 0.5 } }],
+  ["unknown choice", "next", { type: "choice", choice: "other" }, {}],
+  ["wrong answer type", "risk", { type: "noul", noul: 0.6 }, {}],
+  ["wrong field for answer type", "risk", { type: "score", score: 0.4, noul: 0.6 },
+    { score: 0.4 }],
+  ["unknown choice probability key", "next", { type: "choice", choice: "go", probabilities: { go: 0.8, other: 0.2 } },
+    { choice: "go", probabilities: { go: 0.8 } }],
+  ["out-of-range score index", "risk", { type: "score", score: 0.4, probabilities: { 2: 1 }, legend: { 2: "Other" } },
+    { score: 0.4 }]
+]) {
+  test(`panel filters ${name} and preserves valid answers in the same batch`, async () => {
+    let requests = 0;
+    const valid = { type: "noul", noul: 0.5 };
+    const bridge = bridgeFor(options(async () => {
+      requests++;
+      return Response.json({ answers: { [id]: raw, control: valid } });
+    }));
+    const requested = providerAnswerQuestions[id];
+    const reply = await bridge(DECISION_RPC_ENDPOINT, { ...input, questions: { [id]: requested, control: question } });
+    assert.equal(requests, 1);
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    assert.deepEqual(JSON.parse(JSON.stringify(reply.value.answers)), [
+      { id, type: requested.type, ...expected },
+      { id: "control", ...valid }
+    ]);
+  });
+}
+
+test("eleven score levels keep index 10 and filter index 11 from probabilities and legend", async () => {
+  const levels = Array.from({ length: 11 }, (_, index) => `Level ${index}`);
+  const bridge = bridgeFor(options(async () => Response.json({ answers: {
+    risk: { type: "score", score: 1, probabilities: { 10: 1, 11: 0 }, legend: { 10: levels[10], 11: "Other" } }
+  } })));
+  const reply = await bridge(DECISION_RPC_ENDPOINT, {
+    ...input, questions: { risk: { type: "score", instructions: "Risk?", levels } }
+  });
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.deepEqual(JSON.parse(JSON.stringify(reply.value.answers)), [
+    { id: "risk", type: "score", score: 1, probabilities: { 10: 1 }, legend: { 10: levels[10] } }
+  ]);
+});
+
+test("panel and Agent preserve valid boundary values, unanswered questions and optional answer data", async () => {
+  const questions = {
+    ...providerAnswerQuestions,
+    partial: providerAnswerQuestions.next,
+    maximum: providerAnswerQuestions.risk,
+    missing: question,
+    unanswered: question
+  };
+  const body = {
+    answers: {
+      next: { type: "choice", choice: "go", probabilities: { stay: 0, go: 1 } },
+      risk: { type: "score", score: 0, probabilities: { 0: 1, 1: 0 }, legend: { 0: "Low", 1: "High" } },
+      readiness: { noul: 1 },
+      partial: { type: "choice", choice: "stay", probabilities: { stay: 0.6 } },
+      maximum: { type: "provider-extension", score: 1, confidence: 1 },
+      unanswered: { type: "noul" },
+      extra: { type: "noul", noul: 0 }
+    },
+    usage: { input_tokens: 11, output_tokens: 0 }
+  };
+  const expected = [
+    { id: "readiness", type: "noul", noul: 1 },
+    { id: "next", ...body.answers.next },
+    { id: "risk", ...body.answers.risk },
+    { id: "partial", ...body.answers.partial },
+    { id: "maximum", type: "score", score: 1, confidence: 1 },
+    { id: "missing", type: "noul" },
+    { id: "unanswered", type: "noul" },
+    { id: "extra", ...body.answers.extra }
+  ];
+  const fetchAnswer = (responseBody) => async () => Response.json(responseBody);
+  const bridge = bridgeFor(options(fetchAnswer(body)));
+  const panel = await bridge(DECISION_RPC_ENDPOINT, { ...input, questions });
+  assert.equal(panel.ok, true, JSON.stringify(panel));
+  const agent = await agentTool(operationFor(options(fetchAnswer({ success: true, result: body }))))
+    .execute({ ...agentInput, questions });
+  for (const result of [panel.value, agent]) {
+    assert.deepEqual(JSON.parse(JSON.stringify(result.answers)), expected);
+    assert.deepEqual(result.usage, body.usage);
+  }
 });
 
 for (const stage of ["key", "account"]) {

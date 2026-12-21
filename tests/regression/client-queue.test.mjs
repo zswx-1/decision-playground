@@ -93,6 +93,55 @@ test('a queued stale Agent save cannot restore a revoked grant after a hot updat
   assert.equal(ui.mutations.length, 1)
 })
 
+for (const outcome of ['revision refusal', 'exception']) {
+  test(`a catalog round trip during a pending Agent save cannot revive an expired draft after ${outcome}`, async () => {
+    const gate = deferred()
+    const multi = provider('multi', 'Multi', ['a', 'b'])
+    const starting = { providers: [multi], defaultProvider: 'multi', agentCallsEnabled: true }
+    let started = 0
+    const ui = setup(starting, {
+      queued: true,
+      beforeMutate: async () => {
+        if (++started !== 1) return true
+        await gate.promise
+        if (outcome === 'exception') throw new Error('Synthetic configuration failure')
+        return true // The older revision still causes the Host to refuse the write.
+      }
+    })
+    const checks = () => agentBoxes(ui).map((box) => box.props.checked)
+    agentBoxes(ui)[1].props.onChange({ target: { checked: true } })
+    assert.deepEqual(checks(), [false, true])
+    saveAgent(ui)
+    await nextTurn()
+    assert.equal(started, 1)
+    assert.equal(ui.mutations.length, 1)
+    ui.publish({ ...starting, providers: [{ ...multi, models: multi.models.slice(0, 1) }] })
+    assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentDraftChanged')
+    assert.deepEqual(checks(), [false])
+    ui.publish(structuredClone(starting))
+    const restoredWhilePending = checks()
+    gate.resolve()
+    await nextTurn()
+    assert.deepEqual(ui.hostValue(), starting)
+    assert.deepEqual(checks(), [false, false])
+    assert.deepEqual(restoredWhilePending, [false, false])
+    assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentDraftChanged')
+    assert.equal(byId(ui.settings(), 'dp-agent-save').props.disabled, true)
+    assert.equal(byId(ui.settings(), 'dp-agent-cancel').props.disabled, true)
+    assert.equal(byId(ui.settings(), 'dp-agent-retry-status'), undefined)
+    assert.equal(ui.mutations.length, 1)
+
+    // A fresh choice on the restored catalog still saves normally.
+    agentBoxes(ui)[0].props.onChange({ target: { checked: true } })
+    assert.deepEqual(checks(), [true, false])
+    saveAgent(ui)
+    await nextTurn()
+    assert.equal(ui.mutations.length, 2)
+    assert.deepEqual(ui.hostValue().providers[0].models, [{ ...multi.models[0], agentEnabled: true }, multi.models[1]])
+    assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentSaved')
+  })
+}
+
 test('a hot update before a queued Agent save starts expires the draft without writing', async () => {
   const multi = provider('multi', 'Multi', ['one', 'two'])
   const authorized = { ...multi, models: [{ ...multi.models[0], agentEnabled: true }, multi.models[1]] }
@@ -543,3 +592,67 @@ for (const changeTarget of ['remove', 'replace']) {
     assert.match(text(ui.settings()), /credentialRefChanged/)
   })
 }
+
+test('a model recreated while provider configuration is pending does not inherit the submitted row grant', async () => {
+  const gate = deferred()
+  let writes = 0
+  const ui = setup({ ...initial, agentCallsEnabled: true }, {
+    queued: true, beforeMutate: () => ++writes === 1 ? gate.promise : true, beforeSet: () => false
+  })
+  click(button(row(ui.settings(), 'Alpha'), 'edit'))
+  const control = (label) => [...elements(ui.settings())].find((node) => node.props['aria-label'] === label)
+  press(ui.settings, 'addModel')
+  control('modelId 3').props.onChange({ target: { value: 'a3' } })
+  change(ui.settings, 'dp-secret', 'synthetic-key')
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(writes, 1)
+  assert.deepEqual(ui.hostValue().providers[0].models.map(({ id }) => id), ['a1', 'a2'])
+  click(control('removeModel 3'))
+  press(ui.settings, 'addModel')
+  control('modelId 3').props.onChange({ target: { value: 'a3' } })
+  gate.resolve(true)
+  await nextTurn()
+  assert.ok(byId(ui.settings(), 'dp-retry-credential-save'))
+  assert.deepEqual(ui.hostValue().providers[0].models.map(({ id }) => id), ['a1', 'a2', 'a3'])
+  agentBoxes(ui)[2].props.onChange({ target: { checked: true } })
+  saveAgent(ui)
+  await nextTurn()
+  assert.equal(ui.hostValue().providers[0].models[2].agentEnabled, true)
+  change(ui.settings, 'dp-secret', '')
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(writes, 3)
+  assert.deepEqual(ui.hostValue().providers[0].models[2], { id: 'a3', label: 'a3' })
+  assert.equal(agentBoxes(ui)[2].props.checked, false)
+})
+
+test('the panel uses each effective provider’s remembered model even when catalogs share the previous selection', async () => {
+  const a = provider('alpha', 'Alpha', ['shared', 'a'])
+  const b = provider('beta', 'Beta', ['shared', 'b'])
+  const memory = { alpha: 'a', beta: 'b' }
+  const requests = []
+  const ui = setup({ providers: [a, b], defaultProvider: a.id, defaultModels: memory }, {
+    queued: true, run: async (_channel, _route, request) => { requests.push(request); return success }
+  })
+  const panel = ui.panel()
+  const selection = () => ['dp-run-provider', 'dp-run-model'].map((id) => byId(panel(), id).props.value)
+  assert.deepEqual(selection(), ['alpha', 'a'])
+  change(panel, 'dp-run-model', 'shared')
+  assert.deepEqual(selection(), ['alpha', 'shared'])
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  assert.deepEqual(selection(), ['beta', 'b'])
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  click(byId(panel(), 'dp-run-submit'))
+  await nextTurn()
+  assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['beta', 'b']])
+  assert.deepEqual(ui.hostValue().defaultModels, memory)
+  change(panel, 'dp-run-provider', 'alpha')
+  assert.deepEqual(selection(), ['alpha', 'a'])
+  change(panel, 'dp-run-model', 'shared')
+  click(byId(panel(), 'dp-run-submit'))
+  await nextTurn()
+  assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['beta', 'b'], ['alpha', 'shared']])
+  assert.deepEqual(ui.hostValue().defaultModels, { alpha: 'shared', beta: 'b' })
+})

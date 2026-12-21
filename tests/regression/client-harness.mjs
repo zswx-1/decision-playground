@@ -99,10 +99,12 @@ export function setup(initial, { beforeDescribe, beforeMutate, beforeSet, before
       assert.equal(path.length, 1)
       value[path[0]] = structuredClone(field)
     }
-    // Mirror the Host's whole-candidate provider-ID gate, even for writes
-    // that only update defaults. The initial snapshot may contain legacy IDs.
+    // Only the global opt-out can bypass the Host provider-ID gate.
+    const current = queued ? host.value : snapshot.value
+    const shutdownOnly = current.agentCallsEnabled !== false && ops.length === 1
+      && ops[0].path[0] === 'agentCallsEnabled' && ops[0].value === false
     const ids = value.providers.map(({ id }) => id)
-    if (ids.some((id) => !/^[a-z][a-z0-9._-]{0,63}$/.test(id)) || new Set(ids).size !== ids.length) {
+    if (!shutdownOnly && (ids.some((id) => !/^[a-z][a-z0-9._-]{0,63}$/.test(id)) || new Set(ids).size !== ids.length)) {
       refusals.push(value)
       return false
     }
