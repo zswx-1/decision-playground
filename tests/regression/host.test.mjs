@@ -110,6 +110,264 @@ for (const [defect, legacyId, repairedId] of [
   });
 }
 
+// Parse the effective configuration with the declared Schemastery dependency. The
+// Host write hook receives the raw candidate before the config editor persists it.
+function mountConfigValidation(raw, fiber = {}) {
+  const config = Config(structuredClone(raw));
+  let hook;
+  const ctx = {
+    fiber, inject() {}, logger: { warn() {} },
+    on(name, fn) { if (name === "internal/config") hook = fn; }
+  };
+  apply(ctx, config);
+  return { config, validate: (candidate) => hook(ctx.fiber, () => candidate) };
+}
+
+function savedAgentConfig(secondId) {
+  return {
+    providers: [
+      { ...grantedProvider, retryPolicy: "default" },
+      { ...provider, id: secondId, displayName: "Legacy", retryPolicy: "default", models: [] }
+    ],
+    defaultProvider: "fixture",
+    defaultModels: { jev: "jev-latest", clef: "clef" },
+    timeoutMs: 30000,
+    agentCallsEnabled: true
+  };
+}
+
+for (const [shape, secondId] of [
+  ["duplicate provider IDs", "fixture"],
+  ["an invalid provider ID", "Invalid"],
+  ["valid provider IDs", "other"]
+]) {
+  for (const [fields, omit] of [
+    ["explicit defaults", () => {}],
+    ["omitted retryPolicy", (raw) => { delete raw.providers[1].retryPolicy; }],
+    ["omitted models", (raw) => { delete raw.providers[1].models; }],
+    ["omitted timeoutMs", (raw) => { delete raw.timeoutMs; }],
+    ["omitted defaultModels", (raw) => { delete raw.defaultModels; }]
+  ]) {
+    test(`Agent disable preserves raw config with ${shape} and ${fields}`, () => {
+      const explicit = savedAgentConfig(secondId);
+      const raw = structuredClone(explicit);
+      omit(raw);
+      const { config, validate } = mountConfigValidation(raw);
+      assert.equal(typeof config.providers.get, "function");
+      assert.deepEqual(readProviders(config), explicit.providers);
+      assert.deepEqual(readField(config.defaultModels), explicit.defaultModels);
+      assert.equal(readField(config.timeoutMs), explicit.timeoutMs);
+      assert.equal(readField(config.agentCallsEnabled), true);
+
+      const candidate = { ...structuredClone(raw), agentCallsEnabled: false };
+      const before = structuredClone(candidate);
+      assert.equal(validate(candidate), candidate);
+      assert.deepEqual(candidate, before);
+      assert.deepEqual(raw, { ...before, agentCallsEnabled: true });
+      assert.deepEqual(readAgentModelCatalog(Config(structuredClone(candidate))), []);
+    });
+  }
+}
+
+for (const secondId of ["fixture", "Invalid"]) {
+  test(`Agent disable is a one-way, single-field exception for legacy provider ${secondId}`, () => {
+    const raw = savedAgentConfig(secondId);
+    delete raw.providers[1].retryPolicy;
+    delete raw.providers[1].models;
+    delete raw.timeoutMs;
+    delete raw.defaultModels;
+    const { validate } = mountConfigValidation(raw);
+    const disabled = { ...raw, agentCallsEnabled: false };
+    const [first, second] = raw.providers;
+    const invalid = /provider id/i;
+
+    assert.throws(() => validate(raw), invalid);
+    assert.throws(() => validate({ ...disabled, defaultProvider: "elsewhere" }), invalid);
+    assert.throws(() => validate({ ...disabled, timeoutMs: 12345 }), invalid);
+    assert.throws(() => validate({ ...disabled, defaultModels: {} }), invalid);
+    assert.throws(() => validate({ ...disabled,
+      providers: [first, { ...second, retryPolicy: "none" }]
+    }), invalid);
+    assert.throws(() => validate({ ...disabled, providers: [first, { ...second, models: [
+      { id: "new-model", label: "New model", agentEnabled: true }
+    ] }] }), invalid);
+    assert.equal(validate(disabled), disabled);
+
+    const { validate: validateDisabled } = mountConfigValidation(disabled);
+    assert.throws(() => validateDisabled(structuredClone(disabled)), invalid);
+    assert.throws(() => validateDisabled(raw), invalid);
+    const repaired = { ...disabled, providers: [first, { ...second, id: "other" }] };
+    assert.equal(validateDisabled(repaired), repaired);
+    assert.throws(() => mountConfigValidation(repaired).validate(disabled), invalid);
+  });
+}
+
+for (const [shape, secondId, legacy] of [
+  ["duplicate provider IDs", "fixture", true],
+  ["an invalid provider ID", "Invalid", true],
+  ["valid provider IDs", "other", false]
+]) {
+  test(`Agent disable preflight checks a newly explicit default timeout with ${shape}`, () => {
+    const raw = savedAgentConfig(secondId);
+    delete raw.timeoutMs;
+    const saved = structuredClone(raw);
+    const fiber = {
+      rawConfig: saved,
+      entry: { options: { config: saved } }
+    };
+    const { config, validate } = mountConfigValidation(raw, fiber);
+    const candidate = { ...structuredClone(raw), agentCallsEnabled: false, timeoutMs: 30000 };
+    assert.equal(readField(config.timeoutMs), candidate.timeoutMs);
+    assert.equal(Object.hasOwn(fiber.rawConfig, "timeoutMs"), false);
+    if (legacy) {
+      assert.throws(() => validate(candidate), /provider id/i);
+    } else {
+      assert.equal(validate(candidate), candidate);
+      assert.equal(candidate.timeoutMs, 30000);
+    }
+  });
+
+  test(`Agent disable preserves omitted timeout across preflight and Loader validation with ${shape}`, () => {
+    const raw = savedAgentConfig(secondId);
+    delete raw.timeoutMs;
+    const saved = structuredClone(raw);
+    const fiber = {
+      rawConfig: saved,
+      entry: { options: { config: saved } }
+    };
+    const { config, validate } = mountConfigValidation(raw, fiber);
+    const candidate = { ...structuredClone(raw), agentCallsEnabled: false };
+    assert.equal(validate(candidate), candidate);
+
+    // Loader resolves the candidate again after replacing both raw snapshots.
+    // The live references still reflect the effective configuration before the write.
+    fiber.rawConfig = candidate;
+    fiber.entry.options.config = candidate;
+    assert.equal(readField(config.agentCallsEnabled), true);
+    assert.equal(readField(config.timeoutMs), 30000);
+    assert.equal(validate(candidate), candidate);
+    fiber.rawConfig = structuredClone(candidate);
+    fiber.entry.options.config = structuredClone(candidate);
+    assert.equal(validate(candidate), candidate);
+    assert.deepEqual(candidate, { ...raw, agentCallsEnabled: false });
+    assert.equal(Object.hasOwn(candidate, "timeoutMs"), false);
+
+    if (legacy) {
+      const changed = { ...candidate, timeoutMs: 12345 };
+      fiber.rawConfig = structuredClone(changed);
+      fiber.entry.options.config = structuredClone(changed);
+      assert.throws(() => validate(changed), /provider id/i);
+    }
+  });
+}
+
+for (const secondFirst of [false, true]) {
+  test(`provider repair keeps Second with its legacy model conflict (Second ${secondFirst ? "first" : "last"})`, () => {
+    const first = { ...provider, id: "a", displayName: "First", models: [{ id: "x", label: "X" }] };
+    const second = {
+      ...provider, id: "a", displayName: "Second", baseUrl: "https://second.invalid", credentialRef: "SECOND_KEY",
+      models: [{ id: "y", label: "Y" }, { id: " y ", label: "Alias" }]
+    };
+    const other = { ...provider, id: "b", displayName: "Other" };
+    const providers = secondFirst ? [second, first, other] : [first, second, other];
+    const raw = { providers };
+    const { validate } = mountConfigValidation(raw);
+    const candidate = { providers: [structuredClone(second), structuredClone(other)] };
+    const write = (...rows) => validate({ providers: rows });
+
+    assert.equal(validate(candidate), candidate);
+    assert.deepEqual(candidate.providers, [second, other]);
+
+    assert.throws(() => write(...providers), /Provider id "a"/);
+    assert.throws(() => write({ ...first, models: second.models }, other), /a.*duplicate model id "y"/);
+    assert.throws(() => write(first, { ...other, models: second.models }), /b.*duplicate model id "y"/);
+    assert.throws(() => write({ ...second, models: [
+      { ...second.models[0], agentEnabled: true }, second.models[1]
+    ] }, other));
+
+    const { validate: validateRetained } = mountConfigValidation(candidate);
+    const repaired = { providers: [{ ...second, models: [second.models[0]] }, other] };
+    assert.equal(validateRetained(repaired), repaired);
+    const { validate: validateRepaired } = mountConfigValidation(repaired);
+    assert.throws(() => validateRepaired(candidate), /a.*duplicate model id "y"/);
+    assert.throws(() => validateRepaired(raw), /Provider id "a"/);
+  });
+}
+
+for (const [shape, firstModels, extraModels] of [
+  ["an ordinary model catalog", [{ id: "x", label: "X" }], []],
+  ["duplicate model IDs", [{ id: "x", label: "X" }], [
+    { id: "y", label: "Y" }, { id: " y ", label: "Alias" }
+  ]],
+  ["a model already granted on the first row", [{ id: "z", label: "Z", agentEnabled: true }], []]
+]) {
+  test(`provider repair rejects a shadowed grant with ${shape}`, () => {
+    const first = { ...provider, id: "a", displayName: "First", models: firstModels };
+    const second = {
+      ...provider, id: "a", displayName: "Second", baseUrl: "https://second.invalid", credentialRef: "SECOND_KEY",
+      models: [...extraModels, { id: "z", label: "Z", agentEnabled: true }]
+    };
+    const raw = { providers: [first, second], agentCallsEnabled: true };
+    const { config, validate } = mountConfigValidation(raw);
+    assert.deepEqual(readAgentModelCatalog(config).map(({ spec, model }) => [spec.displayName, model]),
+      firstModels[0].agentEnabled ? [["First", "z"]] : []);
+
+    for (const row of [second, { ...second, retryPolicy: "default" }]) {
+      const unsafe = { ...raw, providers: [row] };
+      assert.deepEqual(readAgentModelCatalog(Config(structuredClone(unsafe)))
+        .map(({ spec, model }) => [spec.displayName, model]), [["Second", "z"]]);
+      assert.equal(typeof validateProviderList(unsafe.providers, readProviders(config)), "string");
+      assert.throws(() => validate(unsafe));
+      assert.throws(() => validate({ ...unsafe, agentCallsEnabled: false }));
+    }
+  });
+}
+
+test("provider repair cannot carry a grant from an otherwise identical shadowed row", () => {
+  const model = { id: "z", label: "Z" };
+  const first = { ...provider, id: "a", models: [model] };
+  const second = { ...first, models: [{ ...model, agentEnabled: true }] };
+  const raw = { providers: [first, second], agentCallsEnabled: true };
+  const { config, validate } = mountConfigValidation(raw);
+  assert.deepEqual(readAgentModelCatalog(config), []);
+  assert.equal(typeof validateProviderList([second], readProviders(config)), "string");
+  assert.throws(() => validate({ ...raw, providers: [second] }));
+  const kept = { ...raw, providers: [first] };
+  assert.equal(validate(kept), kept);
+});
+
+test("provider repair allows keeping and revoking active grants and granting independently after repair", () => {
+  const granted = { id: "z", label: "Z", agentEnabled: true };
+  const first = { ...provider, id: "a", displayName: "First", models: [granted] };
+  const second = {
+    ...provider, id: "a", displayName: "Second", baseUrl: "https://second.invalid", credentialRef: "SECOND_KEY",
+    models: [granted]
+  };
+  const other = { ...grantedProvider, id: "b" };
+  const raw = { providers: [first, second, other], agentCallsEnabled: true };
+  const { config, validate } = mountConfigValidation(raw);
+  const effectiveGrants = (candidate) => readAgentModelCatalog(Config(structuredClone(candidate)))
+    .map(({ spec, model }) => [spec.id, spec.displayName, model]);
+  const otherGrant = ["b", other.displayName, other.models[0].id];
+  const keptFirst = { ...raw, providers: [first, other] };
+  const revokedFirst = { ...raw, providers: [{ ...first, models: [{ ...granted, agentEnabled: false }] }, other] };
+  const safeSecond = { ...raw, providers: [{ ...second, models: [{ id: "z", label: "Z" }] }, other] };
+  for (const candidate of [keptFirst, revokedFirst, safeSecond]) {
+    assert.equal(validateProviderList(candidate.providers, readProviders(config)), undefined);
+    assert.equal(validate(candidate), candidate);
+  }
+  assert.deepEqual(effectiveGrants(keptFirst), [["a", "First", "z"], otherGrant]);
+  assert.deepEqual(effectiveGrants(revokedFirst), [otherGrant]);
+  assert.deepEqual(effectiveGrants(safeSecond), [otherGrant]);
+
+  const { validate: validateAfterRepair } = mountConfigValidation(safeSecond);
+  const edited = { ...safeSecond, providers: [{ ...safeSecond.providers[0], displayName: "Renamed" }, other] };
+  assert.equal(validateAfterRepair(edited), edited);
+  const newlyGranted = { ...edited, providers: [{ ...edited.providers[0], models: [granted] }, other] };
+  assert.equal(mountConfigValidation(edited).validate(newlyGranted), newlyGranted);
+  assert.deepEqual(effectiveGrants(newlyGranted), [["a", "Renamed", "z"], otherGrant]);
+});
+
 test("apply registers and releases live read-only Agent model discovery", async (t) => {
   const registered = new Map();
   const disposers = [];

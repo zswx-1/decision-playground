@@ -93,8 +93,13 @@ test('a queued stale Agent save cannot restore a revoked grant after a hot updat
   assert.equal(ui.mutations.length, 1)
 })
 
-for (const outcome of ['revision refusal', 'exception']) {
-  test(`a catalog round trip during a pending Agent save cannot revive an expired draft after ${outcome}`, async () => {
+for (const { outcome, renderBetween } of [
+  { outcome: 'revision refusal', renderBetween: true },
+  { outcome: 'exception', renderBetween: true },
+  { outcome: 'revision refusal', renderBetween: false },
+  { outcome: 'exception', renderBetween: false }
+]) {
+  test(`a catalog round trip ${renderBetween ? 'with' : 'without'} an intermediate render expires a pending Agent save after ${outcome}`, async () => {
     const gate = deferred()
     const multi = provider('multi', 'Multi', ['a', 'b'])
     const starting = { providers: [multi], defaultProvider: 'multi', agentCallsEnabled: true }
@@ -116,8 +121,10 @@ for (const outcome of ['revision refusal', 'exception']) {
     assert.equal(started, 1)
     assert.equal(ui.mutations.length, 1)
     ui.publish({ ...starting, providers: [{ ...multi, models: multi.models.slice(0, 1) }] })
-    assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentDraftChanged')
-    assert.deepEqual(checks(), [false])
+    if (renderBetween) {
+      assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentDraftChanged')
+      assert.deepEqual(checks(), [false])
+    }
     ui.publish(structuredClone(starting))
     const restoredWhilePending = checks()
     gate.resolve()
@@ -132,12 +139,12 @@ for (const outcome of ['revision refusal', 'exception']) {
     assert.equal(ui.mutations.length, 1)
 
     // A fresh choice on the restored catalog still saves normally.
-    agentBoxes(ui)[0].props.onChange({ target: { checked: true } })
-    assert.deepEqual(checks(), [true, false])
+    agentBoxes(ui)[1].props.onChange({ target: { checked: true } })
+    assert.deepEqual(checks(), [false, true])
     saveAgent(ui)
     await nextTurn()
     assert.equal(ui.mutations.length, 2)
-    assert.deepEqual(ui.hostValue().providers[0].models, [{ ...multi.models[0], agentEnabled: true }, multi.models[1]])
+    assert.deepEqual(ui.hostValue().providers[0].models, [multi.models[0], { ...multi.models[1], agentEnabled: true }])
     assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentSaved')
   })
 }
@@ -212,6 +219,57 @@ test('a committed Agent save stays displayed until the delayed authoritative sna
   assert.equal(byId(tree, 'dp-agent-save').props.disabled, true)
   assert.equal(byId(tree, 'dp-agent-cancel').props.disabled, true)
   assert.equal(ui.mutations.length, 2)
+})
+
+for (const stage of ['editing', 'queued']) {
+  test(`consecutive catalog notifications expire an Agent draft while ${stage} before the next render`, async () => {
+    const multi = provider('multi', 'Multi', ['a', 'b'])
+    const starting = { providers: [multi], defaultProvider: 'multi', agentCallsEnabled: true }
+    const ui = setup(starting, { queued: true })
+    agentBoxes(ui)[1].props.onChange({ target: { checked: true } })
+    if (stage === 'queued') saveAgent(ui)
+
+    // Neither notification is followed by a render, UI read, or await until both are delivered.
+    ui.publish({ ...starting, providers: [{ ...multi, models: [multi.models[0]] }] })
+    ui.publish(structuredClone(starting))
+    await nextTurn()
+    const tree = ui.settings()
+    assert.deepEqual({
+      writes: ui.mutations.length,
+      stored: ui.hostValue(),
+      checks: agentBoxes(ui).map((node) => node.props.checked),
+      saveDisabled: byId(tree, 'dp-agent-save').props.disabled,
+      feedback: text(byId(tree, 'dp-agent-feedback'))
+    }, {
+      writes: 0, stored: starting, checks: [false, false], saveDisabled: true,
+      feedback: 'agentDraftChanged'
+    })
+
+    agentBoxes(ui)[1].props.onChange({ target: { checked: true } })
+    saveAgent(ui)
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.deepEqual(ui.hostValue().providers[0].models, [multi.models[0], { ...multi.models[1], agentEnabled: true }])
+    assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentSaved')
+  })
+}
+
+test('consecutive timeout-only notifications preserve a queued Agent save and its snapshot echo', async () => {
+  const starting = { ...initial, agentCallsEnabled: true, timeoutMs: 30000 }
+  const ui = setup(starting, { queued: true })
+  agentBoxes(ui)[1].props.onChange({ target: { checked: true } })
+  saveAgent(ui)
+  ui.publish({ ...starting, timeoutMs: 41000 })
+  ui.publish({ ...starting, timeoutMs: 52000 })
+  await nextTurn()
+
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.hostValue().timeoutMs, 52000)
+  assert.deepEqual(ui.hostValue().providers[0].models, [alpha.models[0], { ...alpha.models[1], agentEnabled: true }])
+  assert.deepEqual(ui.value(), ui.hostValue())
+  assert.deepEqual(agentBoxes(ui).map((node) => node.props.checked), [false, true, false])
+  assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentSaved')
+  assert.equal(byId(ui.settings(), 'dp-agent-save').props.disabled, true)
 })
 
 test('a committed Agent projection yields to a delayed external revocation snapshot', async () => {
@@ -656,3 +714,70 @@ test('the panel uses each effective provider’s remembered model even when cata
   assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['beta', 'b'], ['alpha', 'shared']])
   assert.deepEqual(ui.hostValue().defaultModels, { alpha: 'shared', beta: 'b' })
 })
+
+for (const outcome of ['resolve after cancel', 'reject on cancel', 'complete normally']) {
+  test(`two panels share successful model ordering when the newer run will ${outcome}`, async () => {
+    const timeoutGate = deferred()
+    const olderResponse = deferred()
+    const newerResponse = Promise.withResolvers()
+    const multi = provider('multi', 'Multi', ['a', 'b', 'c'])
+    const starting = { providers: [multi], defaultProvider: 'multi', defaultModels: { multi: 'a' }, timeoutMs: 30000 }
+    const calls = []
+    const ui = setup(starting, {
+      queued: true,
+      beforeMutate: ([op]) => op.path[0] === 'timeoutMs' ? timeoutGate.promise : true,
+      run: (_channel, _route, { model }, signal) => {
+        calls.push({ model, signal })
+        if (model === 'b') return olderResponse.promise
+        if (outcome === 'reject on cancel') {
+          signal.addEventListener('abort', () => newerResponse.reject(new Error('Synthetic abort')), { once: true })
+        }
+        return newerResponse.promise
+      }
+    })
+    enterTimeout(ui, '41000')
+    await nextTurn()
+    const older = ui.panel()
+    const newer = ui.panel()
+    function start(panel, model) {
+      change(panel, 'dp-run-model', model)
+      change(panel, 'dp-q-0-instructions', 'Ready?')
+      click(byId(panel(), 'dp-run-submit'))
+    }
+    start(older, 'b')
+    start(newer, 'c')
+    const cancelled = outcome !== 'complete normally'
+    if (cancelled) click(byId(newer(), 'dp-run-submit'))
+    assert.deepEqual(calls.map(({ model, signal }) => [model, signal.aborted]), [['b', false], ['c', cancelled]])
+
+    // Hold the queue until both runs settle, so a spurious newer success can suppress the older write.
+    olderResponse.resolve(success)
+    if (outcome !== 'reject on cancel') newerResponse.resolve(success)
+    await nextTurn()
+    assert.deepEqual(ui.mutations.map(([op]) => op.path[0]), ['timeoutMs'])
+    assert.equal(ui.hostValue().defaultModels.multi, 'a')
+    timeoutGate.resolve(true)
+    await nextTurn()
+
+    const result = (panel) => [...elements(panel())].find(({ props }) => Object.hasOwn(props, 'run') && Object.hasOwn(props, 'running')).props
+    const olderResult = result(older)
+    const newerResult = result(newer)
+    const remembered = ui.mutations.filter(([op]) => op.path[0] === 'defaultModels').map(([op]) => op.value.multi)
+    const expectedModel = cancelled ? 'b' : 'c'
+    assert.deepEqual({
+      olderAnswer: olderResult.run.value,
+      newerAnswer: newerResult.run.value,
+      newerError: newerResult.run.error?.code,
+      running: [olderResult.running, newerResult.running],
+      remembered,
+      stored: ui.hostValue().defaultModels.multi
+    }, {
+      olderAnswer: success.value,
+      newerAnswer: cancelled ? undefined : success.value,
+      newerError: cancelled ? 'cancelled' : undefined,
+      running: [false, false],
+      remembered: [expectedModel],
+      stored: expectedModel
+    })
+  })
+}

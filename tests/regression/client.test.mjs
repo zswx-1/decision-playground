@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { setup, nextTurn, deferred, byId, button, row, click, change, text, elements } from './client-harness.mjs'
+import { readAgentModelCatalog, validateProviderList } from '../../index.js'
 
 const provider = (id, displayName, ...models) => ({
   id, displayName, kind: 'system-one', baseUrl: 'https://example.invalid', endpoint: '/v1/systemone',
@@ -2269,5 +2270,492 @@ for (const accepted of [true, false]) {
     await nextTurn()
     assert.equal(ui.refusals.length, 1)
     assert.deepEqual(ui.hostValue(), { ...initial, agentCallsEnabled: !accepted })
+  })
+}
+
+// ---- Round-2 review: panel selection, settings defaults, model-ID normalization, duplicate repair ----
+const okRun = (requests) => async (_channel, _route, request) => {
+  requests.push(request)
+  return { ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } }
+}
+const selectState = (render, id) => {
+  const node = byId(render(), id)
+  assert.ok(node, `Missing select: ${id}`)
+  return {
+    value: node.props.value,
+    disabled: node.props.disabled,
+    options: [...elements(node)].filter((child) => child.type === 'option')
+      .map((option) => ({ value: option.props.value, label: text(option) }))
+  }
+}
+const panelView = (render) => ({
+  provider: selectState(render, 'dp-run-provider'),
+  model: selectState(render, 'dp-run-model')
+})
+const sharedPair = () => {
+  const left = provider('alpha', 'Alpha', 'a', 'shared')
+  const right = provider('beta', 'Beta', 'b', 'shared')
+  return { left, right, initial: config([left, right], 'alpha', { alpha: 'a', beta: 'b' }) }
+}
+
+test('a temporary model choice expires after the settings default leaves and returns to its provider', async () => {
+  const { initial } = sharedPair()
+  const requests = []
+  const ui = setup(initial, { run: okRun(requests) })
+  const panel = ui.panel()
+  assert.equal(panelView(panel).provider.value, 'alpha')
+  assert.deepEqual(panelView(panel).provider.options.map((option) => option.value), ['alpha', 'beta'])
+  assert.equal(panelView(panel).model.value, 'a')
+  assert.deepEqual(panelView(panel).model.options.map((option) => option.value), ['a', 'shared'])
+  // Stage a choice the user never runs.
+  change(panel, 'dp-run-model', 'shared')
+  assert.equal(panelView(panel).model.value, 'shared')
+  // Switch the default through the real settings control to Beta, then back to Alpha.
+  change(ui.settings, 'dp-default-provider', 'beta')
+  await nextTurn()
+  assert.equal(ui.hostValue().defaultProvider, 'beta')
+  assert.equal(panelView(panel).provider.value, 'beta')
+  assert.equal(panelView(panel).model.value, 'b')
+  assert.deepEqual(panelView(panel).model.options.map((option) => option.value), ['b', 'shared'])
+  change(ui.settings, 'dp-default-provider', 'alpha')
+  await nextTurn()
+  assert.equal(ui.hostValue().defaultProvider, 'alpha')
+  assert.equal(panelView(panel).provider.value, 'alpha')
+  assert.equal(panelView(panel).model.value, 'a')
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['alpha', 'a']])
+  assert.equal(ui.hostValue().defaultModels.alpha, 'a')
+  assert.equal(ui.hostValue().defaultModels.beta, 'b')
+})
+
+for (const kind of ['model leaves the catalog', 'provider is removed and recreated']) {
+  test(`a temporary model choice cannot revive when its ${kind}`, async () => {
+    const { left, right, initial } = sharedPair()
+    const requests = []
+    const ui = setup(initial, { run: okRun(requests) })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'shared')
+    assert.equal(panelView(panel).model.value, 'shared')
+    if (kind === 'model leaves the catalog') {
+      const withoutShared = { ...left, models: left.models.filter((model) => model.id !== 'shared') }
+      ui.publish(config([withoutShared, right], 'alpha', { alpha: 'a', beta: 'b' }))
+      panel()
+      assert.equal(panelView(panel).model.value, 'a')
+      assert.deepEqual(panelView(panel).model.options.map((option) => option.value), ['a'])
+      ui.publish(structuredClone(initial))
+      panel()
+    } else {
+      ui.publish(config([right], 'beta', { alpha: 'a', beta: 'b' }))
+      panel()
+      assert.equal(panelView(panel).provider.value, 'beta')
+      assert.equal(panelView(panel).model.value, 'b')
+      ui.publish(structuredClone(initial))
+      panel()
+    }
+    assert.equal(panelView(panel).provider.value, 'alpha')
+    assert.equal(panelView(panel).model.value, 'a')
+    change(panel, 'dp-q-0-instructions', 'Ready?')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['alpha', 'a']])
+    assert.equal(ui.hostValue().defaultModels.alpha, 'a')
+    assert.equal(ui.hostValue().defaultModels.beta, 'b')
+  })
+}
+
+for (const kind of ['model leaves the catalog', 'provider is removed and recreated']) {
+  test(`a temporary model choice cannot revive after ${kind} across consecutive notifications without a render`, async () => {
+    const { left, right, initial } = sharedPair()
+    const requests = []
+    const ui = setup(initial, { run: okRun(requests) })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'shared')
+    assert.equal(panelView(panel).model.value, 'shared')
+    if (kind === 'model leaves the catalog') {
+      const withoutShared = { ...left, models: left.models.filter((model) => model.id !== 'shared') }
+      ui.publish(config([withoutShared, right], 'alpha', { alpha: 'a', beta: 'b' }))
+      ui.publish(structuredClone(initial))
+    } else {
+      ui.publish(config([right], 'beta', { alpha: 'a', beta: 'b' }))
+      ui.publish(structuredClone(initial))
+    }
+    panel()
+    assert.equal(panelView(panel).provider.value, 'alpha')
+    assert.equal(panelView(panel).model.value, 'a')
+    change(panel, 'dp-q-0-instructions', 'Ready?')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['alpha', 'a']])
+    assert.equal(ui.hostValue().defaultModels.alpha, 'a')
+    assert.equal(ui.hostValue().defaultModels.beta, 'b')
+  })
+}
+test('manual provider switching and unrelated same-provider updates keep the expected selections', async () => {
+  const { initial } = sharedPair()
+  const requests = []
+  const ui = setup(initial, { run: okRun(requests) })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'shared')
+  change(panel, 'dp-run-provider', 'beta')
+  assert.equal(panelView(panel).provider.value, 'beta')
+  assert.equal(panelView(panel).model.value, 'b')
+  change(panel, 'dp-run-provider', 'alpha')
+  assert.equal(panelView(panel).provider.value, 'alpha')
+  assert.equal(panelView(panel).model.value, 'a')
+  // A temporary choice on the still-effective provider survives content-equal and unrelated updates.
+  change(panel, 'dp-run-model', 'shared')
+  ui.publish(structuredClone(initial))
+  panel()
+  assert.equal(panelView(panel).model.value, 'shared')
+  ui.publish({ ...structuredClone(initial), timeoutMs: 12000 })
+  panel()
+  assert.equal(panelView(panel).provider.value, 'alpha')
+  assert.equal(panelView(panel).model.value, 'shared')
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['alpha', 'shared']])
+  assert.equal(ui.hostValue().defaultModels.alpha, 'shared')
+  assert.equal(ui.hostValue().defaultModels.beta, 'b')
+})
+
+for (const [savedDefault, expectedTarget] of [['', 'alpha'], ['alpha', 'alpha'], ['beta', 'beta']]) {
+  test(`editing Beta's display name preserves the saved default (${savedDefault || 'explicitly empty'}) and panel target`, async () => {
+    const initial = config([alpha, beta], savedDefault, { alpha: 'old', beta: 'new' })
+    const requests = []
+    const ui = setup(initial, { run: okRun(requests) })
+    const panel = ui.panel()
+    assert.equal(panelView(panel).provider.value, expectedTarget)
+    edit(ui.settings, 'Beta')
+    change(ui.settings, 'dp-name', 'Beta renamed')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.mutations[0].find(({ path }) => path[0] === 'defaultProvider').value, savedDefault)
+    assert.equal(ui.hostValue().defaultProvider, savedDefault)
+    assert.deepEqual(ui.hostValue().defaultModels, { alpha: 'old', beta: 'new' })
+    assert.equal(ui.hostValue().providers[1].displayName, 'Beta renamed')
+    assert.equal(panelView(panel).provider.value, expectedTarget)
+    assert.deepEqual(panelView(panel).provider.options.map((option) => option.label), ['Alpha', 'Beta renamed'])
+    assert.equal(panelView(panel).model.value, expectedTarget === 'beta' ? 'new' : 'old')
+    change(panel, 'dp-q-0-instructions', 'Ready?')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    assert.deepEqual(requests.map(({ provider, model }) => [provider, model]),
+      [[expectedTarget, expectedTarget === 'beta' ? 'new' : 'old']])
+    assert.equal(ui.hostValue().defaultProvider, savedDefault)
+  })
+}
+
+for (const [savedDefault, expectedDefault] of [['alpha', 'alpha'], ['', 'new-provider']]) {
+  test(`adding a provider keeps an existing default or fills an empty one (saved: ${savedDefault || 'empty'})`, async () => {
+    const initial = config([alpha, beta], savedDefault, { alpha: 'old', beta: 'new' })
+    const ui = setup(initial)
+    const panel = ui.panel()
+    assert.equal(panelView(panel).provider.value, 'alpha')
+    fillCreate(ui.settings)
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.mutations[0].find(({ path }) => path[0] === 'defaultProvider').value, expectedDefault)
+    assert.equal(ui.hostValue().defaultProvider, expectedDefault)
+    assert.deepEqual(ui.hostValue().providers.map(({ id }) => id), ['alpha', 'beta', 'new-provider'])
+    assert.equal(panelView(panel).provider.value, expectedDefault)
+    assert.equal(panelView(panel).model.value, expectedDefault === 'alpha' ? 'old' : '')
+    assert.equal(panelView(panel).model.disabled, expectedDefault !== 'alpha')
+  })
+}
+
+const legacyModels = (ids) => ids.map((id) => ({ id, label: id.trim() || 'Blank' }))
+for (const { memory, expected } of [{ memory: 'target', expected: 'target' }, { memory: ' target ', expected: 'target' }]) {
+  for (const [catalog, optionIds] of [
+    [['first', ' target '], ['first', 'target']],
+    [['  ', ' target '], ['target']],
+    [[' target ', 'first'], ['target', 'first']],
+    [[' target ', 'target'], ['target']]
+  ]) {
+    test(`panel trims legacy model IDs for ${JSON.stringify(catalog)} with memory ${JSON.stringify(memory)}`, async () => {
+      const legacy = { ...alpha, models: legacyModels(catalog) }
+      const initial = config([legacy, beta], 'alpha', { alpha: memory, beta: 'new' })
+      const requests = []
+      const ui = setup(initial, { run: okRun(requests) })
+      const panel = ui.panel()
+      assert.equal(panelView(panel).provider.value, 'alpha')
+      assert.equal(panelView(panel).model.value, expected)
+      assert.deepEqual(panelView(panel).model.options.map((option) => option.value), optionIds)
+      assert.equal(byId(panel(), 'dp-run-submit').props.disabled, false)
+      change(panel, 'dp-q-0-instructions', 'Ready?')
+      pressId(panel, 'dp-run-submit')
+      await nextTurn()
+      assert.deepEqual(requests.map(({ provider, model }) => [provider, model]), [['alpha', expected]])
+      assert.equal(ui.hostValue().defaultModels.alpha, expected)
+      assert.equal(ui.hostValue().defaultModels.beta, 'new')
+      // The original stored catalog stays intact for the settings repair path.
+      assert.deepEqual(ui.hostValue().providers[0].models.map(({ id }) => id), catalog)
+      assert.ok(ui.mutations.every((ops) => !ops.some(({ path }) => path[0] === 'providers')))
+      const memoryWrite = ui.mutations.flat().find(({ path }) => path[0] === 'defaultModels')
+      assert.equal(memoryWrite.value.alpha, expected)
+      edit(ui.settings, 'Alpha')
+      assert.deepEqual(catalog.map((_, index) => modelControl(ui.settings, 'modelId', index + 1).props.value), catalog)
+    })
+  }
+}
+
+test('a panel whose model catalog is only whitespace cannot send a request or alter memory', async () => {
+  const legacy = { ...alpha, models: [{ id: '   ', label: 'Blank' }, { id: '', label: 'Empty' }] }
+  const initial = config([legacy, beta], 'alpha', { alpha: 'target', beta: 'new' })
+  const requests = []
+  const ui = setup(initial, { run: async (...args) => { requests.push(args); return { ok: true } } })
+  const panel = ui.panel()
+  assert.equal(panelView(panel).provider.value, 'alpha')
+  assert.equal(panelView(panel).model.value, '')
+  assert.ok(panelView(panel).model.options.every((option) => option.value === ''))
+  change(panel, 'dp-q-0-instructions', 'Ready?')
+  const submit = byId(panel(), 'dp-run-submit')
+  assert.equal(submit.props.disabled, true)
+  submit.props.onClick()
+  await nextTurn()
+  assert.deepEqual(requests, [])
+  assert.deepEqual(ui.mutations, [])
+  assert.deepEqual(ui.hostValue(), initial)
+})
+
+const effectiveGrants = (value) => readAgentModelCatalog(value).map(({ provider, model }) => [provider, model])
+const withGrant = (entry, id) => ({
+  ...entry,
+  models: entry.models.map((model) => model.id === id ? { ...model, agentEnabled: true } : model)
+})
+
+function setupWithProviderValidation(initial, { beforeMutate, ...options } = {}) {
+  const hostProblems = []
+  const ui = setup(initial, {
+    ...options,
+    beforeMutate: async (ops) => {
+      const current = ui.hostValue()
+      const candidate = { ...current }
+      for (const op of ops) candidate[op.path[0]] = structuredClone(op.value)
+      const problem = validateProviderList(candidate.providers, current.providers)
+      if (problem !== undefined) hostProblems.push(problem)
+      return problem === undefined && await beforeMutate?.(ops) !== false
+    }
+  })
+  return { ui, hostProblems }
+}
+const repairGrantNotice = (render) => byId(render(), 'dp-dup-agent-warning-a')
+const removeProviderRow = (render, name) => click(button(row(render(), name), 'remove'), `Remove ${name}`)
+
+for (const duplicateModels of [false, true]) {
+  test(`ordinary deletion sends a shadowed grant to duplicate repair (${duplicateModels ? 'dual conflict' : 'provider conflict'})`, async () => {
+    const first = provider('a', 'First', 'x')
+    const secondWithoutGrant = {
+      ...provider('a', 'Second', ...(duplicateModels ? ['y', ' y ', 'z'] : ['y', 'z'])),
+      baseUrl: 'https://second.invalid', endpoint: '/second', credentialRef: 'TEST_SECOND_KEY'
+    }
+    const second = withGrant(secondWithoutGrant, 'z')
+    const other = withGrant(provider('b', 'Other', 'z'), 'z')
+    const initial = { ...config([first, second, other], 'a', { a: 'x', b: 'z' }), agentCallsEnabled: true }
+    let refuseRepair = true
+    const { ui, hostProblems } = setupWithProviderValidation(initial, {
+      configured: [first.credentialRef, second.credentialRef, other.credentialRef],
+      beforeMutate: () => !refuseRepair
+    })
+    const assertOriginal = () => {
+      assert.deepEqual(ui.hostValue(), initial)
+      assert.deepEqual(effectiveGrants(ui.hostValue()), [['b', 'z']])
+      assert.deepEqual(ui.unsets, [])
+    }
+    assertOriginal()
+    removeProviderRow(ui.settings, 'First')
+    await nextTurn()
+    assertOriginal()
+    assert.deepEqual(ui.mutations, [])
+    assert.match(text(ui.settings()), /repairShadowedDelete/)
+
+    change(ui.settings, 'dp-dup-keep-1', '')
+    assert.equal(text(repairGrantNotice(ui.settings)), 'repairShadowedAgentGrants')
+    pressId(ui.settings, 'dp-dup-undo')
+    assert.equal(byId(ui.settings(), 'dp-dup-keep-1').props.checked, false)
+    assert.deepEqual(ui.mutations, [])
+    assertOriginal()
+
+    change(ui.settings, 'dp-dup-keep-1', '')
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.deepEqual(hostProblems, [])
+    assert.match(text(ui.settings()), /saveRefused/)
+    assertOriginal()
+
+    refuseRepair = false
+    change(ui.settings, 'dp-dup-keep-1', '')
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 2)
+    assert.deepEqual(hostProblems, [])
+    assert.deepEqual(ui.hostValue(), { ...initial, providers: [secondWithoutGrant, other], defaultModels: { a: 'y', b: 'z' } })
+    assert.deepEqual(effectiveGrants(ui.hostValue()), [['b', 'z']])
+    assert.deepEqual(ui.unsets, [first.credentialRef])
+  })
+}
+
+for (const keepFirst of [true, false]) {
+  test(`ordinary deletion keeps ${keepFirst ? 'the effective first row and its grants' : 'an ungranted successor'}`, async () => {
+    const first = withGrant(provider('a', 'First', 'x'), 'x')
+    const second = keepFirst ? withGrant(provider('a', 'Second', 'z'), 'z') : provider('a', 'Second', 'z')
+    const other = withGrant(provider('b', 'Other', 'z'), 'z')
+    const initial = { ...config([first, second, other], 'a', { a: 'x', b: 'z' }), agentCallsEnabled: true }
+    let allowDelete = false
+    const { ui, hostProblems } = setupWithProviderValidation(initial, {
+      configured: [first.credentialRef, other.credentialRef],
+      beforeMutate: () => allowDelete
+    })
+    assert.deepEqual(effectiveGrants(ui.hostValue()), [['a', 'x'], ['b', 'z']])
+    removeProviderRow(ui.settings, keepFirst ? 'Second' : 'First')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.deepEqual(ui.hostValue(), initial)
+    assert.deepEqual(effectiveGrants(ui.hostValue()), [['a', 'x'], ['b', 'z']])
+    assert.deepEqual(ui.unsets, [])
+    assert.match(text(ui.settings()), /saveRefused/)
+
+    allowDelete = true
+    removeProviderRow(ui.settings, keepFirst ? 'Second' : 'First')
+    await nextTurn()
+    assert.deepEqual(hostProblems, [])
+    assert.equal(ui.mutations.length, 2)
+    assert.deepEqual(ui.hostValue(), { ...initial, providers: [keepFirst ? first : second, other], defaultModels: { a: keepFirst ? 'x' : 'z', b: 'z' } })
+    assert.deepEqual(effectiveGrants(ui.hostValue()), keepFirst ? [['a', 'x'], ['b', 'z']] : [['b', 'z']])
+    assert.deepEqual(ui.unsets, []) // The surviving same-ID row still uses the reference.
+    assert.doesNotMatch(text(ui.settings()), /repairShadowedDelete/)
+  })
+}
+
+test('duplicate repair requires a fresh Agent grant when keeping the third provider row', async () => {
+  const first = withGrant(provider('a', 'First', 'x'), 'x')
+  const middle = provider('a', 'Middle', 'm')
+  const thirdWithoutGrant = {
+    ...provider('a', 'Third', 'z'), baseUrl: 'https://third.invalid', endpoint: '/third', credentialRef: 'TEST_THIRD_KEY'
+  }
+  const third = withGrant(thirdWithoutGrant, 'z')
+  const other = withGrant(provider('b', 'Other', 'z'), 'z')
+  const initial = { ...config([first, middle, third, other]), agentCallsEnabled: true }
+  const { ui, hostProblems } = setupWithProviderValidation(initial)
+  // Keeping the old flag would enable a/z, so the Host must refuse that candidate.
+  assert.notEqual(validateProviderList([third, other], initial.providers), undefined)
+  assert.equal(validateProviderList([thirdWithoutGrant, other], initial.providers), undefined)
+  assert.deepEqual(effectiveGrants({ ...initial, providers: [third, other] }), [['a', 'z'], ['b', 'z']])
+  assert.deepEqual(effectiveGrants(ui.hostValue()), [['a', 'x'], ['b', 'z']])
+  assert.equal(repairGrantNotice(ui.settings), undefined)
+  change(ui.settings, 'dp-dup-keep-2', '')
+  const selectedNotice = repairGrantNotice(ui.settings)
+  change(ui.settings, 'dp-dup-keep-1', '')
+  assert.equal(repairGrantNotice(ui.settings), undefined)
+  change(ui.settings, 'dp-dup-keep-2', '')
+  assert.equal(byId(ui.settings(), 'dp-dup-keep-2').props.checked, true)
+  assert.equal(ui.mutations.length, 0)
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+
+  assert.deepEqual(hostProblems, [])
+  assert.deepEqual(effectiveGrants(ui.hostValue()), [['b', 'z']])
+  assert.equal(text(selectedNotice), 'repairShadowedAgentGrants')
+  assert.equal(selectedNotice.props.role, 'status')
+  assert.equal(ui.mutations.length, 1)
+  assert.ok(!ui.mutations[0].some(({ path }) => path[0] === 'agentCallsEnabled'))
+  assert.equal(ui.hostValue().agentCallsEnabled, true)
+  assert.deepEqual(ui.hostValue().providers, [thirdWithoutGrant, other])
+  const boxes = agentBoxes(ui.settings)
+  assert.deepEqual(boxes.map(({ props }) => [props['aria-label'], props.checked]), [
+    ['z · Third · a/z', false], ['z · Other · b/z', true]
+  ])
+  setAgentCheck(ui.settings, 0, true)
+  assert.deepEqual(effectiveGrants(ui.hostValue()), [['b', 'z']])
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.deepEqual(hostProblems, [])
+  assert.equal(ui.mutations.length, 2)
+  assert.deepEqual(effectiveGrants(ui.hostValue()), [['a', 'z'], ['b', 'z']])
+  assert.deepEqual(ui.hostValue().providers, [third, other])
+})
+
+for (const order of ['second-last', 'second-first', 'keep-first']) {
+  test(`duplicate repair keeps the selected legacy row with duplicate model IDs (${order})`, async () => {
+    const first = order === 'keep-first' ? withGrant(provider('a', 'First', 'x'), 'x') : provider('a', 'First', 'x')
+    const secondWithoutGrant = provider('a', 'Second', 'y', ' y ', 'z')
+    const second = withGrant(secondWithoutGrant, 'z')
+    const rows = order === 'second-first' ? [second, first] : [first, second]
+    const initial = { ...config([...rows, beta], 'a', { a: 'x', beta: 'new' }), agentCallsEnabled: true }
+    const { ui, hostProblems } = setupWithProviderValidation(initial)
+    // Legacy model conflicts may survive the first repair stage, but a shadowed grant may not.
+    if (order === 'second-first') assert.equal(validateProviderList([second, beta], initial.providers), undefined)
+    else assert.notEqual(validateProviderList([second, beta], initial.providers), undefined)
+    assert.equal(validateProviderList([secondWithoutGrant, beta], initial.providers), undefined)
+    assert.equal(validateProviderList([first, beta], initial.providers), undefined)
+    const newModelConflict = { ...first, models: [...provider('a', 'First', 'x').models, { id: ' x ', label: 'Alias' }] }
+    assert.match(validateProviderList([newModelConflict, beta], initial.providers) ?? '', /duplicate model id/)
+    assert.match(validateProviderList([first, { ...beta, models: second.models }], initial.providers) ?? '', /duplicate model id/)
+    const granted = withGrant(second, 'y')
+    assert.notEqual(validateProviderList([granted, beta], initial.providers), undefined)
+    const keepFirst = order === 'keep-first'
+    const kept = keepFirst ? first : second
+    const keepIndex = rows.indexOf(kept)
+    const before = order === 'second-last' ? [] : [['a', keepFirst ? 'x' : 'z']]
+    assert.deepEqual(effectiveGrants(ui.hostValue()), before)
+    if (keepIndex !== 0) assert.deepEqual(effectiveGrants({ ...initial, providers: [second, beta] }), [['a', 'z']])
+    const repair = byId(ui.settings(), 'dp-duplicate-providers')
+    assert.ok(repair, 'duplicate repair view must be visible')
+    assert.match(text(repair), /First/)
+    assert.match(text(repair), /Second/)
+    assert.equal(byId(ui.settings(), `dp-dup-keep-${keepIndex}`).props.checked, false)
+    change(ui.settings, `dp-dup-keep-${keepIndex}`, '')
+    assert.equal(byId(ui.settings(), `dp-dup-keep-${keepIndex}`).props.checked, true)
+    const selectedNotice = repairGrantNotice(ui.settings)
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.equal(ui.refusals.length, 0)
+    assert.equal(hostProblems.length, 0, `Host refused the repair: ${hostProblems.join('; ')}`)
+    assert.equal(ui.mutations.length, 1)
+    assert.deepEqual(effectiveGrants(ui.hostValue()), before)
+    if (keepIndex === 0) assert.equal(selectedNotice, undefined)
+    else assert.equal(text(selectedNotice), 'repairShadowedAgentGrants')
+    const expected = keepIndex === 0 ? kept : secondWithoutGrant
+    assert.deepEqual(ui.hostValue().providers, [expected, beta])
+    assert.equal(ui.hostValue().agentCallsEnabled, true)
+    assert.equal(ui.hostValue().defaultProvider, 'a')
+    assert.equal(ui.hostValue().defaultModels.a, keepFirst ? 'x' : 'y')
+    assert.equal(ui.hostValue().defaultModels.beta, 'new')
+    if (keepFirst) return
+    // The retained Second row still has y / ' y ' and can be repaired in the editor afterwards.
+    edit(ui.settings, 'Second')
+    change(ui.settings, 'dp-name', 'Second renamed')
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.equal(ui.hostValue().providers[0].displayName, 'Second')
+    assert.match(text(ui.settings()), /duplicateModelId/)
+    modelControl(ui.settings, 'modelId', 2).props.onChange({ target: { value: 'y-alias' } })
+    press(ui.settings, 'save')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 2)
+    assert.equal(ui.refusals.length, 0)
+    assert.equal(hostProblems.length, 0, `Host refused the repaired row: ${hostProblems.join('; ')}`)
+    const savedSecond = ui.hostValue().providers[0]
+    assert.equal(savedSecond.displayName, 'Second renamed')
+    assert.deepEqual(savedSecond.models.map(({ id }) => id), ['y', 'y-alias', 'z'])
+    assert.deepEqual(effectiveGrants(ui.hostValue()), before)
+    assert.deepEqual(ui.hostValue().providers[1], beta)
+    assert.equal(ui.hostValue().defaultModels.a, 'y')
+    assert.equal(ui.hostValue().defaultModels.beta, 'new')
+    if (keepIndex === 0) return
+    assert.equal(agentBoxes(ui.settings)[2].props.checked, false)
+    setAgentCheck(ui.settings, 2, true)
+    assert.deepEqual(effectiveGrants(ui.hostValue()), [])
+    saveAgent(ui.settings)
+    await nextTurn()
+    assert.deepEqual(hostProblems, [])
+    assert.equal(ui.mutations.length, 3)
+    assert.deepEqual(effectiveGrants(ui.hostValue()), [['a', 'z']])
   })
 }

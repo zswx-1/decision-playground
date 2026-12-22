@@ -93,6 +93,8 @@ window.__ModuleLoader__.load({
 				duplicateId: 'Another provider already uses this ID.',
 				duplicateRowsTitle: 'Duplicate provider IDs',
 				duplicateRowsHint: 'The runtime only uses the first row of each ID. Choose one row to keep in every group; rows marked for deletion are removed together when you apply the repair, and only their own credentials are cleared.',
+				repairShadowedAgentGrants: 'Applying the repair clears this row’s previous Agent selections. To grant access, select its models again and save in Allow Agent calls.',
+				repairShadowedDelete: 'Deleting this row would keep a provider with previous Agent selections. Use the duplicate provider repair above to choose the row to keep.',
 				dedupeKeep: 'Keep this row',
 				dedupeDelete: 'Will be deleted',
 				dedupeUndecided: 'Choose one to keep',
@@ -270,6 +272,8 @@ window.__ModuleLoader__.load({
 				duplicateId: '已有其他提供商使用这个 ID。',
 				duplicateRowsTitle: '提供商 ID 重复',
 				duplicateRowsHint: '运行时只使用每个 ID 的首行。请为每组选择一个要保留的行；标记为删除的行会在点击「应用修复」时一次性移除，且只清除这些行自有的凭据。',
+				repairShadowedAgentGrants: '应用修复会清除本行原有的 Agent 授权勾选。需要授权时，请到「允许 Agent 调用」区重新勾选模型并保存。',
+				repairShadowedDelete: '删除此行会留下带有旧 Agent 授权勾选的后续行。请在上方的提供商 ID 修复区选择要保留的行。',
 				dedupeKeep: '保留这一行',
 				dedupeDelete: '将被删除',
 				dedupeUndecided: '请选择一行保留',
@@ -1277,13 +1281,20 @@ window.__ModuleLoader__.load({
 		/**
 		 * Subscribe a component to one snapshot store (`getSnapshot`/`subscribe`).
 		 * @param {{getSnapshot: Function, subscribe: Function}} store - the store.
+		 * @param {Function} observe - inspect each publication using stable instance state.
 		 * @returns {object} the current snapshot.
 		 */
-		function useSnapshot(store) {
+		function useSnapshot(store, observe) {
 			const [snapshot, setSnapshot] = useState(() => store.getSnapshot());
 			useEffect(() => {
-				setSnapshot(store.getSnapshot());
-				return store.subscribe(() => setSnapshot(store.getSnapshot()));
+				function publish() {
+					const next = store.getSnapshot();
+					observe(next);
+					setSnapshot(next);
+				}
+				const unsubscribe = store.subscribe(publish);
+				publish();
+				return unsubscribe;
 			}, [store]);
 			return snapshot;
 		}
@@ -1299,7 +1310,6 @@ window.__ModuleLoader__.load({
 			// missing-description fallback and for the page once the row is opened.
 			// Destinations never switch, so this early return is stable per instance.
 			if (view === 'summary') return h('span', null, t('summary'));
-			const snapshot = useSnapshot(configForm);
 			const [openIdentity, setOpenIdentity] = useState(null);
 			const [draft, setDraft] = useState(null);
 			const [secret, renderSecret] = useState('');
@@ -1342,7 +1352,7 @@ window.__ModuleLoader__.load({
 			 * staged. It only targets saved models with the given baseline fingerprint;
 			 * its own feedback never shares the provider editor's error/notice.
 			 */
-			const [grantDraft, setGrantDraft] = useState(null);
+			const [grantDraft, renderGrantDraft] = useState(null);
 			const [agentError, setAgentError] = useState(null);
 			const [agentNotice, setAgentNotice] = useState(null);
 			const [agentSaving, setAgentSaving] = useState(false);
@@ -1360,10 +1370,11 @@ window.__ModuleLoader__.load({
 			 */
 			const [operationGeneration] = useState(() => ({
 				epoch: 0, draftId: 0, active: 0, latestDraft: null,
-				agentDraftEdits: 0, agentSaveSeq: 0, pendingAgentSave: null,
+				agentDraftEdits: 0, agentSaveSeq: 0, latestGrantDraft: null, pendingAgentSave: null,
 				globalWrites: { timeoutMs: 0, defaultProvider: 0 }, credentialEdits: { secret: 0, accountId: 0 }
 			}));
 			const [latestCredentials] = useState(() => ({ secret: '', accountId: '' }));
+			const snapshot = useSnapshot(configForm, observeAgentDraft);
 			function setSecret(next) {
 				latestCredentials.secret = next;
 				renderSecret(next);
@@ -1387,8 +1398,6 @@ window.__ModuleLoader__.load({
 			const agentFingerprint = agentSnapshotFingerprint(value, providers);
 			/** A draft survives hot updates only while its baseline still matches. */
 			const activeGrantDraft = grantDraft !== null && grantDraft.baseline === agentFingerprint ? grantDraft : null;
-			const staleGrantDraft = grantDraft !== null && activeGrantDraft === null;
-			const observingAgentCommit = agentSaving && operationGeneration.pendingAgentSave?.expectedFingerprint === agentFingerprint;
 			const visibleCommittedGrant = committedGrant !== null && snapshot !== undefined && snapshot.status === 'ready'
 				&& (committedGrant.revision !== undefined
 					? snapshot.revision === committedGrant.revision
@@ -1412,13 +1421,21 @@ window.__ModuleLoader__.load({
 				return isValidTimeout(stored) ? stored : DEFAULT_TIMEOUT_MS;
 			}
 
-			useEffect(() => {
-				if (!staleGrantDraft) return;
+			function observeAgentDraft(next) {
+				const draft = operationGeneration.latestGrantDraft;
+				if (draft === null) return;
+				const live = next?.status === 'ready' ? next.value : undefined;
+				const fingerprint = live === undefined ? null : agentSnapshotFingerprint(live, live.providers);
 				const pendingSave = operationGeneration.pendingAgentSave;
+				if (fingerprint === draft.baseline) {
+					// Once the expected write is visible, a reversal is a new update.
+					if (pendingSave?.sawChangedSnapshot) expireAgentDraft();
+					return;
+				}
 				if (pendingSave !== null) pendingSave.sawChangedSnapshot = true;
-				// Only a successfully acknowledged write can account for its own projection.
-				if (!observingAgentCommit) expireAgentDraft();
-			}, [staleGrantDraft, agentFingerprint, observingAgentCommit]);
+				// A matching write echo is provisional until the save acknowledges it.
+				if (fingerprint === null || fingerprint !== pendingSave?.expectedFingerprint) expireAgentDraft();
+			}
 
 			useEffect(() => {
 				if (!timeoutEdit.dirty && timeoutEdit.pending === null) setTimeoutInput(String(readSavedTimeout()));
@@ -1566,6 +1583,11 @@ window.__ModuleLoader__.load({
 				setDraft(next);
 			}
 
+			function setGrantDraft(next) {
+				operationGeneration.latestGrantDraft = next;
+				renderGrantDraft(next);
+			}
+
 			function expireAgentDraft() {
 				operationGeneration.agentDraftEdits += 1;
 				setGrantDraft(null);
@@ -1575,25 +1597,25 @@ window.__ModuleLoader__.load({
 
 			/**
 			 * Stage one independent Agent-access edit. A draft from another saved
-			 * snapshot is dropped and rebuilt from the current saved rows. Edits feed
-			 * a functional updater so two controls changed in one render both land.
+			 * snapshot is dropped and rebuilt from the current saved rows. Keep the
+			 * latest draft visible to notifications and other edits before React renders.
 			 * @param {(draft: object) => object} update - pure draft transition.
 			 */
 			function updateAgentDraft(update) {
 				if (!writable || busy || operationGeneration.active > 0 || visibleCommittedGrant !== null) return;
+				const live = writableConfig(configForm);
+				if (live === undefined || agentSnapshotFingerprint(live, live.providers) !== agentFingerprint) return;
 				setCommittedGrant(null);
 				operationGeneration.agentDraftEdits += 1;
 				setAgentError((current) => current === 'saveRefused' ? current : null);
 				setAgentNotice(null);
-				setGrantDraft((current) => {
-					const active = current !== null && current.baseline === agentFingerprint ? current : null;
-					const base = active !== null ? active : {
-						baseline: agentFingerprint,
-						switchOn: savedSwitchOn,
-						checks: Object.fromEntries(agentRows.map((row) => [row.key, row.checked]))
-					};
-					return update(base);
-				});
+				const current = operationGeneration.latestGrantDraft;
+				const base = current?.baseline === agentFingerprint ? current : {
+					baseline: agentFingerprint,
+					switchOn: savedSwitchOn,
+					checks: Object.fromEntries(agentRows.map((row) => [row.key, row.checked]))
+				};
+				setGrantDraft(update(base));
 			}
 
 			/** Discard the independent Agent-access draft and its own feedback. */
@@ -1615,8 +1637,8 @@ window.__ModuleLoader__.load({
 			 * draft/feedback independent from the provider editor.
 			 */
 			async function saveAgentSettings() {
-				const draftSnapshot = activeGrantDraft;
-				if (!writable || busy || draftSnapshot === null || visibleCommittedGrant !== null) return;
+				const draftSnapshot = operationGeneration.latestGrantDraft;
+				if (!writable || busy || operationGeneration.active > 0 || draftSnapshot === null || visibleCommittedGrant !== null) return;
 				const editId = operationGeneration.agentDraftEdits;
 				const sequence = ++operationGeneration.agentSaveSeq;
 				const pendingSave = { expectedFingerprint: null, sawChangedSnapshot: false };
@@ -1909,10 +1931,11 @@ window.__ModuleLoader__.load({
 							setError(t('duplicateId'));
 							return null;
 						}
-						const accepted = await mutate(providerWrite(current, nextProviders, [stored.id], stored.id));
+						const fallback = draft.isNew ? stored.id : (current.defaultProvider ?? '');
+						const accepted = await mutate(providerWrite(current, nextProviders, [stored.id], fallback));
 						// A delete/recreate can keep the same saved fields while replacing
 						// the model row a pending Agent grant originally referred to.
-						if (accepted === true && grantDraft !== null
+						if (accepted === true && operationGeneration.latestGrantDraft !== null
 							&& draft.models.some((entry) => entry.dpSource === undefined)) expireAgentDraft();
 						return accepted;
 					});
@@ -2093,15 +2116,26 @@ window.__ModuleLoader__.load({
 			 * @returns {Promise<void>} settles after the write attempt.
 			 */
 			async function deleteProvider(provider) {
+				const providersAtClick = writableConfig(configForm)?.providers;
+				const identity = providerIdentity(provider);
+				if (Array.isArray(providersAtClick) && wouldExposeShadowedGrant(providersAtClick, indexOfProvider(providersAtClick, identity))) {
+					setNotice(null);
+					setError(t('repairShadowedDelete'));
+					return;
+				}
 				if (!window.confirm(t('deleteConfirm'))) return;
 				const token = beginOperation();
 				setError(null);
 				setNotice(null);
 				try {
 					const remaining = await queueConfigWrite(configForm, async (current, mutate) => {
-						const currentIndex = Array.isArray(current?.providers) ? indexOfProvider(current.providers, providerIdentity(provider)) : -1;
+						const currentIndex = Array.isArray(current?.providers) ? indexOfProvider(current.providers, identity) : -1;
 						if (currentIndex === -1) {
 							setError(t('providerChanged'));
+							return;
+						}
+						if (wouldExposeShadowedGrant(current.providers, currentIndex)) {
+							setError(t('repairShadowedDelete'));
 							return;
 						}
 						const remaining = removeProviderAt(current.providers, currentIndex);
@@ -2175,6 +2209,17 @@ window.__ModuleLoader__.load({
 				}
 			}
 
+			function wouldExposeShadowedGrant(providers, index) {
+				const id = providers[index]?.id;
+				if (!isProviderId(id) || providers.findIndex((row) => row?.id === id) !== index) return false;
+				const promoted = providers.find((row, position) => position > index && row?.id === id);
+				return hasSavedAgentGrants(promoted);
+			}
+
+			function hasSavedAgentGrants(provider) {
+				return Array.isArray(provider?.models) && provider.models.some((model) => model?.agentEnabled === true);
+			}
+
 			/**
 			 * Commit the duplicate repair in one write. Each duplicate group keeps
 			 * exactly the row the user marked; every other row of that group is
@@ -2196,6 +2241,7 @@ window.__ModuleLoader__.load({
 							return;
 						}
 						const remove = new Set(invalidIndexes);
+						const clearGrants = new Set();
 						for (const id of duplicateIds) {
 							const indexes = [];
 							providers.forEach((provider, index) => {
@@ -2207,8 +2253,27 @@ window.__ModuleLoader__.load({
 								return;
 							}
 							for (const index of indexes) if (index !== chosen.index) remove.add(index);
+							if (chosen.index === indexes[0]) continue;
+							const hasGrants = hasSavedAgentGrants(current.providers[chosen.index]);
+							if (hasGrants !== hasSavedAgentGrants(providers[chosen.index])) {
+								setRepairChoices({});
+								setError(t('repairChanged'));
+								return;
+							}
+							if (hasGrants) clearGrants.add(chosen.index);
 						}
-						const nextProviders = current.providers.filter((_, index) => !remove.has(index));
+						const nextProviders = current.providers.flatMap((provider, index) => {
+							if (remove.has(index)) return [];
+							if (!clearGrants.has(index)) return [provider];
+							// The Host ignores these grants while the row is shadowed.
+							const models = provider.models.map((model) => {
+								if (model?.agentEnabled !== true) return model;
+								const next = { ...model };
+								delete next.agentEnabled;
+								return next;
+							});
+							return [{ ...provider, models }];
+						});
 						// Defense in depth: never send a candidate the Host gate would refuse.
 						if (duplicateProviderIds(nextProviders).length > 0) {
 							setError(t('duplicateUnresolved'));
@@ -2489,6 +2554,9 @@ window.__ModuleLoader__.load({
 					const groupChildren = [h('div', { key: 'id', className: 'dp-dup-id' }, id)];
 					const choice = repairChoices[id];
 					const chosen = choice?.identity === repairIdentity ? choice.index : undefined;
+					const first = providers.findIndex((provider) => provider?.id === id);
+					const showGrantWarning = Number.isInteger(chosen) && chosen !== first && hasSavedAgentGrants(providers[chosen]);
+					const warningId = 'dp-dup-agent-warning-' + id;
 					providers.forEach((provider, index) => {
 						if (provider === null || typeof provider !== 'object' || provider.id !== id) return;
 						const chosenHere = Number.isInteger(chosen) && chosen === index;
@@ -2502,6 +2570,7 @@ window.__ModuleLoader__.load({
 								name: 'dp-dup-keep-' + id,
 								className: 'dp-dup-radio',
 								checked: chosenHere,
+								'aria-describedby': chosenHere && showGrantWarning ? warningId : undefined,
 								disabled: busy || !writable,
 								onChange: () => setRepairChoices((choices) => ({ ...choices, [id]: { index, identity: repairIdentity } }))
 							}),
@@ -2509,6 +2578,9 @@ window.__ModuleLoader__.load({
 							h('span', { className: 'dp-dup-mark' }, marker)
 						));
 					});
+					if (showGrantWarning) {
+						groupChildren.push(h('div', { key: 'agent-warning', id: warningId, className: 'dp-hint', role: 'status' }, t('repairShadowedAgentGrants')));
+					}
 					children.push(h('div', { key: 'group-' + id, className: 'dp-dup-group' }, groupChildren));
 				}
 				if (invalidIndexes.length > 0) {
@@ -2960,8 +3032,7 @@ window.__ModuleLoader__.load({
 					}
 					group.rows.push(row);
 				}
-				const feedback = agentError !== null ? t(agentError)
-					: staleGrantDraft && !observingAgentCommit ? t('agentDraftChanged') : null;
+				const feedback = agentError !== null ? t(agentError) : null;
 				const scroller = h('div', {
 					id: 'dp-agent-models-scroll',
 					className: 'dp-agent-scroll',
@@ -3298,8 +3369,12 @@ window.__ModuleLoader__.load({
 		 */
 		function modelEntriesOf(provider) {
 			if (provider === undefined || provider === null || !Array.isArray(provider.models)) return [];
-			return provider.models.filter((entry) => entry !== null && entry !== undefined
-				&& typeof entry.id === 'string' && entry.id !== '');
+			const entries = new Map();
+			for (const entry of provider.models) {
+				const id = typeof entry?.id === 'string' ? entry.id.trim() : '';
+				if (id !== '' && !entries.has(id)) entries.set(id, { ...entry, id });
+			}
+			return [...entries.values()];
 		}
 
 		/**
@@ -3313,7 +3388,8 @@ window.__ModuleLoader__.load({
 		function modelIdFor(provider, defaultModels, current) {
 			const entries = modelEntriesOf(provider);
 			if (entries.some((entry) => entry.id === current)) return current;
-			const remembered = provider === undefined ? undefined : defaultModels[provider.id];
+			const stored = provider === undefined ? undefined : defaultModels[provider.id];
+			const remembered = typeof stored === 'string' ? stored.trim() : '';
 			if (entries.some((entry) => entry.id === remembered)) return remembered;
 			return entries.length === 0 ? '' : entries[0].id;
 		}
@@ -3614,14 +3690,9 @@ window.__ModuleLoader__.load({
 		 */
 		function DecisionPanel(props) {
 			const { configForm, bridge, t } = props;
-			const snapshot = useSnapshot(configForm);
-			const value = snapshot !== undefined && snapshot.status === 'ready' ? snapshot.value : undefined;
-			const providers = dedupeProvidersById(value?.providers).filter((provider) => isProviderId(provider.id));
-			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
-			const writable = snapshot !== undefined && snapshot.writable === true;
-
-			const [providerId, setProviderId] = useState('');
-			const [modelSelection, setModelSelection] = useState(null);
+			const [selection] = useState(() => ({ providerId: '', model: null }));
+			const [providerId, renderProviderId] = useState('');
+			const [modelSelection, renderModelSelection] = useState(null);
 			const [cards, setCards] = useState(() => [blankQuestion('q1')]);
 			const [stateText, setStateText] = useState('');
 			const [running, setRunning] = useState(false);
@@ -3629,27 +3700,52 @@ window.__ModuleLoader__.load({
 			const [lastRun, setLastRun] = useState(null);
 			/** Controller of the run in flight; the submit button aborts it while running. */
 			const runAbort = useRef(null);
-			/** Row lifecycles derived from the existing provider snapshots, not render counts. */
-			const providerLifecycles = useRef({ rows: new Map(), generations: new Map() });
-			const currentRows = new Map(providers.map((provider) => [provider.id, JSON.stringify(draftOf(provider, false))]));
-			const lifecycle = providerLifecycles.current;
-			for (const [id, identity] of currentRows) {
-				if (lifecycle.rows.get(id) !== identity) {
-					lifecycle.generations.set(id, (lifecycle.generations.get(id) ?? 0) + 1);
+			const [lifecycle] = useState(() => ({ rows: new Map(), generations: new Map() }));
+			const snapshot = useSnapshot(configForm, observeProviders);
+			const value = snapshot?.status === 'ready' ? snapshot.value : undefined;
+			const providers = panelProviders(value);
+			const defaultModels = value !== undefined && value.defaultModels !== null && typeof value.defaultModels === 'object' ? value.defaultModels : {};
+			const writable = snapshot !== undefined && snapshot.writable === true;
+
+			function panelProviders(config) {
+				return dedupeProvidersById(config?.providers).filter((provider) => isProviderId(provider.id));
+			}
+
+			function selectProvider(rows, preferred, fallback) {
+				return rows.find((row) => row.id === preferred) ?? rows.find((row) => row.id === fallback) ?? rows[0];
+			}
+
+			function setModelSelection(next) {
+				selection.model = next;
+				renderModelSelection(next);
+			}
+
+			function observeProviders(next) {
+				const config = next?.status === 'ready' ? next.value : undefined;
+				const rows = panelProviders(config);
+				const currentRows = new Map(rows.map((row) => [row.id, JSON.stringify(draftOf(row, false))]));
+				for (const [id, identity] of currentRows) {
+					if (lifecycle.rows.get(id) !== identity) {
+						lifecycle.generations.set(id, (lifecycle.generations.get(id) ?? 0) + 1);
+					}
+				}
+				lifecycle.rows = currentRows;
+				const selected = selection.model;
+				if (selected !== null) {
+					const active = selectProvider(rows, selection.providerId, config?.defaultProvider);
+					if (active?.id !== selected.providerId || !modelEntriesOf(active).some((entry) => entry.id === selected.modelId)) {
+						setModelSelection(null);
+					}
 				}
 			}
-			lifecycle.rows = currentRows;
 
 			useEffect(() => () => {
 				const active = runAbort.current;
 				if (active !== null) active.abort();
 			}, []);
 
-			const activeProvider = providers.find((provider) => provider.id === providerId)
-				?? providers.find((provider) => value !== undefined && provider.id === value.defaultProvider)
-				?? providers[0];
+			const activeProvider = selectProvider(providers, providerId, value?.defaultProvider);
 			const activeProviderId = activeProvider === undefined ? '' : activeProvider.id;
-			const activeProviderLifecycle = lifecycle.generations.get(activeProviderId);
 			const models = modelEntriesOf(activeProvider);
 			const currentModelId = modelSelection?.providerId === activeProviderId ? modelSelection.modelId : '';
 			const activeModelId = modelIdFor(activeProvider, defaultModels, currentModelId);
@@ -3695,7 +3791,8 @@ window.__ModuleLoader__.load({
 
 			/** @param {object} event @returns {void} */
 			function changeProvider(event) {
-				setProviderId(event.target.value);
+				selection.providerId = event.target.value;
+				renderProviderId(selection.providerId);
 				setModelSelection(null);
 			}
 
@@ -3720,7 +3817,7 @@ window.__ModuleLoader__.load({
 				}
 				const requestQuestions = snapshotCards(cards);
 				const requestProviderIdentity = activeProvider === undefined ? undefined : JSON.stringify(draftOf(activeProvider, false));
-				const requestProviderLifecycle = activeProviderLifecycle;
+				const requestProviderLifecycle = lifecycle.generations.get(activeProviderId);
 				const memoryRun = beginModelMemoryRun(configForm, activeProviderId);
 				const controller = new AbortController();
 				runAbort.current = controller;
@@ -3729,6 +3826,7 @@ window.__ModuleLoader__.load({
 				setLastRun(null);
 				try {
 					const response = await bridge.run(payload.value, controller.signal);
+					controller.signal.throwIfAborted();
 					if (response !== null && typeof response === 'object' && response.ok === true) {
 						setLastRun({ questions: requestQuestions, value: response.value });
 						if (runAbort.current === controller) runAbort.current = null;

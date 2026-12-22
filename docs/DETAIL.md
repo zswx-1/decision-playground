@@ -37,6 +37,8 @@ M3 起适配层在 `runDecision` 被调用时发送 HTTP 请求。M4 起面板�
 1. **默认项**（列表上方一行）：默认 Provider 下拉、超时（毫秒）。默认 Provider 选中即提交；超时只在失焦时提交有效更改：有效范围 1..2147483647 毫秒，范围内取整，非法或未变的值不写入并恢复为待提交值或已保存值。两项反馈按字段分开显示在下方（「默认 Provider · 已保存。」/「超时（毫秒） · 已保存。」）；同一字段的新提交才替换它的旧反馈，另一字段的成功不会清掉拒绝提示。被拒后按**最新已接受值**回退；超时输入框在写入等待期间新输入的值保留，不因中间成功或拒绝结果被覆盖。超时写入在**真正出队时再与当时的已保存值比较**，相同就跳过这次写入、也不显示「已保存」：等待期间改回原值时，若前一笔已被接受（已保存值已变成新值）仍要提交一次以恢复原值；若前一笔被拒（已保存值仍是原值），改回原值不再产生多余的重复提交。输入框里更新且尚未提交的值不会因上一笔成功而显示为已保存。
 2. **提供商折叠行**：每行 `显示名称（内置/自定义徽标）● 凭据状态`，右侧 `编辑` / `删除`。默认折叠，一次只展开一个。点编辑 / 删除时按行内容在最新配置里找到该行：内容不同的同 ID 行可以分别编辑/删除，删一行只删那一行（R4）；内容完全相同的行无法区分，交给修复视图。该行已变化或不存在时，提示重新打开当前行再保存；删除 / 修复会关闭已打开的编辑面板并丢弃暂存值。
 3. **修复视图**（存在重复或不合法 Provider ID 时显示）：重复 ID 每组列出行摘要（显示名 · 端点 · 模型数 · 凭据名），选一行保留；不合法的 ID 单独成组，固定标为删除。点「应用修复」一次保存：不合法的行被移除，凭据保留在凭据中心；重复组未保留的行被删除，只清除它们独占、其他行不再使用的凭据。默认 Provider 原本非空且被移除时改为剩余首行；被改动 id 的 `defaultModels` 更新为剩余行可用的模型，没有可用模型时删掉该项。选定后列表变化（编辑 / 删除 / 另一次修复）需要重新选择；重复组未选定时点应用会被本地拒绝。「重置保留选择」只清空本地标记与本地错误提示，不写配置；没有重复分组时不显示该按钮。
+
+   若普通删除会让带有旧 Agent 勾选的同 ID 后续行接替首行，页面会在确认前阻止删除，并提示在修复视图选择保留行。保留同 ID 的首行会沿用该行已有的 Agent 授权。若选中此前被忽略的后续行且该行原有勾选，应用前会提示需要重新授权。修复保留该行的连接、模型和其余配置，清除该行未生效的旧勾选。其他提供商沿用各自的授权，总开关保持原值。若保留行还有重复模型 ID，先应用提供商修复，再编辑该行处理重复模型。要授权此前被忽略的模型，请到「允许 Agent 调用」区重新勾选并保存。
 4. **添加入口**：`＋ 添加模型提供商`。点按钮后**在按钮下方**展开选择区（不遮挡上方列表）：`预设模型提供商`（Jev · TypeSafe、Clef · Cloudflare）与 `自定义模型 API`（见下节）。
 5. **独立授权区**：位于提供商列表、修复视图和添加入口之后，控制 Agent 总开关与逐模型授权；用法见「允许 Agent 调用」。
 
@@ -134,7 +136,7 @@ M3 起适配层在 `runDecision` 被调用时发送 HTTP 请求。M4 起面板�
 4. **引用漂移**：让某行的 Account ID 写入失败（残留/失败清单出现旧引用）→ 到配置文件里把该行 `extraCredentialRef` 改成另一个合法名字（或用设置页改动后保存）→ 回到页面点「重试凭据写入」；应看到提示该行或凭据引用已变化、需要重新输入（不再声称旧引用未写入，因为先前请求可能已经发出），这次重试没有发出任何写入；凭据中心里旧引用与新引用都不应收到这次暂存值。
 5. **慢写入期间切换/取消**：在凭据写入较慢的环境保存一行后立刻切到另一行编辑并输入新值（或点「取消」）；旧写入完成后，当前面板应保持你正在编辑的那一行、输入值不被清空、失败清单不跳回旧行。需要真实慢速凭据服务；探针用延迟 Promise 覆盖同一路径。
 
-**运行与记忆**：运行中按钮禁用并显示「运行中…」。请求体在客户端先做 id 唯一性、问题说明、选项/档位非空校验；通过后经 Host 调用桥执行。成功后写回 `defaultModels`（写失败不影响已经拿到的答案；只读配置下跳过写回）。
+**运行与记忆**：运行中按钮变为「取消」，点击可中止本次运行。请求体在客户端先做 id 唯一性、问题说明、选项/档位非空校验；通过后经 Host 调用桥执行。成功后写回 `defaultModels`（写失败不影响已经拿到的答案；只读配置下跳过写回）。
 
 Host 在每次调用时读取最新配置。设置保存后，Agent 重新查询 `decision_list_models` 即可看到授权变化。面板仍读取 `providers` / `defaultProvider` / `defaultModels` / `timeoutMs`。
 
@@ -155,7 +157,7 @@ Host 在每次调用时读取最新配置。设置保存后，Agent 重新查询
 - **Provider ID 必须唯一**（v1.2.7 起 Host 侧也强制）：
   - 表单：新建时校验「已有其他提供商使用这个 ID。」并拒绝保存（`upsertProvider` 以 id 为键，同 id 只会覆盖同一行，不会新增行）。
   - 写入路径：Host 的配置级校验 `validateProviderList` 逐行要求 id 合法（`^[a-z][a-z0-9._-]{0,63}$`，**空 id 同样拒绝**）且列表内不重复；设置页每次保存都先过这道校验，重复 id 的配置被拒绝、不会写进 profile patch，报错点名 `Provider id "<id>" is used by more than one provider`。
-  - 载入路径：历史或被手改的 profile patch 若已带重复 id，插件**不拒绝启动**——保留每个 id 的首行、忽略后续行，并写一条 WARN 日志（`decision-playground: ignoring duplicate provider id(s) <ids> ...`）。设置页里会看到重复的两行；再次保存时只要还带着重复 id 就会被 Host 拒绝，删掉多余那行即可。
+  - 载入路径：历史或被手改的 profile patch 若已带重复 id，插件**不拒绝启动**——保留每个 id 的首行、忽略后续行，并写一条 WARN 日志（`decision-playground: ignoring duplicate provider id(s) <ids> ...`）。设置页会列出重复行，可在修复视图选择保留行。带有重复 id 的配置仍会被 Host 拒绝。
   - 语法以 `PROVIDER_ID_PATTERN`（`^[a-z][a-z0-9._-]{0,63}$`）为准：存量配置里不符合该语法的历史 id 载入不报错，但设置页保存会被拒绝，删掉该行后才能保存。
 - 凭据引用按**每一行自己的 Provider ID** 派生：`DECISION_PLAYGROUND_<SANITIZED_ID>_<HASH6>_API_KEY`，`clef` 类再加 `DECISION_PLAYGROUND_<SANITIZED_ID>_<HASH6>_ACCOUNT_ID`；`HASH6` 是**原始 Provider ID** 的 sha256 前 6 位十六进制。哈希后缀是必需的：`-`/`.`/`_` 都归一为 `_`，没有后缀时 `a-b` 与 `a_b` 会派生同名引用（v1.4.2 修复）。第二家 Clef（id `clef-2`）因此写入/读取 `DECISION_PLAYGROUND_CLEF_2_b7387c_API_KEY` 与 `DECISION_PLAYGROUND_CLEF_2_b7387c_ACCOUNT_ID`，不会碰第一家的值。
 - **有效引用规则（Host 与 Client 同源）**：合法的持久化非共享 `credentialRef`（若存在）优先；没有才按 ID 派生（含 HASH6）。因此 `a-b` 与 `a_b` 各自独立，旧的无哈希引用（如 `DECISION_PLAYGROUND_JEV_API_KEY`、`CUSTOM_ALIAS`）作为持久化引用继续生效，零迁移；设置页显示、保存回写、runner 读取三处使用同一结论。
@@ -250,7 +252,7 @@ Host 从同一份有效配置为两个工具读取授权目录，执行前重新
 `index.js` 模块级导出 `runDecision(request, options)`；Host 实例用 `createDecisionRunner(ctx, config)` 绑定有效 provider 列表与 `ctx.credentials.resolve`。M4 起 `createDecisionOperation` 把 runner 包成面板与 `decision_run` 工具共用的唯一操作，两条入口都调用它（见上文「面板调用桥」「decision_run 工具」）。
 
 - **解析顺序**：provider = `request.provider` → `defaultProvider` → 唯一一行；model = `request.model` → `defaultModels[provider]` → 模型目录首项。provider 列表先经 `dedupeProviders`（与 `apply` 的载入路径同源）。
-- **端点展开**：只认 `{model}` / `{accountId}`；未知占位符或取不到值在发请求前判 `bad-config`。`joinUrl` 去重斜杠并折叠重复首段（`.../v1` + `/v1/systemone`）。**旧预设兼容**：v1.2.x 存量配置的 Clef 端点写死为 `.../@cf/cloudflare/clef`，适配层用 `upgradeProviderSpec` 按 `.../{model}` 读取，不迁移配置也能用 `clef-flash` / `clef-omni`；设置页仍显示存量值，下次保存后落成 `{model}`。
+- **端点展开**：只认 `{model}` / `{accountId}`；未知占位符或取不到值在发请求前判 `bad-config`。`joinUrl` 去重斜杠并折叠重复首段（`.../v1` + `/v1/systemone`）。**旧预设兼容**：v1.2.x 存量配置的 Clef 端点写死为 `.../@cf/cloudflare/clef`，适配层用 `upgradeProviderSpec` 按 `.../{model}` 读取，不迁移配置也能用 `clef-flash` / `clef-omni`；设置页仍显示存量值，普通保存仍保留原端点，只在 Host 运行时做兼容转换。
 - **鉴权**：`authHeader` 为整行模板（默认 `Authorization: Bearer {key}`），支持 `X-Api-Key: {key}` 或裸值 `Bearer {key}`；无 `{key}` 时把 key 追加到值尾。
 - **请求体**：`{ model, state, questions }`。`choice.criteria` 是选项 map；**`score` 的本地 `levels: string[]` 在线上映射为 `criteria: string[]`**（发 `levels` 会被 Clef 422 拒绝）；答案 `score` 是 0..1 加权分值，`legend` / `probabilities` 以档位下标字符串为键。
 - **响应归一化**：兼容 `{answers, usage}` 与 `{success, result:{answers, usage}}`；按请求顺序返回，缺省字段留空，未答题给 `{id, type}` 壳；`probabilities` 只保留有限数值。

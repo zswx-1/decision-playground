@@ -96,6 +96,39 @@ export function readField(value) {
 	return value;
 }
 
+function fieldsWithoutAgentSwitch(config) {
+	return Object.fromEntries(Object.entries(config)
+		.filter(([key]) => key !== "agentCallsEnabled")
+		.map(([key, value]) => [key, readField(value)]));
+}
+
+function matchesEffectiveConfig(rawFields, effectiveFields) {
+	if (isDeepStrictEqual(rawFields, effectiveFields)) return true;
+	// The waterfall sees raw fields before the schema supplies defaults.
+	try {
+		return isDeepStrictEqual(fieldsWithoutAgentSwitch(Config(structuredClone(rawFields))), effectiveFields);
+	} catch {
+		return false;
+	}
+}
+
+function onlyDisablesAgentCalls(candidate, config, rawConfig) {
+	const currentSwitch = readField(config.agentCallsEnabled);
+	if (readField(candidate.agentCallsEnabled) !== false || currentSwitch === false) return false;
+	const effective = fieldsWithoutAgentSwitch(config);
+	const proposed = fieldsWithoutAgentSwitch(candidate);
+	if (!matchesEffectiveConfig(proposed, effective)) return false;
+
+	// The form preflight still sees the old raw input. The Loader replaces
+	// that input before validating again, but the live switch still has its
+	// old value. Require raw equality when the raw input represents that value.
+	if (isObject(rawConfig) && rawConfig.agentCallsEnabled === currentSwitch) {
+		const saved = fieldsWithoutAgentSwitch(rawConfig);
+		if (matchesEffectiveConfig(saved, effective)) return isDeepStrictEqual(proposed, saved);
+	}
+	return true;
+}
+
 /**
  * Read the provider list from a plugin configuration object.
  * @param {object} config - the configuration object passed to `apply`.
@@ -172,20 +205,61 @@ export function validateProviderList(providers, previousProviders = []) {
 	}
 	const duplicate = findDuplicateProviderIds(list)[0];
 	if (duplicate !== undefined) return `Provider id "${duplicate}" is used by more than one provider`;
-	const previousById = new Map(dedupeProviders(previousProviders).providers.map((spec) => [spec.id, spec.models]));
+	const previousById = new Map();
+	for (const spec of Array.isArray(previousProviders) ? previousProviders : []) {
+		const id = providerIdOf(spec);
+		if (id === undefined) continue;
+		if (!previousById.has(id)) previousById.set(id, []);
+		previousById.get(id).push(spec);
+	}
 	for (const spec of list) {
+		const previous = previousById.get(spec.id) ?? [];
 		const modelId = findDuplicateModelIds(spec.models)[0];
-		if (modelId === undefined) continue;
-		// A legacy conflict must not block unrelated writes or a grant revocation.
-		const previous = previousById.get(spec.id);
-		if (Array.isArray(previous) && previous.length === spec.models.length && spec.models.every((model, index) => {
-			const before = previous[index];
-			return model?.id === before?.id && model?.label === before?.label
-				&& (model?.agentEnabled !== true || before?.agentEnabled === true);
-		})) continue;
-		return `Provider "${spec.id}" has duplicate model id "${modelId}". Use a unique ID for each model.`;
+		// A repair may keep either stored row, but it may not transplant a
+		// conflicted catalog onto another row or grant additional access.
+		if (modelId !== undefined && !previous.some((row) => (previous.length === 1 || sameProviderMetadata(spec, row))
+			&& sameModelRows(spec, row) && retainsOnlySavedGrants(spec, row))) {
+			return `Provider "${spec.id}" has duplicate model id "${modelId}". Use a unique ID for each model.`;
+		}
+		if (previous.length > 1 && !canKeepAgentGrants(spec, previous)) {
+			return `Provider "${spec.id}" cannot keep Agent access from a duplicate provider row. Save the repaired provider, then grant access separately.`;
+		}
 	}
 	return undefined;
+}
+
+function canKeepAgentGrants(candidate, previous) {
+	if (!Array.isArray(candidate.models) || !candidate.models.some((model) => model?.agentEnabled === true)) return true;
+	const [first, ...shadowed] = previous;
+	const sameRow = (row) => sameProviderMetadata(candidate, row) && sameModelRows(candidate, row);
+	if (!sameRow(first)) return false;
+	// Identical stored rows cannot prove which one survived. Keep only the
+	// grants carried by the effective first row while the conflict existed.
+	return !shadowed.some(sameRow) || retainsOnlySavedGrants(candidate, first);
+}
+
+function sameModelRows(candidate, previous) {
+	return Array.isArray(previous.models) && previous.models.length === candidate.models.length
+		&& candidate.models.every((model, index) => {
+			const before = previous.models[index];
+			return model?.id === before?.id && model?.label === before?.label;
+		});
+}
+
+function retainsOnlySavedGrants(candidate, previous) {
+	return candidate.models.every((model, index) => model?.agentEnabled !== true || previous.models[index]?.agentEnabled === true);
+}
+
+function sameProviderMetadata(candidate, previous) {
+	const { models: _candidateModels, ...candidateFields } = candidate;
+	const { models: _previousModels, ...previousFields } = previous;
+	if (isDeepStrictEqual(candidateFields, previousFields)) return true;
+	try {
+		// The stored row may already carry schema-supplied defaults.
+		return isDeepStrictEqual(ProviderSpec(candidateFields), ProviderSpec(previousFields));
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -516,10 +590,7 @@ export function apply(ctx, config) {
 		const candidate = next();
 		if (fiber !== ctx.fiber) return candidate;
 		// Allow the safety switch to close even when legacy rows require repair.
-		// Compare unwrapped fields because the effective config carries live references.
-		if (readField(candidate.agentCallsEnabled) === false && readField(config.agentCallsEnabled) !== false
-			&& ["providers", "defaultProvider", "defaultModels", "timeoutMs"].every((key) =>
-				isDeepStrictEqual(readField(candidate[key]), readField(config[key])))) return candidate;
+		if (onlyDisablesAgentCalls(candidate, config, fiber.rawConfig)) return candidate;
 		const problem = validateProviderList(readProviders(candidate), readProviders(config));
 		if (problem !== undefined) throw new Error(`${ENTRY_ID}: ${problem}`);
 		return candidate;
