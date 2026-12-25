@@ -99,12 +99,40 @@ export function setup(initial, { beforeDescribe, beforeMutate, beforeSet, before
       assert.equal(path.length, 1)
       value[path[0]] = structuredClone(field)
     }
-    // Only the global opt-out can bypass the Host provider-ID gate.
+    // Match Host onlyRevokesAgentAccess: disabling agentCallsEnabled and/or
+    // revoking existing agentEnabled: true flags bypasses the provider-ID gate.
     const current = queued ? host.value : snapshot.value
-    const shutdownOnly = current.agentCallsEnabled !== false && ops.length === 1
-      && ops[0].path[0] === 'agentCallsEnabled' && ops[0].value === false
+    const onlyAccessPaths = ops.length > 0 && ops.every(({ path }) => path[0] === 'agentCallsEnabled' || path[0] === 'providers')
+    const switchOk = value.agentCallsEnabled === current.agentCallsEnabled
+      || (value.agentCallsEnabled === false && current.agentCallsEnabled !== false)
+    const switchClosed = value.agentCallsEnabled === false && current.agentCallsEnabled !== false
+    let grantRevoked = false
+    let providersOk = Array.isArray(value.providers) && Array.isArray(current.providers)
+      && value.providers.length === current.providers.length
+    if (providersOk) {
+      for (let i = 0; i < value.providers.length && providersOk; i += 1) {
+        const nextP = value.providers[i]
+        const prevP = current.providers[i]
+        const nextModels = Array.isArray(nextP?.models) ? nextP.models : []
+        const prevModels = Array.isArray(prevP?.models) ? prevP.models : []
+        if (nextModels.length !== prevModels.length) { providersOk = false; break }
+        const strip = (p) => ({ ...p, models: (Array.isArray(p?.models) ? p.models : []).map(({ agentEnabled: _, ...rest }) => rest) })
+        try { assert.deepStrictEqual(strip(nextP), strip(prevP)) } catch { providersOk = false; break }
+        for (let j = 0; j < nextModels.length; j += 1) {
+          const nextG = nextModels[j]?.agentEnabled
+          const prevG = prevModels[j]?.agentEnabled
+          if (prevG === true && nextG !== true) {
+            if (nextG !== undefined && nextG !== false) { providersOk = false; break }
+            grantRevoked = true
+          } else if (nextG !== prevG) {
+            providersOk = false; break
+          }
+        }
+      }
+    }
+    const revokeOnly = onlyAccessPaths && switchOk && providersOk && (switchClosed || grantRevoked)
     const ids = value.providers.map(({ id }) => id)
-    if (!shutdownOnly && (ids.some((id) => !/^[a-z][a-z0-9._-]{0,63}$/.test(id)) || new Set(ids).size !== ids.length)) {
+    if (!revokeOnly && (ids.some((id) => !/^[a-z][a-z0-9._-]{0,63}$/.test(id)) || new Set(ids).size !== ids.length)) {
       refusals.push(value)
       return false
     }

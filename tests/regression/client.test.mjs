@@ -2759,3 +2759,175 @@ for (const order of ['second-last', 'second-first', 'keep-first']) {
     assert.deepEqual(effectiveGrants(ui.hostValue()), [['a', 'z']])
   })
 }
+
+// ---- Third-round review: selection lifecycle, conflicted grant revocation, repair summaries ----
+test('deleting and recreating a provider with the same ID clears temporary panel selection', async () => {
+  const betaRow = provider('beta', 'Beta', 'old', 'new')
+  const initial = config([alpha, betaRow], 'alpha', { alpha: 'old', beta: 'old' })
+  const ui = setup(initial, { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-provider', 'beta')
+  change(panel, 'dp-run-model', 'new')
+  assert.deepEqual(selectState(panel, 'dp-run-provider').value, 'beta')
+  assert.deepEqual(selectState(panel, 'dp-run-model').value, 'new')
+  // Delete beta, then recreate an identical row with the same ID.
+  ui.publish(config([alpha], 'alpha', { alpha: 'old' }))
+  ui.publish(config([alpha, provider('beta', 'Beta', 'old', 'new')], 'alpha', { alpha: 'old', beta: 'old' }))
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'alpha')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'old')
+  // When beta itself is defaultProvider, recreating it selects its default model, not the old temporary model.
+  const onlyBeta = setup(config([provider('beta', 'Beta', 'old', 'new')], 'beta', { beta: 'old' }), { queued: true })
+  const betaPanel = onlyBeta.panel()
+  change(betaPanel, 'dp-run-model', 'new')
+  assert.equal(selectState(betaPanel, 'dp-run-model').value, 'new')
+  onlyBeta.publish(config([], '', {}))
+  onlyBeta.publish(config([provider('beta', 'Beta', 'old', 'new')], 'beta', { beta: 'old' }))
+  assert.equal(selectState(betaPanel, 'dp-run-provider').value, 'beta')
+  assert.equal(selectState(betaPanel, 'dp-run-model').value, 'old')
+})
+
+test('duplicate provider repair keeping a later row clears the panel temporary model selection', async () => {
+  const firstA = provider('a', 'First A', 'm', 'shared')
+  const secondA = provider('a', 'Second A', 'other', 'shared')
+  const requests = []
+  const ui = setup(config([firstA, secondA], 'a', { a: 'm' }), {
+    queued: true,
+    run: okRun(requests)
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'shared')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'shared')
+  change(ui.settings, 'dp-dup-keep-1', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'other')
+  change(panel, 'dp-q-0-instructions', 'Check active model')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['a', 'other']])
+})
+
+test('unrelated config edits preserve temporary provider and model selection in the panel', async () => {
+  const betaRow = provider('beta', 'Beta', 'old', 'new')
+  const initial = { ...config([alpha, betaRow], 'alpha', { alpha: 'old', beta: 'old' }), timeoutMs: 30000 }
+  const ui = setup(initial, { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-provider', 'beta')
+  change(panel, 'dp-run-model', 'new')
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'beta')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'new')
+  // Change timeout, rename Alpha, change defaultProvider, and toggle Agent grant on Beta.
+  ui.publish({
+    ...initial,
+    timeoutMs: 12000,
+    defaultProvider: 'beta',
+    agentCallsEnabled: true,
+    providers: [
+      { ...alpha, displayName: 'Alpha renamed' },
+      { ...betaRow, models: [betaRow.models[0], { ...betaRow.models[1], agentEnabled: true }] }
+    ]
+  })
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'beta')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'new')
+})
+
+for (const [label, secondRow, agentCallsEnabled] of [
+  ['duplicate provider ID with switch on', { ...provider('a', 'Second A', 'b1'), models: [{ id: 'b1', label: 'b1' }] }, true],
+  ['duplicate provider ID with omitted switch', { ...provider('a', 'Second A', 'b1'), models: [{ id: 'b1', label: 'b1' }] }, undefined],
+  ['invalid provider ID with switch on', { ...provider('Invalid', 'Legacy', 'x1'), models: [{ id: 'x1', label: 'x1', agentEnabled: true }] }, true],
+  ['invalid provider ID with omitted switch', { ...provider('Invalid', 'Legacy', 'x1'), models: [{ id: 'x1', label: 'x1', agentEnabled: true }] }, undefined]
+]) {
+  test(`Agent section revokes an existing grant on ${label}`, async () => {
+    const first = { ...provider('a', 'First A', 'm1'), models: [{ id: 'm1', label: 'm1', agentEnabled: true }] }
+    const initial = {
+      ...config([first, secondRow], 'a', { a: 'm1' }),
+      ...(agentCallsEnabled === undefined ? {} : { agentCallsEnabled })
+    }
+    const ui = setup(initial, { queued: true })
+    const boxes = agentBoxes(ui.settings)
+    const targetIndex = secondRow.id === 'Invalid' ? 1 : 0
+    assert.equal(boxes[targetIndex].props.checked, true)
+    assert.equal(boxes[targetIndex].props.disabled, false)
+    setAgentCheck(ui.settings, targetIndex, false)
+    saveAgent(ui.settings)
+    await nextTurn()
+    assert.equal(ui.refusals.length, 0)
+    assert.equal(text(byId(ui.settings(), 'dp-agent-feedback')), 'agentSaved')
+    assert.equal(ui.hostValue().providers[targetIndex].models[0].agentEnabled, undefined)
+    if (agentCallsEnabled === undefined) {
+      assert.equal(Object.hasOwn(ui.hostValue(), 'agentCallsEnabled'), false)
+    } else {
+      assert.equal(ui.hostValue().agentCallsEnabled, true)
+    }
+  })
+}
+
+test('Agent section revokes a grant and closes the switch together on an invalid provider ID', async () => {
+  const first = { ...provider('a', 'First A', 'm1'), models: [{ id: 'm1', label: 'm1', agentEnabled: true }] }
+  const legacy = { ...provider('Invalid', 'Legacy', 'x1'), models: [{ id: 'x1', label: 'x1', agentEnabled: true }] }
+  const ui = setup({ ...config([first, legacy], 'a', { a: 'm1' }), agentCallsEnabled: true }, { queued: true })
+  setAgentCheck(ui.settings, 1, false)
+  setAgentSwitch(ui.settings, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  assert.equal(ui.refusals.length, 0)
+  assert.equal(ui.hostValue().agentCallsEnabled, false)
+  assert.equal(ui.hostValue().providers[0].models[0].agentEnabled, true)
+  assert.equal(ui.hostValue().providers[1].models[0].agentEnabled, undefined)
+})
+
+for (const [caseName, rowA, rowB] of [
+  [
+    'different baseUrl',
+    { ...provider('a', 'Same Name', 'm1'), baseUrl: 'https://one.example' },
+    { ...provider('a', 'Same Name', 'm1'), baseUrl: 'https://two.example' }
+  ],
+  [
+    'different baseUrl and endpoint split',
+    { ...provider('a', 'Same Name', 'm1'), baseUrl: 'https://same.example/v1', endpoint: '/systemone' },
+    { ...provider('a', 'Same Name', 'm1'), baseUrl: 'https://same.example', endpoint: '/v1/systemone' }
+  ],
+  [
+    'different model IDs with same count',
+    provider('a', 'Same Name', 'alpha-model'),
+    provider('a', 'Same Name', 'beta-model')
+  ],
+  [
+    'different model labels with same IDs',
+    { ...provider('a', 'Same Name'), models: [{ id: 'm1', label: 'Fast Label' }] },
+    { ...provider('a', 'Same Name'), models: [{ id: 'm1', label: 'Accurate Label' }] }
+  ],
+  [
+    'different extraCredentialRef',
+    { ...provider('a', 'Same Name', 'm1'), kind: 'clef', extraCredentialRef: 'EXTRA_ONE' },
+    { ...provider('a', 'Same Name', 'm1'), kind: 'clef', extraCredentialRef: 'EXTRA_TWO' }
+  ],
+  [
+    'different retryPolicy',
+    { ...provider('a', 'Same Name', 'm1'), retryPolicy: 'default' },
+    { ...provider('a', 'Same Name', 'm1'), retryPolicy: 'aggressive' }
+  ],
+  [
+    'different saved agent grant',
+    { ...provider('a', 'Same Name'), models: [{ id: 'm1', label: 'm1', agentEnabled: true }] },
+    { ...provider('a', 'Same Name'), models: [{ id: 'm1', label: 'm1' }] }
+  ]
+]) {
+  test(`duplicate provider repair summaries distinguish rows with ${caseName}`, () => {
+    const ui = setup(config([rowA, rowB], 'a', { a: 'm1' }))
+    const summaries = [...elements(byId(ui.settings(), 'dp-duplicate-providers'))]
+      .filter((node) => node.props.className === 'dp-dup-summary')
+      .map(text)
+    assert.equal(summaries.length, 2)
+    assert.notEqual(summaries[0], summaries[1])
+    assert.doesNotMatch(text(byId(ui.settings(), 'dp-duplicate-providers')), /duplicateRowsIdentical/)
+  })
+}
+
+test('duplicate provider repair flags truly identical rows as indistinguishable', () => {
+  const rowA = provider('a', 'Same Name', 'm1')
+  const rowB = provider('a', 'Same Name', 'm1')
+  const ui = setup(config([rowA, rowB], 'a', { a: 'm1' }))
+  assert.match(text(byId(ui.settings(), 'dp-duplicate-providers')), /duplicateRowsIdentical/)
+})

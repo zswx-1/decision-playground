@@ -1259,3 +1259,55 @@ test("abort during resolver invocation observes its rejection without a fetch", 
   await assert.rejects(runDecision(request, opts), { code: "cancelled" });
   assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
+
+for (const secondId of ["fixture", "Invalid"]) {
+  test(`pure Agent grant revocation is allowed across preflight and Loader validation for legacy ${secondId}`, () => {
+    const base = savedAgentConfig(secondId);
+    delete base.timeoutMs;
+    base.providers[1].models = [{ id: "legacy-m", label: "Legacy M", agentEnabled: true }];
+    const saved = structuredClone(base);
+    const fiber = { rawConfig: saved, entry: { options: { config: saved } } };
+    const { config, validate } = mountConfigValidation(base, fiber);
+    const [first, second] = base.providers;
+    const revokedSecond = { ...second, models: [{ id: "legacy-m", label: "Legacy M" }] };
+    const revoked = { ...structuredClone(base), providers: [first, revokedSecond] };
+    const revokedAndClosed = { ...structuredClone(revoked), agentCallsEnabled: false };
+
+    // Pure revocation passes preflight and Loader re-validation.
+    assert.equal(validate(revoked), revoked);
+    assert.equal(validate(revokedAndClosed), revokedAndClosed);
+    fiber.rawConfig = revokedAndClosed;
+    fiber.entry.options.config = revokedAndClosed;
+    assert.equal(validate(revokedAndClosed), revokedAndClosed);
+
+    // Reset pre-write snapshot to test rejected mutations.
+    fiber.rawConfig = saved;
+    fiber.entry.options.config = saved;
+    assert.throws(() => validate({ ...revoked, timeoutMs: 30000 }), /provider id/i);
+    assert.throws(() => validate({ ...revoked, defaultProvider: "elsewhere" }), /provider id/i);
+    assert.throws(() => validate({
+      ...revoked,
+      providers: [first, { ...revokedSecond, displayName: "Changed" }]
+    }), /provider id/i);
+    assert.throws(() => validate({
+      ...revoked,
+      providers: [first, { ...revokedSecond, models: [{ id: "legacy-m", label: "Renamed" }] }]
+    }), /provider id/i);
+    assert.throws(() => validate({
+      ...revoked,
+      providers: [{ ...first, models: [...first.models, { id: "new-m", label: "New", agentEnabled: true }] }, revokedSecond]
+    }), /provider id/i);
+
+    // Re-enabling switch while revoking is refused.
+    const closedBase = { ...structuredClone(base), agentCallsEnabled: false };
+    const closedSaved = structuredClone(closedBase);
+    const closedFiber = { rawConfig: closedSaved, entry: { options: { config: closedSaved } } };
+    const closedHost = mountConfigValidation(closedBase, closedFiber);
+    assert.throws(() => closedHost.validate({
+      ...structuredClone(closedBase),
+      agentCallsEnabled: true,
+      providers: [first, revokedSecond]
+    }), /provider id/i);
+    assert.equal(readField(config.agentCallsEnabled), true);
+  });
+}

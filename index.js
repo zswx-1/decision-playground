@@ -96,34 +96,86 @@ export function readField(value) {
 	return value;
 }
 
-function fieldsWithoutAgentSwitch(config) {
+function stripModelGrants(providers) {
+	if (!Array.isArray(providers)) return providers;
+	return providers.map((spec) => {
+		if (!isObject(spec) || !Array.isArray(spec.models)) return spec;
+		return {
+			...spec,
+			models: spec.models.map((model) => {
+				if (!isObject(model)) return model;
+				const { agentEnabled: _agentEnabled, ...rest } = model;
+				return rest;
+			})
+		};
+	});
+}
+
+function fieldsWithoutAgentAccess(config) {
 	return Object.fromEntries(Object.entries(config)
 		.filter(([key]) => key !== "agentCallsEnabled")
-		.map(([key, value]) => [key, readField(value)]));
+		.map(([key, value]) => {
+			const plain = readField(value);
+			return [key, key === "providers" ? stripModelGrants(plain) : plain];
+		}));
 }
 
 function matchesEffectiveConfig(rawFields, effectiveFields) {
 	if (isDeepStrictEqual(rawFields, effectiveFields)) return true;
 	// The waterfall sees raw fields before the schema supplies defaults.
 	try {
-		return isDeepStrictEqual(fieldsWithoutAgentSwitch(Config(structuredClone(rawFields))), effectiveFields);
+		return isDeepStrictEqual(fieldsWithoutAgentAccess(Config(structuredClone(rawFields))), effectiveFields);
 	} catch {
 		return false;
 	}
 }
 
-function onlyDisablesAgentCalls(candidate, config, rawConfig) {
+function checkModelGrantRevocation(proposedProviders, currentProviders) {
+	if (!Array.isArray(proposedProviders) || !Array.isArray(currentProviders)) {
+		return { valid: false, changed: false };
+	}
+	if (proposedProviders.length !== currentProviders.length) return { valid: false, changed: false };
+	let changed = false;
+	for (let i = 0; i < proposedProviders.length; i += 1) {
+		const proposed = proposedProviders[i];
+		const current = currentProviders[i];
+		if (!isObject(proposed) || !isObject(current)) return { valid: false, changed: false };
+		const proposedModels = Array.isArray(proposed.models) ? proposed.models : [];
+		const currentModels = Array.isArray(current.models) ? current.models : [];
+		if (proposedModels.length !== currentModels.length) return { valid: false, changed: false };
+		for (let j = 0; j < proposedModels.length; j += 1) {
+			const nextGrant = proposedModels[j]?.agentEnabled;
+			const prevGrant = currentModels[j]?.agentEnabled;
+			if (nextGrant === true && prevGrant !== true) return { valid: false, changed: false };
+			if (prevGrant === true && nextGrant !== true) {
+				if (nextGrant !== undefined && nextGrant !== false) return { valid: false, changed: false };
+				changed = true;
+			} else if (nextGrant !== prevGrant) {
+				return { valid: false, changed: false };
+			}
+		}
+	}
+	return { valid: true, changed };
+}
+
+function onlyRevokesAgentAccess(candidate, config, rawConfig) {
 	const currentSwitch = readField(config.agentCallsEnabled);
-	if (readField(candidate.agentCallsEnabled) !== false || currentSwitch === false) return false;
-	const effective = fieldsWithoutAgentSwitch(config);
-	const proposed = fieldsWithoutAgentSwitch(candidate);
+	const proposedSwitch = readField(candidate.agentCallsEnabled);
+	const switchClosed = proposedSwitch === false && currentSwitch !== false;
+	if (!switchClosed && proposedSwitch !== currentSwitch) return false;
+	const revocation = checkModelGrantRevocation(readProviders(candidate), readProviders(config));
+	if (!revocation.valid || (!switchClosed && !revocation.changed)) return false;
+
+	const effective = fieldsWithoutAgentAccess(config);
+	const proposed = fieldsWithoutAgentAccess(candidate);
 	if (!matchesEffectiveConfig(proposed, effective)) return false;
 
 	// The form preflight still sees the old raw input. The Loader replaces
-	// that input before validating again, but the live switch still has its
-	// old value. Require raw equality when the raw input represents that value.
-	if (isObject(rawConfig) && rawConfig.agentCallsEnabled === currentSwitch) {
-		const saved = fieldsWithoutAgentSwitch(rawConfig);
+	// that input before validating again, while the live references still
+	// hold the pre-write config. Require raw equality when the raw input
+	// represents either the pre-write state or the already-replaced candidate.
+	if (isObject(rawConfig) && (rawConfig.agentCallsEnabled === currentSwitch || rawConfig.agentCallsEnabled === proposedSwitch)) {
+		const saved = fieldsWithoutAgentAccess(rawConfig);
 		if (matchesEffectiveConfig(saved, effective)) return isDeepStrictEqual(proposed, saved);
 	}
 	return true;
@@ -589,8 +641,9 @@ export function apply(ctx, config) {
 	ctx.on("internal/config", (fiber, next) => {
 		const candidate = next();
 		if (fiber !== ctx.fiber) return candidate;
-		// Allow the safety switch to close even when legacy rows require repair.
-		if (onlyDisablesAgentCalls(candidate, config, fiber.rawConfig)) return candidate;
+		// Allow closing the safety switch or revoking existing model grants
+		// even when legacy rows require repair.
+		if (onlyRevokesAgentAccess(candidate, config, fiber.rawConfig)) return candidate;
 		const problem = validateProviderList(readProviders(candidate), readProviders(config));
 		if (problem !== undefined) throw new Error(`${ENTRY_ID}: ${problem}`);
 		return candidate;

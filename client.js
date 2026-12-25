@@ -93,6 +93,7 @@ window.__ModuleLoader__.load({
 				duplicateId: 'Another provider already uses this ID.',
 				duplicateRowsTitle: 'Duplicate provider IDs',
 				duplicateRowsHint: 'The runtime only uses the first row of each ID. Choose one row to keep in every group; rows marked for deletion are removed together when you apply the repair, and only their own credentials are cleared.',
+				duplicateRowsIdentical: 'These duplicate rows have identical content and cannot be told apart here.',
 				repairShadowedAgentGrants: 'Applying the repair clears this row’s previous Agent selections. To grant access, select its models again and save in Allow Agent calls.',
 				repairShadowedDelete: 'Deleting this row would keep a provider with previous Agent selections. Use the duplicate provider repair above to choose the row to keep.',
 				dedupeKeep: 'Keep this row',
@@ -272,6 +273,7 @@ window.__ModuleLoader__.load({
 				duplicateId: '已有其他提供商使用这个 ID。',
 				duplicateRowsTitle: '提供商 ID 重复',
 				duplicateRowsHint: '运行时只使用每个 ID 的首行。请为每组选择一个要保留的行；标记为删除的行会在点击「应用修复」时一次性移除，且只清除这些行自有的凭据。',
+				duplicateRowsIdentical: '以下重复行内容完全相同，无法仅凭摘要区分。',
 				repairShadowedAgentGrants: '应用修复会清除本行原有的 Agent 授权勾选。需要授权时，请到「允许 Agent 调用」区重新勾选模型并保存。',
 				repairShadowedDelete: '删除此行会留下带有旧 Agent 授权勾选的后续行。请在上方的提供商 ID 修复区选择要保留的行。',
 				dedupeKeep: '保留这一行',
@@ -1060,15 +1062,74 @@ window.__ModuleLoader__.load({
 		/**
 		 * One-line content summary of a stored provider row for the repair view.
 		 * @param {object} spec - provider row.
-		 * @returns {string} display name, endpoint, model count and stored reference.
+		 * @returns {string} display name, target URL, model summary and credential references.
 		 */
 		function providerSummary(spec) {
 			const name = typeof spec.displayName === 'string' && spec.displayName.trim() !== '' ? spec.displayName : spec.id;
+			const baseUrl = typeof spec.baseUrl === 'string' ? spec.baseUrl : '';
 			const endpoint = typeof spec.endpoint === 'string' ? spec.endpoint : '';
-			const modelCount = Array.isArray(spec.models) ? spec.models.length : 0;
+			const target = baseUrl !== '' ? baseUrl + endpoint : endpoint;
+			const models = Array.isArray(spec.models) ? spec.models : [];
+			const modelItems = models.map((entry) => {
+				const id = typeof entry?.id === 'string' ? entry.id : '';
+				const label = typeof entry?.label === 'string' ? entry.label : '';
+				if (label === '' || label === id) return id;
+				return `${label} (${id})`;
+			});
+			const modelText = models.length === 0
+				? '0 model(s)'
+				: `${models.length} model(s) [${modelItems.join(', ')}]`;
 			const refs = credentialRefsOf(spec);
-			const ref = refs.credentialRef === undefined ? '' : ' · ' + refs.credentialRef;
-			return `${name} · ${endpoint} · ${modelCount} model(s)${ref}`;
+			const refParts = [refs.credentialRef, refs.extraCredentialRef].filter((ref) => ref !== undefined);
+			const ref = refParts.length === 0 ? '' : ' · ' + refParts.join(', ');
+			return `${name} · ${target} · ${modelText}${ref}`;
+		}
+
+		function providerSummaryExtras(spec) {
+			const models = Array.isArray(spec.models) ? spec.models : [];
+			return {
+				kind: typeof spec.kind === 'string' ? spec.kind : '',
+				baseUrl: typeof spec.baseUrl === 'string' ? spec.baseUrl : '',
+				endpoint: typeof spec.endpoint === 'string' ? spec.endpoint : '',
+				retryPolicy: spec.retryPolicy === undefined ? 'default' : String(spec.retryPolicy),
+				authHeader: typeof spec.authHeader === 'string' ? spec.authHeader : '',
+				rawCredentialRef: spec.credentialRef === undefined ? '' : String(spec.credentialRef),
+				rawExtraCredentialRef: spec.extraCredentialRef === undefined ? '' : String(spec.extraCredentialRef),
+				models: JSON.stringify(models.map((entry) => ({
+					id: typeof entry?.id === 'string' ? entry.id : '',
+					label: typeof entry?.label === 'string' ? entry.label : '',
+					agentEnabled: entry?.agentEnabled === true
+				}))),
+				agentEnabled: Array.isArray(spec.models) && spec.models.some((model) => model?.agentEnabled === true) ? 'true' : 'false'
+			};
+		}
+
+		function describeDuplicateGroup(groupRows) {
+			const entries = groupRows.map(({ provider, index }) => ({
+				index,
+				provider,
+				summary: providerSummary(provider),
+				extras: providerSummaryExtras(provider),
+				identity: providerIdentity(provider) + '|' + (Array.isArray(provider.models) && provider.models.some((model) => model?.agentEnabled === true) ? '1' : '0')
+			}));
+			const extraFields = ['kind', 'baseUrl', 'endpoint', 'retryPolicy', 'authHeader', 'rawCredentialRef', 'rawExtraCredentialRef', 'models', 'agentEnabled'];
+			const summaryCounts = new Map();
+			for (const entry of entries) summaryCounts.set(entry.summary, (summaryCounts.get(entry.summary) ?? 0) + 1);
+			const byIndex = new Map();
+			let hasIdentical = false;
+			for (const entry of entries) {
+				let text = entry.summary;
+				if (summaryCounts.get(entry.summary) > 1) {
+					const peers = entries.filter((other) => other.summary === entry.summary);
+					const diffs = extraFields
+						.filter((field) => peers.some((other) => other.extras[field] !== entry.extras[field]))
+						.map((field) => `${field}=${entry.extras[field] === '' ? '(empty)' : entry.extras[field]}`);
+					if (diffs.length > 0) text += ' · ' + diffs.join(' · ');
+					if (peers.some((other) => other.index !== entry.index && other.identity === entry.identity)) hasIdentical = true;
+				}
+				byIndex.set(entry.index, text);
+			}
+			return { byIndex, hasIdentical };
 		}
 
 		/**
@@ -1687,8 +1748,18 @@ window.__ModuleLoader__.load({
 						}
 						const ops = [];
 						if (providerChanges.length > 0) ops.push({ op: 'set', path: ['providers'], value: nextProviders });
-						ops.push({ op: 'set', path: ['agentCallsEnabled'], value: draftSnapshot.switchOn });
-						pendingSave.expectedFingerprint = agentSnapshotFingerprint({ agentCallsEnabled: draftSnapshot.switchOn }, nextProviders);
+						const hasProviderConflict = duplicateProviderIds(current.providers).length > 0
+							|| current.providers.some((provider) => !isProviderId(provider?.id));
+						const pureConflictRevocation = hasProviderConflict
+							&& current.agentCallsEnabled === undefined
+							&& draftSnapshot.switchOn === true
+							&& providerChanges.length > 0
+							&& providerChanges.every((change) => !change.desired);
+						if (!pureConflictRevocation) ops.push({ op: 'set', path: ['agentCallsEnabled'], value: draftSnapshot.switchOn });
+						pendingSave.expectedFingerprint = agentSnapshotFingerprint(
+							{ agentCallsEnabled: pureConflictRevocation ? current.agentCallsEnabled : draftSnapshot.switchOn },
+							nextProviders
+						);
 						const ok = await mutate(ops);
 						return ok === true ? { kind: 'saved' } : { kind: 'refused' };
 					});
@@ -2557,8 +2628,13 @@ window.__ModuleLoader__.load({
 					const first = providers.findIndex((provider) => provider?.id === id);
 					const showGrantWarning = Number.isInteger(chosen) && chosen !== first && hasSavedAgentGrants(providers[chosen]);
 					const warningId = 'dp-dup-agent-warning-' + id;
+					const groupRows = [];
 					providers.forEach((provider, index) => {
 						if (provider === null || typeof provider !== 'object' || provider.id !== id) return;
+						groupRows.push({ provider, index });
+					});
+					const groupSummary = describeDuplicateGroup(groupRows);
+					for (const { provider, index } of groupRows) {
 						const chosenHere = Number.isInteger(chosen) && chosen === index;
 						const marker = !Number.isInteger(chosen)
 							? t('dedupeUndecided')
@@ -2574,10 +2650,13 @@ window.__ModuleLoader__.load({
 								disabled: busy || !writable,
 								onChange: () => setRepairChoices((choices) => ({ ...choices, [id]: { index, identity: repairIdentity } }))
 							}),
-							h('span', { className: 'dp-dup-summary' }, providerSummary(provider)),
+							h('span', { className: 'dp-dup-summary' }, groupSummary.byIndex.get(index)),
 							h('span', { className: 'dp-dup-mark' }, marker)
 						));
-					});
+					}
+					if (groupSummary.hasIdentical) {
+						groupChildren.push(h('div', { key: 'identical', className: 'dp-hint' }, t('duplicateRowsIdentical')));
+					}
 					if (showGrantWarning) {
 						groupChildren.push(h('div', { key: 'agent-warning', id: warningId, className: 'dp-hint', role: 'status' }, t('repairShadowedAgentGrants')));
 					}
@@ -3690,8 +3769,8 @@ window.__ModuleLoader__.load({
 		 */
 		function DecisionPanel(props) {
 			const { configForm, bridge, t } = props;
-			const [selection] = useState(() => ({ providerId: '', model: null }));
-			const [providerId, renderProviderId] = useState('');
+			const [selection] = useState(() => ({ provider: null, model: null }));
+			const [providerSelection, renderProviderSelection] = useState(null);
 			const [modelSelection, renderModelSelection] = useState(null);
 			const [cards, setCards] = useState(() => [blankQuestion('q1')]);
 			const [stateText, setStateText] = useState('');
@@ -3700,7 +3779,14 @@ window.__ModuleLoader__.load({
 			const [lastRun, setLastRun] = useState(null);
 			/** Controller of the run in flight; the submit button aborts it while running. */
 			const runAbort = useRef(null);
-			const [lifecycle] = useState(() => ({ rows: new Map(), generations: new Map() }));
+			const [lifecycle] = useState(() => {
+				const initial = configForm.getSnapshot();
+				const rows = panelProviders(initial?.status === 'ready' ? initial.value : undefined);
+				return {
+					rows: new Map(rows.map((row) => [row.id, JSON.stringify(draftOf(row, false))])),
+					generations: new Map(rows.map((row) => [row.id, 1]))
+				};
+			});
 			const snapshot = useSnapshot(configForm, observeProviders);
 			const value = snapshot?.status === 'ready' ? snapshot.value : undefined;
 			const providers = panelProviders(value);
@@ -3713,6 +3799,17 @@ window.__ModuleLoader__.load({
 
 			function selectProvider(rows, preferred, fallback) {
 				return rows.find((row) => row.id === preferred) ?? rows.find((row) => row.id === fallback) ?? rows[0];
+			}
+
+			function isLiveSelection(target) {
+				return target !== null
+					&& lifecycle.rows.has(target.providerId)
+					&& lifecycle.generations.get(target.providerId) === target.generation;
+			}
+
+			function setProviderSelection(next) {
+				selection.provider = next;
+				renderProviderSelection(next);
 			}
 
 			function setModelSelection(next) {
@@ -3730,10 +3827,16 @@ window.__ModuleLoader__.load({
 					}
 				}
 				lifecycle.rows = currentRows;
+				if (selection.provider !== null && !isLiveSelection(selection.provider)) {
+					setProviderSelection(null);
+				}
 				const selected = selection.model;
 				if (selected !== null) {
-					const active = selectProvider(rows, selection.providerId, config?.defaultProvider);
-					if (active?.id !== selected.providerId || !modelEntriesOf(active).some((entry) => entry.id === selected.modelId)) {
+					const preferred = selection.provider === null ? '' : selection.provider.providerId;
+					const active = selectProvider(rows, preferred, config?.defaultProvider);
+					if (active?.id !== selected.providerId
+						|| !isLiveSelection(selected)
+						|| !modelEntriesOf(active).some((entry) => entry.id === selected.modelId)) {
 						setModelSelection(null);
 					}
 				}
@@ -3744,10 +3847,15 @@ window.__ModuleLoader__.load({
 				if (active !== null) active.abort();
 			}, []);
 
-			const activeProvider = selectProvider(providers, providerId, value?.defaultProvider);
+			const selectedProviderId = isLiveSelection(providerSelection) ? providerSelection.providerId : '';
+			const activeProvider = selectProvider(providers, selectedProviderId, value?.defaultProvider);
 			const activeProviderId = activeProvider === undefined ? '' : activeProvider.id;
+			const activeProviderGeneration = lifecycle.generations.get(activeProviderId);
 			const models = modelEntriesOf(activeProvider);
-			const currentModelId = modelSelection?.providerId === activeProviderId ? modelSelection.modelId : '';
+			const currentModelId = isLiveSelection(modelSelection)
+				&& modelSelection.providerId === activeProviderId
+				&& modelSelection.generation === activeProviderGeneration
+				? modelSelection.modelId : '';
 			const activeModelId = modelIdFor(activeProvider, defaultModels, currentModelId);
 			const canRun = running !== true && activeProvider !== undefined && activeModelId !== '';
 
@@ -3791,8 +3899,11 @@ window.__ModuleLoader__.load({
 
 			/** @param {object} event @returns {void} */
 			function changeProvider(event) {
-				selection.providerId = event.target.value;
-				renderProviderId(selection.providerId);
+				const nextId = event.target.value;
+				setProviderSelection(nextId === '' ? null : {
+					providerId: nextId,
+					generation: lifecycle.generations.get(nextId)
+				});
 				setModelSelection(null);
 			}
 
@@ -4062,7 +4173,7 @@ window.__ModuleLoader__.load({
 							className: 'dp-select',
 							value: activeModelId,
 							disabled: running === true || models.length === 0,
-							onChange: (event) => setModelSelection({ providerId: activeProviderId, modelId: event.target.value })
+							onChange: (event) => setModelSelection(activeProviderId === '' ? null : { providerId: activeProviderId, generation: activeProviderGeneration, modelId: event.target.value })
 						},
 							models.length === 0
 								? h('option', { value: '' }, t('noModels'))
