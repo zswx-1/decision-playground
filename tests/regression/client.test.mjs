@@ -2931,3 +2931,342 @@ test('duplicate provider repair flags truly identical rows as indistinguishable'
   const ui = setup(config([rowA, rowB], 'a', { a: 'm1' }))
   assert.match(text(byId(ui.settings(), 'dp-duplicate-providers')), /duplicateRowsIdentical/)
 })
+
+// ---- Fourth-round review: display-only selection retention, grant-distribution summaries, repair choice invalidation ----
+test('manual panel selection survives display names, model labels, model order, other providers and Agent grants', async () => {
+  const alphaRow = provider('alpha', 'Alpha', 'a1', 'a2')
+  const betaRow = provider('beta', 'Beta', 'old', 'new', 'shared')
+  const initial = config([alphaRow, betaRow], 'alpha', { alpha: 'a1', beta: 'old' })
+  const requests = []
+  const ui = setup(initial, { run: okRun(requests) })
+  const panel = ui.panel()
+  change(panel, 'dp-run-provider', 'beta')
+  change(panel, 'dp-run-model', 'new')
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'beta')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'new')
+
+  // Provider display name and model labels change on the selected and other providers.
+  ui.publish(config([
+    { ...alphaRow, displayName: 'Alpha renamed' },
+    {
+      ...betaRow,
+      displayName: 'Beta renamed',
+      models: betaRow.models.map((entry) => ({ ...entry, label: entry.label.toUpperCase() }))
+    }
+  ], 'alpha', { alpha: 'a1', beta: 'old' }))
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'beta')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'new')
+
+  // Reorder the selected provider's catalog and toggle Agent grants without an intermediate render.
+  const displayChanged = ui.value().providers[1]
+  const reorderedBeta = {
+    ...displayChanged,
+    models: [
+      { id: 'shared', label: 'Shared label' },
+      { id: 'old', label: 'Old label' },
+      { id: 'new', label: 'New label', agentEnabled: true }
+    ]
+  }
+  ui.publish(config([ui.value().providers[0], reorderedBeta], 'alpha', { alpha: 'a1', beta: 'old' }))
+  ui.publish({
+    ...config([ui.value().providers[0], { ...reorderedBeta, models: [...reorderedBeta.models, { id: 'extra', label: 'Extra' }] }], 'alpha', { alpha: 'a1', beta: 'old' }),
+    agentCallsEnabled: true
+  })
+  panel()
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'beta')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'new')
+
+  // Unrelated Provider catalog edits and removal of an unselected model on Beta also keep the choice.
+  const liveBeta = ui.hostValue().providers[1]
+  ui.publish(config([
+    { ...alphaRow, models: [{ id: 'a2', label: 'A2 only' }] },
+    { ...liveBeta, models: liveBeta.models.filter((model) => model.id !== 'shared') }
+  ], 'alpha', { alpha: 'a2', beta: 'old' }))
+  assert.equal(selectState(panel, 'dp-run-model').value, 'new')
+
+  change(panel, 'dp-q-0-instructions', 'Run with kept manual selection')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['beta', 'new']])
+})
+
+test('manual model selection drops to the remembered default when its model leaves while display edits happen', async () => {
+  const betaRow = provider('beta', 'Beta', 'old', 'new')
+  const ui = setup(config([betaRow], 'beta', { beta: 'old' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'new')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'new')
+  const renamed = { ...betaRow, displayName: 'Beta renamed' }
+  const withoutNew = { ...renamed, models: renamed.models.filter((model) => model.id !== 'new') }
+  // Model leaves and comes back across notifications with no render in between, alongside a rename.
+  ui.publish(config([withoutNew], 'beta', { beta: 'old' }))
+  ui.publish(config([renamed], 'beta', { beta: 'old' }))
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'beta')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'old')
+})
+
+test('a successful old request does not remember its model after display-only edits during the run', async () => {
+  const active = provider('alpha', 'Alpha', 'm1', 'm2')
+  const gate = deferred()
+  const requests = []
+  const ui = setup(config([active, beta], 'alpha', { alpha: 'm1', beta: 'new' }), {
+    run: (_channel, _route, request) => { requests.push(request); return gate.promise }
+  })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  change(panel, 'dp-q-0-instructions', 'Test memory fence')
+  pressId(panel, 'dp-run-submit')
+  assert.equal(requests[0]?.model, 'm2')
+  const latest = config([
+    { ...active, displayName: 'Alpha renamed', models: active.models.map((model) => ({ ...model, label: model.label.toUpperCase() })) },
+    beta
+  ], 'alpha', { alpha: 'm1', beta: 'new' })
+  ui.publish(latest)
+  gate.resolve({ ok: true, value: { answers: [{ id: 'q1', type: 'noul', noul: 0.5 }] } })
+  await nextTurn()
+  await nextTurn()
+  assert.deepEqual(ui.value(), latest)
+  assert.equal(ui.mutations.length, 0)
+})
+
+test('duplicate repair does not call rows identical when model grant distribution differs', () => {
+  const grantedFirst = {
+    ...provider('a', 'Same Name'),
+    models: [{ id: 'm1', label: 'm1', agentEnabled: true }, { id: 'm2', label: 'm2' }]
+  }
+  const grantedSecond = {
+    ...provider('a', 'Same Name'),
+    models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'm2', agentEnabled: true }]
+  }
+  const ui = setup({ ...config([grantedFirst, grantedSecond], 'a', { a: 'm1' }), agentCallsEnabled: true })
+  const repair = byId(ui.settings(), 'dp-duplicate-providers')
+  const summaries = [...elements(repair)].filter((node) => node.props.className === 'dp-dup-summary').map(text)
+  assert.equal(summaries.length, 2)
+  assert.notEqual(summaries[0], summaries[1])
+  assert.doesNotMatch(text(repair), /duplicateRowsIdentical/)
+
+  // A third row identical to one peer still marks the group as having identical rows.
+  const three = setup({ ...config([grantedFirst, grantedSecond, structuredClone(grantedFirst)], 'a', { a: 'm1' }), agentCallsEnabled: true })
+  assert.match(text(byId(three.settings(), 'dp-duplicate-providers')), /duplicateRowsIdentical/)
+})
+
+for (const renderBetween of [true, false]) {
+  const suffix = renderBetween ? 'with intermediate renders' : 'without intermediate renders'
+  test(`duplicate repair choice does not revive after list reorder and restore (${suffix})`, async () => {
+    const firstA = provider('a', 'First A', 'm1')
+    const secondA = provider('a', 'Second A', 'm2')
+    const other = provider('z', 'Other Z', 'z1')
+    const initial = config([firstA, secondA, other], 'a', { a: 'm1', z: 'z1' })
+    const ui = setup(initial, { queued: true })
+    change(ui.settings, 'dp-dup-keep-1', '')
+    assert.equal(byId(ui.settings(), 'dp-dup-keep-1').props.checked, true)
+
+    ui.publish(config([secondA, firstA, other], 'a', { a: 'm1', z: 'z1' }))
+    if (renderBetween) {
+      assert.equal(byId(ui.settings(), 'dp-dup-keep-0').props.checked, false)
+    }
+    ui.publish(config([firstA, secondA, other], 'a', { a: 'm1', z: 'z1' }))
+
+    const tree = ui.settings()
+    assert.equal(byId(tree, 'dp-dup-keep-0').props.checked, false)
+    assert.equal(byId(tree, 'dp-dup-keep-1').props.checked, false)
+    assert.equal(byId(tree, 'dp-dup-undo').props.disabled, true)
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 0)
+    assert.match(text(ui.settings()), /duplicateUnresolved/)
+
+    change(ui.settings, 'dp-dup-keep-1', '')
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 1)
+    assert.deepEqual(ui.hostValue().providers.map((entry) => entry.displayName), ['Second A', 'Other Z'])
+  })
+
+  test(`duplicate repair choice does not revive after a conflict is temporarily resolved (${suffix})`, async () => {
+    const firstA = provider('a', 'First A', 'm1')
+    const secondA = provider('a', 'Second A', 'm2')
+    const other = provider('z', 'Other Z', 'z1')
+    const initial = config([firstA, secondA, other], 'a', { a: 'm1', z: 'z1' })
+    const ui = setup(initial, { queued: true })
+    change(ui.settings, 'dp-dup-keep-1', '')
+    assert.equal(byId(ui.settings(), 'dp-dup-keep-1').props.checked, true)
+
+    ui.publish(config([firstA, other], 'a', { a: 'm1', z: 'z1' }))
+    if (renderBetween) assert.equal(byId(ui.settings(), 'dp-duplicate-providers'), undefined)
+    ui.publish(config([firstA, secondA, other], 'a', { a: 'm1', z: 'z1' }))
+
+    const tree = ui.settings()
+    assert.equal(byId(tree, 'dp-dup-keep-0').props.checked, false)
+    assert.equal(byId(tree, 'dp-dup-keep-1').props.checked, false)
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    assert.equal(ui.mutations.length, 0)
+    assert.equal(ui.hostValue().providers.length, 3)
+  })
+}
+
+
+test('repair keeping a duplicate row differing only in Agent grants expires manual selection', async () => {
+  const rowA = {
+    ...provider('a', 'Same A'),
+    models: [{ id: 'm1', label: 'm1', agentEnabled: true }, { id: 'm2', label: 'm2' }]
+  }
+  const rowB = {
+    ...provider('a', 'Same A'),
+    models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'm2', agentEnabled: true }]
+  }
+  const requests = []
+  const ui = setup({ ...config([rowA, rowB], 'a', { a: 'm1' }), agentCallsEnabled: true }, { queued: true, run: okRun(requests) })
+  const panel = ui.panel()
+  change(panel, 'dp-run-provider', 'a')
+  change(panel, 'dp-run-model', 'm2')
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+
+  change(ui.settings, 'dp-dup-keep-1', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.mutations.length, 1)
+  assert.equal(ui.hostValue().providers.length, 1)
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+
+  change(panel, 'dp-q-0-instructions', 'Use the default after row replacement')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['a', 'm1']])
+})
+
+for (const renderBetween of [true, false]) {
+  test(`direct replacement by a duplicate row with different Agent grants expires manual selection (${renderBetween ? 'with' : 'without'} intermediate render)`, () => {
+    const rowA = {
+      ...provider('a', 'Same A'),
+      models: [{ id: 'm1', label: 'm1', agentEnabled: true }, { id: 'm2', label: 'm2' }]
+    }
+    const rowB = {
+      ...provider('a', 'Same A'),
+      models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'm2', agentEnabled: true }]
+    }
+    const ui = setup(config([rowA, rowB], 'a', { a: 'm1' }), { queued: true })
+    const panel = ui.panel()
+    change(panel, 'dp-run-provider', 'a')
+    change(panel, 'dp-run-model', 'm2')
+    ui.publish(config([rowB], 'a', { a: 'm1' }))
+    if (renderBetween) panel()
+    assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+  })
+}
+
+test('pure Agent grant saves on the same row preserve manual model selection', async () => {
+  const alphaRow = {
+    ...provider('alpha', 'Alpha'),
+    models: [{ id: 'm1', label: 'm1', agentEnabled: true }, { id: 'm2', label: 'm2' }]
+  }
+  const requests = []
+  const ui = setup({ ...config([alphaRow], 'alpha', { alpha: 'm2' }), agentCallsEnabled: true }, { run: okRun(requests) })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm1')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+
+  setAgentCheck(ui.settings, 0, false)
+  saveAgent(ui.settings)
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.hostValue().providers[0].models[0].agentEnabled, undefined)
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'alpha')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+
+  setAgentCheck(ui.settings, 0, true)
+  saveAgent(ui.settings)
+  await nextTurn()
+  await nextTurn()
+  assert.equal(ui.hostValue().providers[0].models[0].agentEnabled, true)
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+
+  change(panel, 'dp-q-0-instructions', 'Manual run ignores Agent grant')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['alpha', 'm1']])
+})
+
+test('duplicate repair does not report identical when raw displayName differs behind summary fallback', () => {
+  const blankName = provider('a', '', 'm1')
+  const idName = provider('a', 'a', 'm1')
+  const ui = setup(config([blankName, idName], 'a', { a: 'm1' }))
+  const repair = byId(ui.settings(), 'dp-duplicate-providers')
+  const summaries = [...elements(repair)].filter((node) => node.props.className === 'dp-dup-summary').map(text)
+  assert.equal(summaries.length, 2)
+  assert.equal(summaries[0], summaries[1])
+  assert.doesNotMatch(text(repair), /duplicateRowsIdentical/)
+
+  const twins = setup(config([blankName, structuredClone(blankName)], 'a', { a: 'm1' }))
+  assert.match(text(byId(twins.settings(), 'dp-duplicate-providers')), /duplicateRowsIdentical/)
+})
+
+
+test('effective row swap with simultaneous grant edit on the incoming row expires manual selection', async () => {
+  const rowA = {
+    ...provider('a', 'Same A'),
+    models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'm2', agentEnabled: true }]
+  }
+  const rowB = {
+    ...provider('a', 'Same A'),
+    models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'm2' }]
+  }
+  const rowBEdited = {
+    ...rowB,
+    models: [{ id: 'm1', label: 'm1', agentEnabled: true }, { id: 'm2', label: 'm2' }]
+  }
+  const requests = []
+  const ui = setup(config([rowA, rowB], 'a', { a: 'm1' }), { run: okRun(requests) })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+
+  // B' is neither a previous raw row key nor a grant edit on A, while A itself still
+  // sits unchanged behind B' in the new raw list. No render happens before this check.
+  ui.publish(config([rowBEdited, rowA], 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+
+  change(panel, 'dp-q-0-instructions', 'Run after incoming row swap')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['a', 'm1']])
+})
+
+test('in-place grant or label edits on the first duplicate row do not expire manual selection', () => {
+  const rowA = {
+    ...provider('a', 'Same A'),
+    models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'm2', agentEnabled: true }]
+  }
+  const rowB = {
+    ...provider('a', 'Other B'),
+    models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'm2' }]
+  }
+  const ui = setup(config([rowA, rowB], 'a', { a: 'm1' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-provider', 'a')
+  change(panel, 'dp-run-model', 'm2')
+
+  // Pure grant edit on the still-first row A: rowCount and anchor unchanged and A's old key is gone.
+  const rowAGrantEdited = {
+    ...rowA,
+    models: [{ id: 'm1', label: 'm1', agentEnabled: true }, { id: 'm2', label: 'm2', agentEnabled: true }]
+  }
+  ui.publish(config([rowAGrantEdited, rowB], 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+
+  // Display name and model order edits on A also keep the manual model choice.
+  const rowADisplayEdited = {
+    ...rowAGrantEdited,
+    displayName: 'A renamed',
+    models: [...rowAGrantEdited.models].reverse()
+  }
+  ui.publish(config([rowADisplayEdited, rowB], 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+})

@@ -1107,10 +1107,9 @@ window.__ModuleLoader__.load({
 		function describeDuplicateGroup(groupRows) {
 			const entries = groupRows.map(({ provider, index }) => ({
 				index,
-				provider,
 				summary: providerSummary(provider),
 				extras: providerSummaryExtras(provider),
-				identity: providerIdentity(provider) + '|' + (Array.isArray(provider.models) && provider.models.some((model) => model?.agentEnabled === true) ? '1' : '0')
+				rawDisplayName: provider?.displayName
 			}));
 			const extraFields = ['kind', 'baseUrl', 'endpoint', 'retryPolicy', 'authHeader', 'rawCredentialRef', 'rawExtraCredentialRef', 'models', 'agentEnabled'];
 			const summaryCounts = new Map();
@@ -1125,7 +1124,8 @@ window.__ModuleLoader__.load({
 						.filter((field) => peers.some((other) => other.extras[field] !== entry.extras[field]))
 						.map((field) => `${field}=${entry.extras[field] === '' ? '(empty)' : entry.extras[field]}`);
 					if (diffs.length > 0) text += ' · ' + diffs.join(' · ');
-					if (peers.some((other) => other.index !== entry.index && other.identity === entry.identity)) hasIdentical = true;
+					if (peers.some((other) => other.index !== entry.index && other.rawDisplayName === entry.rawDisplayName
+						&& extraFields.every((field) => other.extras[field] === entry.extras[field]))) hasIdentical = true;
 				}
 				byIndex.set(entry.index, text);
 			}
@@ -1400,7 +1400,8 @@ window.__ModuleLoader__.load({
 			 * The repair view edits this local draft and commits once; no per-row
 			 * configuration write can be refused by the Host's duplicate-id gate.
 			 */
-			const [repairChoices, setRepairChoices] = useState({});
+			const [repairChoices, renderRepairChoices] = useState({});
+			const [repairDraft] = useState(() => ({ identity: undefined, choices: {} }));
 			/**
 			 * Credential writes that failed after the configuration write succeeded.
 			 * Only reference names and which staged field they came from are kept;
@@ -1483,6 +1484,16 @@ window.__ModuleLoader__.load({
 			}
 
 			function observeAgentDraft(next) {
+				const liveProviders = next?.status === 'ready' && Array.isArray(next.value?.providers) ? next.value.providers : [];
+				const nextRepairIdentity = JSON.stringify(liveProviders.map(providerIdentity));
+				if (repairDraft.identity === undefined) {
+					repairDraft.identity = nextRepairIdentity;
+				} else if (repairDraft.identity !== nextRepairIdentity) {
+					// Every intermediate list revision consumes the staged repair choice,
+					// even when a later revision restores the original fingerprint before render.
+					repairDraft.identity = nextRepairIdentity;
+					if (Object.keys(repairDraft.choices).length > 0) setRepairDraftChoices({});
+				}
 				const draft = operationGeneration.latestGrantDraft;
 				if (draft === null) return;
 				const live = next?.status === 'ready' ? next.value : undefined;
@@ -1642,6 +1653,12 @@ window.__ModuleLoader__.load({
 				}
 				operationGeneration.latestDraft = next;
 				setDraft(next);
+			}
+
+			function setRepairDraftChoices(next) {
+				const value = typeof next === 'function' ? next(repairDraft.choices) : next;
+				repairDraft.choices = value;
+				renderRepairChoices(value);
 			}
 
 			function setGrantDraft(next) {
@@ -2307,7 +2324,7 @@ window.__ModuleLoader__.load({
 				try {
 					const committed = await queueConfigWrite(configForm, async (current, mutate) => {
 						if (!Array.isArray(current?.providers) || JSON.stringify(current.providers.map(providerIdentity)) !== repairIdentity) {
-							setRepairChoices({});
+							setRepairDraftChoices({});
 							setError(t('repairChanged'));
 							return;
 						}
@@ -2318,7 +2335,7 @@ window.__ModuleLoader__.load({
 							providers.forEach((provider, index) => {
 								if (provider !== null && typeof provider === 'object' && provider.id === id) indexes.push(index);
 							});
-							const chosen = repairChoices[id];
+							const chosen = repairDraft.choices[id];
 							if (chosen?.identity !== repairIdentity || !indexes.includes(chosen.index)) {
 								setError(t('duplicateUnresolved'));
 								return;
@@ -2327,7 +2344,7 @@ window.__ModuleLoader__.load({
 							if (chosen.index === indexes[0]) continue;
 							const hasGrants = hasSavedAgentGrants(current.providers[chosen.index]);
 							if (hasGrants !== hasSavedAgentGrants(providers[chosen.index])) {
-								setRepairChoices({});
+								setRepairDraftChoices({});
 								setError(t('repairChanged'));
 								return;
 							}
@@ -2382,7 +2399,7 @@ window.__ModuleLoader__.load({
 					}
 					const failed = await clearCredentialRefs(refs);
 					mergeResidualOutcome(refs, failed, nextProviders);
-					setRepairChoices({});
+					setRepairDraftChoices({});
 					setCredentialTick((tick) => tick + 1);
 					if (failed.length === 0 && editorClosed === false) setNotice(t('duplicateRepaired'));
 				} catch (repairError) {
@@ -2648,7 +2665,7 @@ window.__ModuleLoader__.load({
 								checked: chosenHere,
 								'aria-describedby': chosenHere && showGrantWarning ? warningId : undefined,
 								disabled: busy || !writable,
-								onChange: () => setRepairChoices((choices) => ({ ...choices, [id]: { index, identity: repairIdentity } }))
+								onChange: () => setRepairDraftChoices((choices) => ({ ...choices, [id]: { index, identity: repairIdentity } }))
 							}),
 							h('span', { className: 'dp-dup-summary' }, groupSummary.byIndex.get(index)),
 							h('span', { className: 'dp-dup-mark' }, marker)
@@ -2684,7 +2701,7 @@ window.__ModuleLoader__.load({
 						type: 'button',
 						className: 'dp-btn',
 						disabled: busy || !writable || Object.keys(repairChoices).length === 0,
-						onClick: () => { setRepairChoices({}); setError(null); }
+						onClick: () => { setRepairDraftChoices({}); setError(null); }
 					}, t('dedupeUndo'))
 				));
 				return h('div', { id: 'dp-duplicate-providers', className: 'dp-dup' }, children);
@@ -3787,6 +3804,21 @@ window.__ModuleLoader__.load({
 					generations: new Map(rows.map((row) => [row.id, 1]))
 				};
 			});
+			const [selectionLifecycle] = useState(() => {
+				const initial = configForm.getSnapshot();
+				const config = initial?.status === 'ready' ? initial.value : undefined;
+				const raw = Array.isArray(config?.providers) ? config.providers : [];
+				const rows = panelProviders(config);
+				return {
+					rawIdentities: raw.map((row) => selectionRowKey(row)),
+					effective: new Map(rows.map((row) => [row.id, {
+						rawIndex: raw.indexOf(row),
+						rowCount: rawRowCount(raw, row.id),
+						anchor: providerAnchor(row)
+					}])),
+					generations: new Map(rows.map((row) => [row.id, 1]))
+				};
+			});
 			const snapshot = useSnapshot(configForm, observeProviders);
 			const value = snapshot?.status === 'ready' ? snapshot.value : undefined;
 			const providers = panelProviders(value);
@@ -3797,14 +3829,43 @@ window.__ModuleLoader__.load({
 				return dedupeProvidersById(config?.providers).filter((provider) => isProviderId(provider.id));
 			}
 
+			// Connection and credential target of a row, excluding display fields,
+			// model labels/order and Agent grant flags.
+			function providerAnchor(spec) {
+				return JSON.stringify({
+					kind: spec?.kind,
+					baseUrl: spec?.baseUrl,
+					endpoint: spec?.endpoint,
+					authHeader: typeof spec?.authHeader === 'string' ? spec.authHeader : undefined,
+					retryPolicy: spec?.retryPolicy === undefined ? 'default' : spec.retryPolicy,
+					credentialRef: spec?.credentialRef,
+					extraCredentialRef: spec?.extraCredentialRef
+				});
+			}
+
+			// Full stored-row key including grant distribution, so a different duplicate row
+			// cannot alias the previous first row just because draftOf strips agentEnabled.
+			function selectionRowKey(spec) {
+				return JSON.stringify({
+					row: draftOf(spec, false),
+					grants: Array.isArray(spec?.models) ? spec.models.map((model) => model?.agentEnabled === true) : []
+				});
+			}
+
+			function rawRowCount(list, id) {
+				let count = 0;
+				for (const entry of list) if (entry?.id === id) count += 1;
+				return count;
+			}
+
 			function selectProvider(rows, preferred, fallback) {
 				return rows.find((row) => row.id === preferred) ?? rows.find((row) => row.id === fallback) ?? rows[0];
 			}
 
 			function isLiveSelection(target) {
 				return target !== null
-					&& lifecycle.rows.has(target.providerId)
-					&& lifecycle.generations.get(target.providerId) === target.generation;
+					&& selectionLifecycle.effective.has(target.providerId)
+					&& selectionLifecycle.generations.get(target.providerId) === target.generation;
 			}
 
 			function setProviderSelection(next) {
@@ -3827,6 +3888,40 @@ window.__ModuleLoader__.load({
 					}
 				}
 				lifecycle.rows = currentRows;
+				// Manual selection survives display-only edits and model reordering, but
+				// expires when the effective row is replaced by another stored row or when
+				// the provider leaves the effective list (tracked on every notification).
+				const raw = Array.isArray(config?.providers) ? config.providers : [];
+				const previousRawIdentities = selectionLifecycle.rawIdentities;
+				const nextRawIdentities = raw.map((row) => selectionRowKey(row));
+				const nextEffective = new Map();
+				for (const row of rows) {
+					const id = row.id;
+					const rawIndex = raw.indexOf(row);
+					const rowCount = rawRowCount(raw, id);
+					const rowKey = nextRawIdentities[rawIndex];
+					const anchor = providerAnchor(row);
+					const prev = selectionLifecycle.effective.get(id);
+					let replaced = prev === undefined;
+					if (prev !== undefined) {
+						const prevKey = previousRawIdentities[prev.rawIndex];
+						if (prevKey === rowKey) {
+							replaced = false;
+						} else {
+							const matchedRawIndex = previousRawIdentities.indexOf(rowKey);
+							// A grant-only or display-only edit on the same row keeps rowCount and anchor
+							// without leaving its old key elsewhere in the list. If prevKey survives in
+							// another slot, a different stored row (possibly edited now) took over.
+							replaced = matchedRawIndex !== -1
+								? matchedRawIndex !== prev.rawIndex
+								: nextRawIdentities.includes(prevKey) || rowCount < prev.rowCount || anchor !== prev.anchor;
+						}
+					}
+					if (replaced) selectionLifecycle.generations.set(id, (selectionLifecycle.generations.get(id) ?? 0) + 1);
+					nextEffective.set(id, { rawIndex, rowCount, anchor });
+				}
+				selectionLifecycle.rawIdentities = nextRawIdentities;
+				selectionLifecycle.effective = nextEffective;
 				if (selection.provider !== null && !isLiveSelection(selection.provider)) {
 					setProviderSelection(null);
 				}
@@ -3850,7 +3945,7 @@ window.__ModuleLoader__.load({
 			const selectedProviderId = isLiveSelection(providerSelection) ? providerSelection.providerId : '';
 			const activeProvider = selectProvider(providers, selectedProviderId, value?.defaultProvider);
 			const activeProviderId = activeProvider === undefined ? '' : activeProvider.id;
-			const activeProviderGeneration = lifecycle.generations.get(activeProviderId);
+			const activeProviderGeneration = selectionLifecycle.generations.get(activeProviderId);
 			const models = modelEntriesOf(activeProvider);
 			const currentModelId = isLiveSelection(modelSelection)
 				&& modelSelection.providerId === activeProviderId
@@ -3902,7 +3997,7 @@ window.__ModuleLoader__.load({
 				const nextId = event.target.value;
 				setProviderSelection(nextId === '' ? null : {
 					providerId: nextId,
-					generation: lifecycle.generations.get(nextId)
+					generation: selectionLifecycle.generations.get(nextId)
 				});
 				setModelSelection(null);
 			}

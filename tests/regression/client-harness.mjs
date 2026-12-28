@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 
+import { Config, apply as applyPlugin, readField } from '../../index.js'
+
 const source = readFileSync(new URL('../../client.js', import.meta.url), 'utf8')
 const { name: packageName } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
 export const nextTurn = () => setImmediate()
@@ -46,14 +48,60 @@ function hooks() {
   } }
 }
 
-export function setup(initial, { beforeDescribe, beforeMutate, beforeSet, beforeUnset, run, configured = [], queued = false, writable = true } = {}) {
+function plainValue(value) {
+  const plain = readField(value)
+  if (Array.isArray(plain)) return plain.map(plainValue)
+  if (plain !== null && typeof plain === 'object') {
+    return Object.fromEntries(Object.entries(plain)
+      .filter(([, field]) => field !== undefined)
+      .map(([key, field]) => [key, plainValue(field)]))
+  }
+  return plain
+}
+
+export function setup(initial, { beforeDescribe, beforeMutate, beforeSet, beforeUnset, run, configured = [], queued = false, writable = true, effectiveSnapshot = false } = {}) {
   const { react, mount } = hooks()
   const slots = new Map()
   const listeners = new Set()
   const mutations = [], descriptions = [], sets = [], unsets = [], refusals = []
   const stored = new Set(configured)
-  let host = { value: initial, revision: 1 }
-  let snapshot = { status: 'ready', writable, value: initial, ...(queued ? { revision: 1 } : {}) }
+  // Raw entry options (possibly sparse) are the persisted source of truth, while
+  // liveConfig holds the schema-parsed volatile references passed to plugin apply.
+  let host = { value: structuredClone(initial), revision: 1 }
+  // Live refs read committed values on access, like schema volatile references,
+  // without re-validating externally published partial test snapshots.
+  let liveFields = plainValue(host.value)
+  const liveConfig = {}
+  function syncLiveConfig(rawValue) {
+    // The plugin receives schema-parsed effective values inside its live refs; a
+    // malformed externally published snapshot falls back to its plain shape.
+    try {
+      liveFields = plainValue(Config(structuredClone(rawValue)))
+    } catch {
+      liveFields = plainValue(rawValue)
+    }
+    for (const key of Object.keys(liveConfig)) delete liveConfig[key]
+    for (const [key, value] of Object.entries(liveFields)) liveConfig[key] = { get: () => value }
+  }
+  syncLiveConfig(host.value)
+  let hostHook
+  const fiber = {
+    rawConfig: host.value,
+    entry: { options: { config: host.value } },
+    resolveConfig(candidate) {
+      // Mirror Cordis waterfall: plugin internal/config gate, then runtime Config schema.
+      const resolved = hostHook(fiber, () => candidate)
+      return Config(structuredClone(resolved))
+    }
+  }
+  applyPlugin({
+    fiber,
+    inject() {},
+    logger: { warn() {}, error() {}, debug() {} },
+    on(name, fn) { if (name === 'internal/config') hostHook = fn }
+  }, liveConfig)
+  const formValue = () => effectiveSnapshot ? plainValue(liveConfig) : host.value
+  let snapshot = { status: 'ready', writable, value: formValue(), ...(queued ? { revision: 1 } : {}) }
   let tail = Promise.resolve()
   let generation = 0
   let pendingRevision
@@ -63,7 +111,10 @@ export function setup(initial, { beforeDescribe, beforeMutate, beforeSet, before
   }
   function publish(value) {
     host = { value, revision: host.revision + 1 }
-    accept(host)
+    fiber.rawConfig = value
+    fiber.entry.options.config = value
+    syncLiveConfig(value)
+    accept({ value: formValue(), revision: host.revision })
   }
   const form = {
     getSnapshot: () => snapshot,
@@ -80,7 +131,7 @@ export function setup(initial, { beforeDescribe, beforeMutate, beforeSet, before
         const ok = await apply(ownedOps, revision)
         if (write === generation) {
           pendingRevision = undefined
-          accept(host)
+          accept({ value: formValue(), revision: host.revision })
         } else if (ok) {
           pendingRevision = host.revision
         }
@@ -93,52 +144,46 @@ export function setup(initial, { beforeDescribe, beforeMutate, beforeSet, before
   async function apply(ops, revision) {
     if (beforeMutate && await beforeMutate(ops) === false) return false
     if (queued && revision !== host.revision) return false
-    const value = { ...(queued ? host.value : snapshot.value) }
+    // settings.mutate derives the raw candidate from projectForm(raw) plus the ops,
+    // never from the schema-defaulted form snapshot.
+    const preWriteRaw = host.value
+    const value = { ...preWriteRaw }
     for (const { op, path, value: field } of ops) {
       assert.equal(op, 'set')
       assert.equal(path.length, 1)
       value[path[0]] = structuredClone(field)
     }
-    // Match Host onlyRevokesAgentAccess: disabling agentCallsEnabled and/or
-    // revoking existing agentEnabled: true flags bypasses the provider-ID gate.
-    const current = queued ? host.value : snapshot.value
-    const onlyAccessPaths = ops.length > 0 && ops.every(({ path }) => path[0] === 'agentCallsEnabled' || path[0] === 'providers')
-    const switchOk = value.agentCallsEnabled === current.agentCallsEnabled
-      || (value.agentCallsEnabled === false && current.agentCallsEnabled !== false)
-    const switchClosed = value.agentCallsEnabled === false && current.agentCallsEnabled !== false
-    let grantRevoked = false
-    let providersOk = Array.isArray(value.providers) && Array.isArray(current.providers)
-      && value.providers.length === current.providers.length
-    if (providersOk) {
-      for (let i = 0; i < value.providers.length && providersOk; i += 1) {
-        const nextP = value.providers[i]
-        const prevP = current.providers[i]
-        const nextModels = Array.isArray(nextP?.models) ? nextP.models : []
-        const prevModels = Array.isArray(prevP?.models) ? prevP.models : []
-        if (nextModels.length !== prevModels.length) { providersOk = false; break }
-        const strip = (p) => ({ ...p, models: (Array.isArray(p?.models) ? p.models : []).map(({ agentEnabled: _, ...rest }) => rest) })
-        try { assert.deepStrictEqual(strip(nextP), strip(prevP)) } catch { providersOk = false; break }
-        for (let j = 0; j < nextModels.length; j += 1) {
-          const nextG = nextModels[j]?.agentEnabled
-          const prevG = prevModels[j]?.agentEnabled
-          if (prevG === true && nextG !== true) {
-            if (nextG !== undefined && nextG !== false) { providersOk = false; break }
-            grantRevoked = true
-          } else if (nextG !== prevG) {
-            providersOk = false; break
-          }
-        }
-      }
-    }
-    const revokeOnly = onlyAccessPaths && switchOk && providersOk && (switchClosed || grantRevoked)
-    const ids = value.providers.map(({ id }) => id)
-    if (!revokeOnly && (ids.some((id) => !/^[a-z][a-z0-9._-]{0,63}$/.test(id)) || new Set(ids).size !== ids.length)) {
+    // Stage 1: config-editor preflight resolves the candidate while both rawConfig
+    // and the live volatile references still describe the pre-write config.
+    fiber.rawConfig = preWriteRaw
+    fiber.entry.options.config = preWriteRaw
+    try {
+      fiber.resolveConfig(value)
+    } catch {
       refusals.push(value)
       return false
     }
-    if (queued) host = { value, revision: host.revision + 1 }
-    else publish(value)
-      return true
+    // Stage 2: Loader volatile-only commit replaces rawConfig and resolves again
+    // before committing the new values into the live references.
+    fiber.rawConfig = value
+    fiber.entry.options.config = value
+    try {
+      fiber.resolveConfig(value)
+    } catch {
+      fiber.rawConfig = preWriteRaw
+      fiber.entry.options.config = preWriteRaw
+      refusals.push(value)
+      return false
+    }
+    if (queued) {
+      host = { value, revision: host.revision + 1 }
+      fiber.rawConfig = value
+      fiber.entry.options.config = value
+      syncLiveConfig(value)
+    } else {
+      publish(value)
+    }
+    return true
   }
   const credentials = {
     async describe(refs) {

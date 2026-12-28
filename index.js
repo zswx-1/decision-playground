@@ -120,6 +120,38 @@ function fieldsWithoutAgentAccess(config) {
 		}));
 }
 
+function normalizeProviderForGrantlessCompare(spec) {
+	if (!isObject(spec)) return spec;
+	try {
+		return stripModelGrants([ProviderSpec(structuredClone(spec))])[0];
+	} catch {
+		return spec;
+	}
+}
+
+function sameGrantlessFields(proposed, saved) {
+	const { providers: proposedProviders, ...proposedFields } = proposed;
+	const { providers: savedProviders, ...savedFields } = saved;
+	// Top-level fields (timeoutMs, defaultProvider, defaultModels, ...) stay exact:
+	// a field omitted in raw config must not become an explicit default here.
+	if (!isDeepStrictEqual(proposedFields, savedFields)) return false;
+	if (Object.hasOwn(proposed, "providers") !== Object.hasOwn(saved, "providers")) return false;
+	if (!Object.hasOwn(proposed, "providers")) return true;
+	if (!Array.isArray(proposedProviders) || !Array.isArray(savedProviders)) {
+		return isDeepStrictEqual(proposedProviders, savedProviders);
+	}
+	if (proposedProviders.length !== savedProviders.length) return false;
+	return proposedProviders.every((spec, index) => {
+		const other = savedProviders[index];
+		// Only omitted retryPolicy/models may inherit schema defaults; explicit
+		// null is a value write, never an omission, and must fail this exception.
+		if (isObject(spec) && (spec.retryPolicy === null || spec.models === null)) return false;
+		if (isObject(other) && (other.retryPolicy === null || other.models === null)) return false;
+		return isDeepStrictEqual(
+			normalizeProviderForGrantlessCompare(spec), normalizeProviderForGrantlessCompare(other));
+	});
+}
+
 function matchesEffectiveConfig(rawFields, effectiveFields) {
 	if (isDeepStrictEqual(rawFields, effectiveFields)) return true;
 	// The waterfall sees raw fields before the schema supplies defaults.
@@ -172,13 +204,17 @@ function onlyRevokesAgentAccess(candidate, config, rawConfig) {
 
 	// The form preflight still sees the old raw input. The Loader replaces
 	// that input before validating again, while the live references still
-	// hold the pre-write config. Require raw equality when the raw input
-	// represents either the pre-write state or the already-replaced candidate.
-	if (isObject(rawConfig) && (rawConfig.agentCallsEnabled === currentSwitch || rawConfig.agentCallsEnabled === proposedSwitch)) {
-		const saved = fieldsWithoutAgentAccess(rawConfig);
-		if (matchesEffectiveConfig(saved, effective)) return isDeepStrictEqual(proposed, saved);
-	}
-	return true;
+	// hold the pre-write config.
+	if (rawConfig === undefined) return true;
+	// Real fibers retain a raw object. Recognize only the pre-write raw state
+	// (config-editor preflight) or the replaced candidate raw state (Loader
+	// volatile re-resolution). Retained failed external YAML or an unmatched
+	// switch value must fail closed back to validateProviderList.
+	if (!isObject(rawConfig)) return false;
+	if (rawConfig.agentCallsEnabled !== currentSwitch && rawConfig.agentCallsEnabled !== proposedSwitch) return false;
+	const saved = fieldsWithoutAgentAccess(rawConfig);
+	if (!matchesEffectiveConfig(saved, effective)) return false;
+	return sameGrantlessFields(proposed, saved);
 }
 
 /**

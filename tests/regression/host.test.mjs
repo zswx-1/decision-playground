@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
+import { setup as setupClient, byId as byUiId, elements as uiElements, text as uiText } from "./client-harness.mjs";
 import {
   Config, createDecisionBridge, createDecisionOperation, createDecisionRunner, createDecisionTool,
   DecisionError, DECISION_RPC_ENDPOINT, MAX_RESPONSE_BYTES, runDecision,
@@ -1309,5 +1310,388 @@ for (const secondId of ["fixture", "Invalid"]) {
       providers: [first, revokedSecond]
     }), /provider id/i);
     assert.equal(readField(config.agentCallsEnabled), true);
+  });
+}
+
+// Round-4 P2-1: settings form candidates carry schema-defaulted provider rows while
+// fiber.rawConfig stays sparse. Verify both preflight and Loader volatile stages.
+function plainEffectiveConfig(raw) {
+  const parsed = Config(structuredClone(raw));
+  return Object.fromEntries(Object.entries(parsed)
+    .map(([key, value]) => [key, readField(value)])
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => [key, structuredClone(value)]));
+}
+
+function sparseLegacyRaw(secondId, { omitSwitch = false } = {}) {
+  const raw = {
+    providers: [
+      { ...grantedProvider, models: [{ id: "m0", label: "M0", agentEnabled: true }] },
+      { ...provider, id: secondId, displayName: "Legacy", credentialRef: "LEGACY_KEY", models: [{ id: "m1", label: "M1", agentEnabled: true }] },
+      { ...provider, id: "third", displayName: "Third", credentialRef: "THIRD_KEY" }
+    ],
+    defaultProvider: "fixture"
+  };
+  delete raw.providers[0].retryPolicy;
+  delete raw.providers[1].retryPolicy;
+  delete raw.providers[2].models;
+  if (!omitSwitch) raw.agentCallsEnabled = true;
+  return raw;
+}
+
+function twoStageHost(raw) {
+  const saved = structuredClone(raw);
+  const fiber = { rawConfig: saved, entry: { options: { config: saved } } };
+  const mounted = mountConfigValidation(raw, fiber);
+  return { ...mounted, fiber, saved };
+}
+
+function assertTwoStagePasses(host, candidate, preSwitch, preProviders) {
+  assert.equal(host.validate(candidate), candidate);
+  assert.equal(readField(host.config.agentCallsEnabled), preSwitch);
+  assert.deepEqual(readProviders(host.config), preProviders);
+  // Loader replaces raw snapshots and resolves again before live refs move.
+  host.fiber.rawConfig = candidate;
+  host.fiber.entry.options.config = candidate;
+  assert.equal(host.validate(candidate), candidate);
+}
+
+function effectiveRevokedProviders(raw, { revoke = true } = {}) {
+  return plainEffectiveConfig(raw).providers.map((spec) => ({
+    ...spec,
+    models: spec.models.map((model) => {
+      if (!revoke || model.agentEnabled !== true) return model;
+      const { agentEnabled: _grant, ...rest } = model;
+      return rest;
+    })
+  }));
+}
+
+for (const secondId of ["fixture", "Invalid"]) {
+  for (const omitSwitch of [false, true]) {
+    const label = omitSwitch ? "omitted switch, retryPolicy, models, timeoutMs" : "explicit switch, omitted retryPolicy/models/timeoutMs";
+
+    test(`sparse raw + effective candidate allows pure grant revocation for ${secondId} (${label}) across two stages`, () => {
+      const raw = sparseLegacyRaw(secondId, { omitSwitch });
+      const host = twoStageHost(raw);
+      const candidate = { ...structuredClone(raw), providers: effectiveRevokedProviders(raw) };
+      assertTwoStagePasses(host, candidate, omitSwitch ? undefined : true, plainEffectiveConfig(raw).providers);
+    });
+
+    test(`sparse raw + effective candidate allows revoke and close for ${secondId} (${label}) across two stages`, () => {
+      const raw = sparseLegacyRaw(secondId, { omitSwitch });
+      const host = twoStageHost(raw);
+      const candidate = { ...structuredClone(raw), providers: effectiveRevokedProviders(raw), agentCallsEnabled: false };
+      assertTwoStagePasses(host, candidate, omitSwitch ? undefined : true, plainEffectiveConfig(raw).providers);
+    });
+
+    test(`sparse raw + effective candidate allows switch-only close for ${secondId} (${label}) across two stages`, () => {
+      const raw = sparseLegacyRaw(secondId, { omitSwitch });
+      const host = twoStageHost(raw);
+      const candidate = { ...structuredClone(raw), providers: effectiveRevokedProviders(raw, { revoke: false }), agentCallsEnabled: false };
+      assertTwoStagePasses(host, candidate, omitSwitch ? undefined : true, plainEffectiveConfig(raw).providers);
+      assert.equal(readProviders(host.config).flatMap((row) => row.models).filter((m) => m.agentEnabled === true).length, 2, "closing switch must not rewrite model grants");
+    });
+  }
+}
+
+test("explicit full-field config allows pure revocation, revoke-and-close, and switch-only close for legacy rows", () => {
+  for (const secondId of ["fixture", "Invalid"]) {
+    const raw = sparseLegacyRaw(secondId);
+    for (const row of raw.providers) if (!row.models) row.models = [];
+    rowFill(raw);
+    const preProviders = plainEffectiveConfig(raw).providers;
+    const pure = { ...structuredClone(raw), providers: effectiveRevokedProviders(raw) };
+    const both = { ...pure, agentCallsEnabled: false };
+    const onlySwitch = { ...structuredClone(raw), agentCallsEnabled: false };
+    assertTwoStagePasses(twoStageHost(raw), pure, true, preProviders);
+    assertTwoStagePasses(twoStageHost(raw), both, true, preProviders);
+    assertTwoStagePasses(twoStageHost(raw), onlySwitch, true, preProviders);
+  }
+  function rowFill(config) {
+    for (const row of config.providers) {
+      if (row.retryPolicy === undefined) row.retryPolicy = "default";
+    }
+    if (config.timeoutMs === undefined) config.timeoutMs = 30000;
+    if (config.defaultModels === undefined) config.defaultModels = { jev: "jev-latest", clef: "clef" };
+  }
+});
+
+test("sparse raw with effective-shaped providers still saves legitimate provider edits and repairs", () => {
+  // Normal catalog save: raw omits retryPolicy, candidate carries effective defaults and a rename.
+  const validRaw = sparseLegacyRaw("other");
+  const validHost = twoStageHost(validRaw);
+  const renamed = effectiveRevokedProviders(validRaw, { revoke: false });
+  renamed[2].models = [{ id: "m3", label: "M3" }];
+  renamed[0] = { ...renamed[0], displayName: "Renamed first" };
+  const normalCandidate = { ...structuredClone(validRaw), providers: renamed };
+  assertTwoStagePasses(validHost, normalCandidate, true, plainEffectiveConfig(validRaw).providers);
+
+  // Repair an invalid legacy provider ID while also revoking its grant.
+  const badRaw = sparseLegacyRaw("Invalid");
+  const repairHost = twoStageHost(badRaw);
+  const repaired = effectiveRevokedProviders(badRaw);
+  repaired[1].id = "repaired";
+  const repairCandidate = { ...structuredClone(badRaw), providers: repaired };
+  assertTwoStagePasses(repairHost, repairCandidate, true, plainEffectiveConfig(badRaw).providers);
+});
+
+test("sparse raw + effective candidate still rejects smuggled changes during revocation or switch close", () => {
+  for (const secondId of ["fixture", "Invalid"]) {
+    for (const omitSwitch of [false, true]) {
+      const raw = sparseLegacyRaw(secondId, { omitSwitch });
+      const host = twoStageHost(raw);
+      const [first, second, third] = effectiveRevokedProviders(raw);
+      const revoked = { ...structuredClone(raw), providers: [first, second, third] };
+      const invalid = /provider id/i;
+      // Top-level defaults omitted in sparse raw must not be introduced explicitly.
+      assert.throws(() => host.validate({ ...revoked, timeoutMs: 30000 }), invalid);
+      assert.throws(() => host.validate({ ...revoked, defaultModels: { jev: "jev-latest", clef: "clef" } }), invalid);
+      assert.throws(() => host.validate({ ...revoked, defaultProvider: "elsewhere" }), invalid);
+      assert.throws(() => host.validate({ ...revoked, timeoutMs: 12345, agentCallsEnabled: false }), invalid);
+      // Provider metadata, retryPolicy and model catalog cannot ride along.
+      assert.throws(() => host.validate({
+        ...revoked,
+        providers: [first, { ...second, retryPolicy: "none" }, third]
+      }), invalid);
+      assert.throws(() => host.validate({
+        ...revoked,
+        providers: [first, { ...second, displayName: "Changed" }, third]
+      }), invalid);
+      assert.throws(() => host.validate({
+        ...revoked,
+        providers: [{ ...first, models: first.models.map((m) => ({ ...m, label: "Renamed" })) }, second, third]
+      }), invalid);
+      assert.throws(() => host.validate({
+        ...revoked,
+        providers: [first, { ...second, models: [...second.models, { id: "added", label: "Added" }] }, third]
+      }), invalid);
+      assert.throws(() => host.validate({
+        ...revoked,
+        providers: [{ ...first, models: [{ id: "new-grant", label: "New", agentEnabled: true }] }, second, third]
+      }), invalid);
+      // Removing a granted model row is catalog deletion, not grant revocation.
+      assert.throws(() => host.validate({
+        ...revoked,
+        providers: [{ ...first, models: [] }, second, third]
+      }), invalid);
+      // Loader re-resolution still checks model grants against pre-write live refs.
+      const granting = {
+        ...revoked,
+        providers: [{ ...first, models: [...first.models, { id: "extra-grant", label: "Extra", agentEnabled: true }] }, second, third]
+      };
+      host.fiber.rawConfig = granting;
+      host.fiber.entry.options.config = granting;
+      assert.throws(() => host.validate(granting), /provider id|Agent access/i);
+    }
+  }
+});
+
+// Round-4 P2-3: exercise the real client.js form against the real internal/config
+// gate in client-harness with sparse raw storage and effective form snapshots.
+const harnessBoxes = (tree) => [...uiElements(byUiId(tree, "dp-agent-models"))]
+  .filter((node) => node.type === "input" && node.props.type === "checkbox");
+
+for (const secondId of ["fixture", "Invalid"]) {
+  test(`settings form pure revocation and revoke-close succeed for legacy ${secondId} with sparse raw`, async () => {
+    // Pure revocation while raw master switch is omitted keeps the switch omitted.
+    const raw = sparseLegacyRaw(secondId, { omitSwitch: true });
+    const ui = setupClient(raw, { queued: true, effectiveSnapshot: true });
+    assert.equal(ui.form.getSnapshot().value.providers[2].models.length, 0);
+    assert.equal(Object.hasOwn(ui.hostValue().providers[2], "models"), false);
+
+    harnessBoxes(ui.settings())[0].props.onChange({ target: { checked: false } });
+    harnessBoxes(ui.settings())[1].props.onChange({ target: { checked: false } });
+    byUiId(ui.settings(), "dp-agent-save").props.onClick();
+    await nextTurn();
+    await nextTurn();
+
+    assert.equal(ui.refusals.length, 0);
+    assert.match(uiText(ui.settings()), /agentSaved/);
+    assert.equal(Object.hasOwn(ui.hostValue(), "agentCallsEnabled"), false);
+    assert.equal(Object.hasOwn(ui.hostValue(), "timeoutMs"), false);
+    assert.equal(readAgentModelCatalog(ui.hostValue()).length, 0);
+    assert.deepEqual(ui.hostValue().providers[2].models, []);
+
+    // Now revoke remaining grant and close the master switch at the same time.
+    const raw2 = sparseLegacyRaw(secondId, { omitSwitch: true });
+    const ui2 = setupClient(raw2, { queued: true, effectiveSnapshot: true });
+    harnessBoxes(ui2.settings())[0].props.onChange({ target: { checked: false } });
+    byUiId(ui2.settings(), "dp-agent-calls-enabled").props.onChange({ target: { checked: false } });
+    byUiId(ui2.settings(), "dp-agent-save").props.onClick();
+    await nextTurn();
+    await nextTurn();
+    assert.equal(ui2.refusals.length, 0);
+    assert.match(uiText(ui2.settings()), /agentSaved/);
+    assert.equal(ui2.hostValue().agentCallsEnabled, false);
+    assert.equal(Object.hasOwn(ui2.hostValue(), "timeoutMs"), false);
+  });
+
+  test(`settings form switch-only close preserves grants for legacy ${secondId} with sparse raw`, async () => {
+    const raw = sparseLegacyRaw(secondId, { omitSwitch: true });
+    const ui = setupClient(raw, { queued: true, effectiveSnapshot: true });
+    byUiId(ui.settings(), "dp-agent-calls-enabled").props.onChange({ target: { checked: false } });
+    byUiId(ui.settings(), "dp-agent-save").props.onClick();
+    await nextTurn();
+    await nextTurn();
+    assert.equal(ui.refusals.length, 0);
+    assert.match(uiText(ui.settings()), /agentSaved/);
+    assert.equal(ui.hostValue().agentCallsEnabled, false);
+    assert.equal(ui.hostValue().providers[0].models[0].agentEnabled, true);
+    assert.equal(ui.hostValue().providers[1].models[0].agentEnabled, true);
+  });
+}
+
+test("harness Host gate rejects smuggled fields on sparse legacy raw and allows normal valid saves", async () => {
+  const raw = sparseLegacyRaw("Invalid", { omitSwitch: true });
+  const ui = setupClient(raw, { queued: true, effectiveSnapshot: true });
+  const effectiveProviders = plainEffectiveConfig(raw).providers;
+  const revokedProviders = effectiveRevokedProviders(raw);
+  const before = structuredClone(ui.hostValue());
+
+  assert.equal(await ui.form.mutate([
+    { op: "set", path: ["providers"], value: revokedProviders },
+    { op: "set", path: ["timeoutMs"], value: 30000 }
+  ]), false);
+  assert.equal(await ui.form.mutate([
+    { op: "set", path: ["providers"], value: effectiveProviders.map((p, i) => i === 1 ? { ...p, retryPolicy: "none" } : p) },
+    { op: "set", path: ["agentCallsEnabled"], value: false }
+  ]), false);
+  assert.equal(ui.refusals.length, 2);
+  assert.deepEqual(ui.hostValue(), before);
+
+  // Repairing the invalid provider ID saves through validateProviderList.
+  const repairedProviders = effectiveProviders.map((p, i) => i === 1 ? { ...p, id: "repaired" } : p);
+  assert.equal(await ui.form.mutate([
+    { op: "set", path: ["providers"], value: repairedProviders }
+  ], ui.form.getSnapshot().revision), true);
+  assert.deepEqual(ui.hostValue().providers.map((p) => p.id), ["fixture", "repaired", "third"]);
+});
+
+
+// Round-5 review P2: retained external raw (failed YAML update) and unmatched
+// switch values must fail closed back to validateProviderList, never fall through.
+test("retained external raw fails closed on smuggled defaults across preflight and retained Loader checks", () => {
+  for (const secondId of ["fixture", "Invalid"]) {
+    const raw = sparseLegacyRaw(secondId, { omitSwitch: false });
+    const retained = {
+      ...structuredClone(raw),
+      timeoutMs: 45000,
+      defaultModels: { jev: "external-model" }
+    };
+    const host = twoStageHost(raw);
+    const effBase = effectiveRevokedProviders(raw);
+    const grantRevoked = effBase.map((p) => ({
+      ...p,
+      models: p.models.map(({ agentEnabled: _g, ...rest }) => rest)
+    }));
+    const invalid = /provider id/i;
+    const smuggled = [
+      { ...structuredClone(raw), providers: grantRevoked, timeoutMs: 30000 },
+      { ...structuredClone(raw), providers: grantRevoked, defaultModels: { jev: "jev-latest", clef: "clef" } },
+      { ...structuredClone(raw), providers: grantRevoked, defaultProvider: "fixture", timeoutMs: 30000 },
+      { ...structuredClone(raw), providers: grantRevoked }
+    ];
+    for (const candidate of smuggled) {
+      host.fiber.rawConfig = structuredClone(retained);
+      host.fiber.entry.options.config = host.fiber.rawConfig;
+      assert.throws(() => host.validate(candidate), invalid, "preflight must refuse retained external raw");
+      assert.equal(host.fiber.rawConfig.timeoutMs, 45000);
+      assert.throws(() => host.validate(candidate), invalid, "retained raw re-check must also refuse");
+      assert.equal(readField(host.config.agentCallsEnabled), true);
+    }
+  }
+});
+
+test("unmatched agentCallsEnabled third value in rawConfig fails closed across preflight and re-check", () => {
+  for (const secondId of ["fixture", "Invalid"]) {
+    const raw = sparseLegacyRaw(secondId, { omitSwitch: false });
+    const host = twoStageHost(raw);
+    const grantRevoked = effectiveRevokedProviders(raw).map((p) => ({
+      ...p,
+      models: p.models.map(({ agentEnabled: _g, ...rest }) => rest)
+    }));
+    const pure = { ...structuredClone(raw), providers: grantRevoked };
+    const closed = { ...pure, agentCallsEnabled: false };
+    const invalid = /provider id/i;
+    for (const thirdValue of ["stale", null, 1]) {
+      for (const candidate of [pure, closed]) {
+        host.fiber.rawConfig = { ...structuredClone(raw), agentCallsEnabled: thirdValue };
+        assert.throws(() => host.validate(candidate), invalid);
+        assert.throws(() => host.validate(candidate), invalid);
+      }
+    }
+    assert.throws(() => host.validate({ ...pure, agentCallsEnabled: "off" }), invalid);
+    assert.throws(() => host.validate({ ...pure, agentCallsEnabled: null }), invalid);
+  }
+});
+
+test("clean pre-write raw and candidate raw states still pass pure revocation across preflight and Loader", () => {
+  for (const secondId of ["fixture", "Invalid"]) {
+    const raw = sparseLegacyRaw(secondId, { omitSwitch: false });
+    const host = twoStageHost(raw);
+    const grantRevoked = effectiveRevokedProviders(raw).map((p) => ({
+      ...p,
+      models: p.models.map(({ agentEnabled: _g, ...rest }) => rest)
+    }));
+    const pure = { ...structuredClone(raw), providers: grantRevoked };
+    assertTwoStagePasses(host, pure, true, plainEffectiveConfig(raw).providers);
+
+    const hostLoader = twoStageHost(raw);
+    hostLoader.fiber.rawConfig = structuredClone(pure);
+    assert.equal(hostLoader.validate(pure), pure);
+    assert.equal(readField(hostLoader.config.agentCallsEnabled), true);
+
+    const rawOmit = sparseLegacyRaw(secondId, { omitSwitch: true });
+    const hostOmit = twoStageHost(rawOmit);
+    assertTwoStagePasses(hostOmit, { ...structuredClone(rawOmit), providers: grantRevoked }, undefined, plainEffectiveConfig(rawOmit).providers);
+  }
+});
+
+// Round-5 review P3: explicit retryPolicy:null / models:null are writes, not omitted defaults.
+for (const secondId of ["fixture", "Invalid"]) {
+  test(`sparse raw rejects retryPolicy:null and models:null in revocation exceptions across two stages for ${secondId}`, () => {
+    const raw = sparseLegacyRaw(secondId, { omitSwitch: true });
+    const invalid = /provider id/i;
+    const baseProviders = effectiveRevokedProviders(raw);
+    const grantRevoked = baseProviders.map((p) => ({
+      ...p,
+      models: p.models.map(({ agentEnabled: _g, ...rest }) => rest)
+    }));
+
+    const nullRetryPure = { ...structuredClone(raw), providers: grantRevoked.map((p, i) => i === 1 ? { ...p, retryPolicy: null } : p) };
+    const nullRetryClose = {
+      ...nullRetryPure,
+      providers: baseProviders.map((p, i) => i === 1 ? { ...p, retryPolicy: null } : p),
+      agentCallsEnabled: false
+    };
+    const nullModelsClose = {
+      ...structuredClone(raw),
+      providers: baseProviders.map((p, i) => i === 2 ? { ...p, models: null } : p),
+      agentCallsEnabled: false
+    };
+    const nullModelsPure = {
+      ...structuredClone(raw),
+      providers: [...grantRevoked.slice(0, 2), { ...baseProviders[2], models: null }]
+    };
+
+    for (const candidate of [nullRetryPure, nullRetryClose, nullModelsClose, nullModelsPure]) {
+      const host = twoStageHost(raw);
+      assert.throws(() => host.validate(candidate), invalid);
+      host.fiber.rawConfig = candidate;
+      host.fiber.entry.options.config = candidate;
+      assert.throws(() => host.validate(candidate), invalid);
+      assert.equal(Object.hasOwn(host.fiber.rawConfig, "timeoutMs"), false);
+    }
+
+    const omittedHost = twoStageHost(raw);
+    assertTwoStagePasses(omittedHost, { ...structuredClone(raw), providers: grantRevoked }, undefined, plainEffectiveConfig(raw).providers);
+    const explicitDefaultHost = twoStageHost(raw);
+    const withDefaults = {
+      ...structuredClone(raw),
+      providers: grantRevoked.map((p) => ({ ...p, retryPolicy: "default" })),
+      agentCallsEnabled: false
+    };
+    assertTwoStagePasses(explicitDefaultHost, withDefaults, undefined, plainEffectiveConfig(raw).providers);
   });
 }
