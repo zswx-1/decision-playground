@@ -32,17 +32,20 @@ test('the narrow decision-panel layout queries its named panel container', () =>
   assert.doesNotMatch(panel, /@media \(max-width: 520px\)/)
 })
 
-test('package, lockfile, and public current-version copy agree on the accepted 1.6.1 release', () => {
+test('package, lockfile, and public current-version copy agree on the accepted 1.6.2 release', () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
   const pkg = JSON.parse(read('../../package.json'))
   const lock = JSON.parse(read('../../package-lock.json'))
-  assert.equal(pkg.version, '1.6.1')
+  assert.equal(pkg.version, '1.6.2')
+  assert.equal(pkg.engines.dsh, '0.3.0-rc.5 || 0.4.0-rc.1 || 0.4.0-rc.2')
   assert.equal(lock.version, pkg.version)
   assert.equal(lock.packages[''].version, pkg.version)
+  assert.match(read('../../README.md'), /从 1\.6\.1 升级到 1\.6\.2/)
   assert.match(read('../../README.md'), /从 1\.5\.1 升级到 1\.6\.1/)
   const detail = read('../../docs/DETAIL.md')
   assert.match(detail, /\| M5 \| 独立授权区、逐模型授权、工具目录与显式选模 \| 1\.6\.1 \|/)
   assert.match(detail, /1\.6\.0 起 Agent 工具入口/)
+  assert.match(detail, /从 1\.6\.1 升级到 1\.6\.2/)
   assert.match(detail, /从 1\.5\.1 升级到 1\.6\.1/)
 })
 

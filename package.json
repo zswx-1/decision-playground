@@ -1,6 +1,9 @@
 {
   "name": "dsh-decision-console",
-  "version": "1.6.1",
+  "version": "1.6.2",
+  "engines": {
+    "dsh": "0.3.0-rc.5 || 0.4.0-rc.1 || 0.4.0-rc.2"
+  },
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
