@@ -53,8 +53,8 @@ function plainValue(value) {
   if (Array.isArray(plain)) return plain.map(plainValue)
   if (plain !== null && typeof plain === 'object') {
     return Object.fromEntries(Object.entries(plain)
-      .filter(([, field]) => field !== undefined)
-      .map(([key, field]) => [key, plainValue(field)]))
+      .map(([key, field]) => [key, plainValue(field)])
+      .filter(([, field]) => field !== undefined))
   }
   return plain
 }

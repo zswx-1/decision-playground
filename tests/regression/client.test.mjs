@@ -3199,7 +3199,10 @@ test('duplicate repair does not report identical when raw displayName differs be
   const repair = byId(ui.settings(), 'dp-duplicate-providers')
   const summaries = [...elements(repair)].filter((node) => node.props.className === 'dp-dup-summary').map(text)
   assert.equal(summaries.length, 2)
-  assert.equal(summaries[0], summaries[1])
+  assert.notEqual(summaries[0], summaries[1])
+  assert.ok(summaries[0].endsWith(' · displayName=(empty)'), summaries[0])
+  assert.ok(summaries[1].endsWith(' · displayName=a'), summaries[1])
+  assert.equal(summaries[0].slice(0, -'displayName=(empty)'.length), summaries[1].slice(0, -'displayName=a'.length))
   assert.doesNotMatch(text(repair), /duplicateRowsIdentical/)
 
   const twins = setup(config([blankName, structuredClone(blankName)], 'a', { a: 'm1' }))
@@ -3269,4 +3272,337 @@ test('in-place grant or label edits on the first duplicate row do not expire man
   }
   ui.publish(config([rowADisplayEdited, rowB], 'a', { a: 'm1' }))
   assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+})
+
+// ---- Fifth-round review: explicit lineage, occurrence pairing, summary displayName, sparse projection ----
+for (const queued of [false, true]) {
+  test(`P2-1: revoking first isomorphic duplicate row's Agent grant keeps manual model choice (queued=${queued})`, async () => {
+    const rowA = {
+      ...provider('a', 'Twin A', 'm1', 'm2'),
+      models: [{ id: 'm1', label: 'm1', agentEnabled: true }, { id: 'm2', label: 'm2' }]
+    }
+    const rowB = structuredClone(rowA)
+    const initial = { ...config([rowA, rowB], 'a', { a: 'm1' }), agentCallsEnabled: true }
+    const requests = []
+    const ui = setup(initial, { queued, run: okRun(requests) })
+    const panel = ui.panel()
+    change(panel, 'dp-run-provider', 'a')
+    change(panel, 'dp-run-model', 'm2')
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+
+    setAgentCheck(ui.settings, 0, false)
+    saveAgent(ui.settings)
+    await nextTurn()
+    await nextTurn()
+    assert.equal(ui.refusals.length, 0)
+    assert.equal(ui.hostValue().providers[0].models[0].agentEnabled, undefined)
+    assert.equal(ui.hostValue().providers[1].models[0].agentEnabled, true)
+    assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+
+    change(panel, 'dp-q-0-instructions', 'Manual m2 survives grant revocation')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['a', 'm2']])
+  })
+}
+
+for (const renderBetween of [false, true]) {
+  test(`P2-1 external single-frame grant revoke on isomorphic duplicate keeps manual choice (renderBetween=${renderBetween})`, () => {
+    const rowA = {
+      ...provider('a', 'Twin A', 'm1', 'm2'),
+      models: [{ id: 'm1', label: 'm1', agentEnabled: true }, { id: 'm2', label: 'm2' }]
+    }
+    const rowB = structuredClone(rowA)
+    const rowARevoked = { ...rowA, models: [{ id: 'm1', label: 'm1' }, { id: 'm2', label: 'm2' }] }
+    const ui = setup(config([rowA, rowB], 'a', { a: 'm1' }), { queued: true })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'm2')
+    ui.publish(config([rowARevoked, rowB], 'a', { a: 'm1' }))
+    if (renderBetween) panel()
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+  })
+}
+
+for (const [label, first, second, nextSecond] of [
+  ['identical catalog after rename', provider('a', 'First', 'm1', 'm2'), provider('a', 'Second', 'm1', 'm2'), null],
+  ['grant-edited second row moves off old key too', provider('a', 'First', 'm1', 'm2'), provider('a', 'Second', 'm1', 'm2'), 'grant']
+]) {
+  test(`P2-2: first duplicate renamed to second row's old key keeps manual selection (${label})`, () => {
+    const nextFirst = { ...first, displayName: second.displayName }
+    const editedSecond = nextSecond === 'grant'
+      ? { ...second, models: second.models.map((m, i) => i === 0 ? { ...m, agentEnabled: true } : m) }
+      : (nextSecond ?? second)
+    const ui = setup(config([first, second], 'a', { a: 'm1' }), { queued: true })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'm2')
+    ui.publish(config([nextFirst, editedSecond], 'a', { a: 'm1' }))
+    assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+  })
+}
+
+for (const second of [provider('a', 'Second', 'other'), provider('a', 'Second', 'm1', 'm2')]) {
+  test(`P2-3: first row renamed while secondary duplicate removed keeps manual model (${second.models.length} models on secondary)`, async () => {
+    const first = provider('a', 'First', 'm1', 'm2')
+    const renamedFirst = { ...first, displayName: 'First renamed' }
+    const requests = []
+    const ui = setup(config([first, second], 'a', { a: 'm1' }), { queued: true, run: okRun(requests) })
+    const panel = ui.panel()
+    change(panel, 'dp-run-model', 'm2')
+    ui.publish(config([renamedFirst], 'a', { a: 'm1' }))
+    assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+    change(panel, 'dp-q-0-instructions', 'Still first row')
+    pressId(panel, 'dp-run-submit')
+    await nextTurn()
+    assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['a', 'm2']])
+  })
+}
+
+test('external empty displayName first row pairs with the closer competitor and expires manual selection', async () => {
+  const effective = provider('a', 'BB', 'm1', 'm2')
+  const competitor = provider('a', 'A', 'm1', 'm2')
+  const requests = []
+  const ui = setup(config([effective, competitor], 'a', { a: 'm1' }), { queued: true, run: okRun(requests) })
+  const panel = ui.panel()
+  change(panel, 'dp-run-provider', 'a')
+  change(panel, 'dp-run-model', 'm2')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+
+  // A new first row with displayName '' is closer to the competitor 'A' (cost 1) than to the
+  // previously effective row 'BB' (cost 2), so the effective lineage moves and m2 expires.
+  ui.publish(config([provider('a', '', 'm1', 'm2')], 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+
+  change(panel, 'dp-q-0-instructions', 'Run default after empty displayName predecessor switch')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['a', 'm1']])
+})
+
+test('removing an identical shadow duplicate via repair or publish keeps the unchanged first row selection', async () => {
+  const twin = provider('a', 'Twin', 'm1', 'm2')
+  const other = provider('z', 'Other', 'z1')
+  const ui = setup(config([structuredClone(twin), structuredClone(twin), other], 'a', { a: 'm1' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  // Settings repair keeping row 0 removes only the secondary duplicate via one explicit-lineage write.
+  change(ui.settings, 'dp-dup-keep-0', '')
+  pressId(ui.settings, 'dp-dup-apply')
+  await nextTurn()
+  assert.equal(ui.hostValue().providers.length, 2)
+  assert.equal(ui.hostValue().providers[0].id, 'a')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+  // External single-frame drop of an identical shadow row also keeps selection.
+  ui.publish(config([structuredClone(twin), structuredClone(twin), other], 'a', { a: 'm1' }))
+  ui.publish(config([structuredClone(twin), other], 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+})
+
+test('settings editor save changing connection anchor on a single row keeps manual model via explicit lineage', async () => {
+  const single = provider('alpha', 'Alpha', 'm1', 'm2')
+  const ui = setup(config([single], 'alpha', { alpha: 'm1' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  edit(ui.settings, 'Alpha')
+  change(ui.settings, 'dp-base-url', 'https://moved.example.invalid')
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(ui.refusals.length, 0)
+  assert.equal(ui.hostValue().providers[0].baseUrl, 'https://moved.example.invalid')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+})
+
+for (const renderBetween of [false, true]) {
+  for (const [caseLabel, rowA, rowB] of [
+    ['different model ids sharing selected model', provider('a', 'First A', 'a-only', 'shared'), provider('a', 'Second B', 'b-only', 'shared')],
+    ['same model ids differing only in display name', provider('a', 'First A', 'm1', 'shared'), provider('a', 'Second B', 'm1', 'shared')]
+  ]) {
+    test(`Minor-1: external single-frame [A,B]->[B renamed,A renamed] expires manual selection (${caseLabel}, renderBetween=${renderBetween})`, async () => {
+      const requests = []
+      const ui = setup(config([rowA, rowB], 'a', { a: rowA.models[0].id }), { queued: true, run: okRun(requests) })
+      const panel = ui.panel()
+      const selectedModel = rowA.models[1].id
+      const defaultOfIncoming = rowB.models[0].id
+      change(panel, 'dp-run-provider', 'a')
+      change(panel, 'dp-run-model', selectedModel)
+      assert.equal(selectState(panel, 'dp-run-model').value, selectedModel)
+
+      const renamedB = { ...rowB, displayName: rowB.displayName + ' renamed' }
+      const renamedA = { ...rowA, displayName: rowA.displayName + ' renamed' }
+      ui.publish(config([renamedB, renamedA], 'a', { a: rowA.models[0].id }))
+      if (renderBetween) panel()
+      assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+      assert.equal(selectState(panel, 'dp-run-model').value, defaultOfIncoming)
+
+      change(panel, 'dp-q-0-instructions', 'Must run on default after effective row swap')
+      pressId(panel, 'dp-run-submit')
+      await nextTurn()
+      assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['a', defaultOfIncoming]])
+    })
+  }
+}
+
+test('harness plainValue unwraps volatile refs before filtering undefined fields', () => {
+  for (const effectiveSnapshot of [false, true]) {
+    for (const queued of [false, true]) {
+      const initial = config([provider('a', 'A', 'm1')], 'a', { a: 'm1' })
+      const ui = setup(initial, { effectiveSnapshot, queued })
+      assert.equal(Object.hasOwn(ui.value(), 'agentCallsEnabled'), false, `sparse initial effectiveSnapshot=${effectiveSnapshot} queued=${queued}`)
+      assert.equal(Object.hasOwn(ui.form.getSnapshot().value, 'agentCallsEnabled'), false)
+      ui.publish({ ...initial, agentCallsEnabled: true })
+      assert.equal(Object.hasOwn(ui.value(), 'agentCallsEnabled'), true)
+      assert.equal(ui.value().agentCallsEnabled, true)
+      ui.publish(initial)
+      assert.equal(Object.hasOwn(ui.value(), 'agentCallsEnabled'), false, 'flag absent again after publish')
+      assert.equal(Object.hasOwn(ui.form.getSnapshot().value, 'agentCallsEnabled'), false)
+    }
+  }
+})
+
+// ---- Sixth-round review: I-2 lexicographic counterexamples, >12 set protocol, lineage edge branches ----
+test('I-2a: raw-index displacement cannot overpower edit cost (old keep, lexicographic expire)', () => {
+  const filler = (i) => provider('f' + i, 'F' + i, 'z')
+  const prevA0 = { ...provider('a', 'Gamma', 'm1', 'm2'), baseUrl: 'https://other.invalid' }
+  const prevA1 = { ...provider('a', 'BetaX', 'm1', 'm2'), baseUrl: 'https://other.invalid' }
+  const prev = [prevA0, ...Array.from({ length: 32 }, (_, i) => filler(i)), prevA1]
+  const nextQ0 = { ...prevA0, displayName: 'AlphaX' }
+  const nextQ1 = { ...prevA1, displayName: 'Al' }
+  const next = [nextQ0, ...Array.from({ length: 32 }, (_, i) => filler(i + 100)), nextQ1]
+  const ui = setup(config(prev, 'a', { a: 'm1' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+  ui.publish(config(next, 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+})
+
+test('I-2b: group-local lexicographic cost keeps lineage where raw-index heuristic expired (old expire, new keep)', () => {
+  const filler = provider('f0', 'F0', 'z')
+  const prevA0 = { ...provider('a', 'Al', 'm2', 'm3'), baseUrl: 'https://other.invalid' }
+  const prevA1 = { ...provider('a', 'Alpha', 'm2', 'm3'), baseUrl: 'https://other.invalid' }
+  const nextQ0 = { ...prevA0, displayName: 'Beta' }
+  const nextQ1 = { ...prevA1, displayName: 'BetaX' }
+  const ui = setup(config([filler, prevA0, prevA1], 'a', { a: 'm2' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm3')
+  ui.publish(config([nextQ0, nextQ1], 'a', { a: 'm2' }))
+  assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm3')
+})
+
+test('12x12 long-name in-place rename keeps manual model while effective swap drops it (functional, no timing assert)', () => {
+  const baseRows = Array.from({ length: 12 }, (_, i) => ({
+    ...provider('a', ('Row ' + i + ' ').padEnd(130, 'x'), 'm1', 'm2')
+  }))
+  const ui = setup(config(baseRows, 'a', { a: 'm1' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  const renamedFirst = baseRows.map((row, i) => i === 0 ? { ...row, displayName: row.displayName.slice(0, -3) + 'end' } : row)
+  ui.publish(config(renamedFirst, 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+  // Second row moves ahead and also changes label: effective row lineage replaced.
+  const swapped = [{ ...baseRows[1], displayName: 'Another row entirely different' }, ...baseRows]
+  ui.publish(config(swapped, 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+})
+
+test('>12 tie among different-key predecessors including prevEff expires manual selection', () => {
+  const row0 = provider('a', 'Aa', 'm1', 'm2')
+  const row1 = provider('a', 'Bb', 'm1', 'm2')
+  const others = Array.from({ length: 11 }, () => provider('a', 'Zzzzzzzz', 'm1', 'm2'))
+  const nextFirst = { ...row0, displayName: 'Ab' } // edit distance 1 from both 'Aa' and 'Bb'
+  const ui = setup(config([row0, row1, ...others], 'a', { a: 'm1' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  ui.publish(config([nextFirst], 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+})
+
+test('>12 tie among all-identical key predecessors containing prevEff keeps manual selection', () => {
+  const twin = provider('a', 'Alpha', 'm1', 'm2')
+  const nextFirst = { ...twin, displayName: 'AlphaX' } // cost 1 (< 50) for every identical twin
+  const ui = setup(config(Array.from({ length: 13 }, () => structuredClone(twin)), 'a', { a: 'm1' }), { queued: true })
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  ui.publish(config([nextFirst], 'a', { a: 'm1' }))
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+})
+
+for (const [label, nameA, nameB, expectedModel] of [
+  ['pair cost 49 strictly below unmatched 50 excludes -1 and keeps via all-same-key set', 'a'.repeat(13), 'b'.repeat(13), 'x1'],
+  ['pair cost 50 exact tie with unmatched includes -1 and expires', 'a'.repeat(14), 'b'.repeat(14), 'x3'],
+  ['pair cost 51 above unmatched yields singleton -1 predecessor and expires', 'a'.repeat(15), 'b'.repeat(15), 'x3']
+]) {
+  test(`>12 unmatched boundary: ${label}`, () => {
+    const row0 = {
+      ...provider('a', nameA, 'x1', 'x2', 'x3'),
+      models: [{ id: 'x1', label: 'x1' }, { id: 'x2', label: 'x2' }, { id: 'x3', label: 'x3' }]
+    }
+    const nextFirst = {
+      ...row0,
+      displayName: nameB,
+      models: [{ id: 'x1', label: 'x1' }, { id: 'x3', label: 'x3' }, { id: 'y3', label: 'y3' }]
+    }
+    // Only row0 sits at the boundary cost; the other 12 prev rows cost much more (>50)
+    // so omitting -1 on the tie boundary would leave singleton {0} and wrongly KEEP x1.
+    const highCostRow = { ...provider('a', 'zzzzzzzz', 'q1', 'q2', 'q3'), displayName: 'zzzzzzzz' };
+    const prev = [structuredClone(row0), ...Array.from({ length: 12 }, () => structuredClone(highCostRow))];
+    const ui = setup(config(prev, 'a', { a: 'x3' }), { queued: true });
+    const panel = ui.panel();
+    change(panel, 'dp-run-model', 'x1');
+    ui.publish(config([nextFirst], 'a', { a: 'x3' }));
+    assert.equal(selectState(panel, 'dp-run-model').value, expectedModel)
+  })
+}
+
+test('lineage record before-mismatch falls back to external pairing instead of trusting explicit origin', async () => {
+  const betaRow = provider('beta', 'Beta', 'm1', 'm2')
+  const nextProvider = { ...betaRow, baseUrl: 'https://changed-anchor.invalid' }
+  let fired = false
+  const holder = {}
+  holder.ui = setup(config([betaRow], 'beta', { beta: 'm1' }), {
+    queued: false,
+    beforeMutate: (ops) => {
+      if (!fired && ops.some((op) => op.path[0] === 'providers')) {
+        fired = true
+        holder.ui.publish(config([{ ...betaRow, displayName: 'External intermediate name' }], 'beta', { beta: 'm1' }))
+      }
+      return true
+    }
+  })
+  const ui = holder.ui
+  const panel = ui.panel()
+  change(panel, 'dp-run-model', 'm2')
+  edit(ui.settings, 'Beta')
+  change(ui.settings, 'dp-base-url', 'https://changed-anchor.invalid')
+  press(ui.settings, 'save')
+  await nextTurn()
+  assert.equal(fired, true)
+  assert.equal(ui.refusals.length, 0)
+  assert.equal(nextProvider.baseUrl, ui.hostValue().providers[0].baseUrl)
+  // record.after matched, record.before mismatched the intervening external snapshot:
+  // explicit origin would have kept m2, external pairing on changed anchor expires to default m1.
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+})
+
+test('deleting an unrelated preceding provider via settings keeps beta manual model through shifted origin', async () => {
+  const alphaRow = provider('alpha', 'Alpha', 'a1')
+  const betaRow = provider('beta', 'Beta', 'old', 'new')
+  const requests = []
+  const ui = setup(config([alphaRow, betaRow], 'beta', { beta: 'old' }), { queued: true, run: okRun(requests) })
+  const panel = ui.panel()
+  change(panel, 'dp-run-provider', 'beta')
+  change(panel, 'dp-run-model', 'new')
+  removeProviderRow(ui.settings, 'Alpha')
+  await nextTurn()
+  assert.deepEqual(ui.hostValue().providers.map((p) => p.id), ['beta'])
+  assert.equal(ui.refusals.length, 0)
+  assert.equal(selectState(panel, 'dp-run-model').value, 'new')
+  change(panel, 'dp-q-0-instructions', 'Beta still selected after preceding row delete')
+  pressId(panel, 'dp-run-submit')
+  await nextTurn()
+  assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['beta', 'new']])
 })

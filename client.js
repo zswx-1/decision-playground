@@ -1088,6 +1088,7 @@ window.__ModuleLoader__.load({
 		function providerSummaryExtras(spec) {
 			const models = Array.isArray(spec.models) ? spec.models : [];
 			return {
+				displayName: spec.displayName === undefined ? '(unset)' : String(spec.displayName),
 				kind: typeof spec.kind === 'string' ? spec.kind : '',
 				baseUrl: typeof spec.baseUrl === 'string' ? spec.baseUrl : '',
 				endpoint: typeof spec.endpoint === 'string' ? spec.endpoint : '',
@@ -1111,7 +1112,7 @@ window.__ModuleLoader__.load({
 				extras: providerSummaryExtras(provider),
 				rawDisplayName: provider?.displayName
 			}));
-			const extraFields = ['kind', 'baseUrl', 'endpoint', 'retryPolicy', 'authHeader', 'rawCredentialRef', 'rawExtraCredentialRef', 'models', 'agentEnabled'];
+			const extraFields = ['displayName', 'kind', 'baseUrl', 'endpoint', 'retryPolicy', 'authHeader', 'rawCredentialRef', 'rawExtraCredentialRef', 'models', 'agentEnabled'];
 			const summaryCounts = new Map();
 			for (const entry of entries) summaryCounts.set(entry.summary, (summaryCounts.get(entry.summary) ?? 0) + 1);
 			const byIndex = new Map();
@@ -1136,6 +1137,197 @@ window.__ModuleLoader__.load({
 		 * Match an unchanged row across cloned or reordered configuration snapshots.
 		 * Ambiguous rows cannot be safely edited; their owner is the repair view.
 		 */
+		// Connection and credential target of a row, excluding display fields,
+		// model labels/order and Agent grant flags.
+		function providerAnchor(spec) {
+			return JSON.stringify({
+				kind: spec?.kind,
+				baseUrl: spec?.baseUrl,
+				endpoint: spec?.endpoint,
+				authHeader: typeof spec?.authHeader === 'string' ? spec.authHeader : undefined,
+				retryPolicy: spec?.retryPolicy === undefined ? 'default' : spec.retryPolicy,
+				credentialRef: spec?.credentialRef,
+				extraCredentialRef: spec?.extraCredentialRef
+			});
+		}
+
+		// Full stored-row key including grant distribution, so a different duplicate row
+		// cannot alias the previous first row just because draftOf strips agentEnabled.
+		function selectionRowKey(spec) {
+			return JSON.stringify({
+				row: draftOf(spec, false),
+				grants: Array.isArray(spec?.models) ? spec.models.map((model) => model?.agentEnabled === true) : []
+			});
+		}
+
+		/**
+		 * Bounded Levenshtein distance (capped at 24) estimates the size of a display-name edit.
+		 * Only band offsets j - i in [-cap-1, cap+1] are computed using two fixed Int32Arrays
+		 * (no allocation proportional to name length). Levenshtein row minima never decrease,
+		 * so once a whole row exceeds cap the capped result is already exact.
+		 */
+		function displayNameDistance(leftValue, rightValue) {
+			const left = typeof leftValue === 'string' ? leftValue : '';
+			const right = typeof rightValue === 'string' ? rightValue : '';
+			if (left === right) return 0;
+			const cap = 24;
+			if (left.length === 0 || right.length === 0) return Math.min(cap, left.length + right.length);
+			if (Math.abs(left.length - right.length) >= cap) return cap;
+			const shift = cap + 1;
+			const width = 2 * cap + 3;
+			let prevRow = new Int32Array(width).fill(cap + 1);
+			let curRow = new Int32Array(width).fill(cap + 1);
+			for (let d = 0; d <= cap; d += 1) prevRow[d + shift] = d;
+			for (let i = 1; i <= left.length; i += 1) {
+				curRow.fill(cap + 1);
+				if (i <= cap) curRow[-i + shift] = i;
+				const jStart = Math.max(1, i - cap);
+				const jEnd = Math.min(right.length, i + cap);
+				let rowMin = cap + 1;
+				for (let j = jStart; j <= jEnd; j += 1) {
+					const index = j - i + shift;
+					const cost = Math.min(curRow[index - 1] + 1, prevRow[index + 1] + 1, prevRow[index] + (left[i - 1] === right[j - 1] ? 0 : 1));
+					curRow[index] = cost;
+					if (cost < rowMin) rowMin = cost;
+				}
+				if (rowMin > cap) return cap;
+				const swap = prevRow;
+				prevRow = curRow;
+				curRow = swap;
+			}
+			return Math.min(cap, prevRow[right.length - left.length + shift]);
+		}
+
+		function modelIdMultisetDiff(prevModels, nextModels) {
+			const counts = new Map();
+			for (const model of prevModels) {
+				const id = model?.id;
+				counts.set(id, (counts.get(id) ?? 0) + 1);
+			}
+			for (const model of nextModels) {
+				const id = model?.id;
+				counts.set(id, (counts.get(id) ?? 0) - 1);
+			}
+			let diff = 0;
+			for (const value of counts.values()) diff += Math.abs(value);
+			return diff;
+		}
+
+		/**
+		 * Cost of treating nextRow as an in-place edit of prevRow in external snapshots.
+		 * Unchanged content costs 0; connection-anchor changes are not paired externally
+		 * (settings writes carry explicit lineage for those); catalog edits weigh more
+		 * than labels/order/grant edits.
+		 */
+		function selectionPairCost(prevRow, nextRow) {
+			if (selectionRowKey(prevRow) === selectionRowKey(nextRow)) return 0;
+			if (providerAnchor(prevRow) !== providerAnchor(nextRow)) return Infinity;
+			const prevModels = Array.isArray(prevRow?.models) ? prevRow.models : [];
+			const nextModels = Array.isArray(nextRow?.models) ? nextRow.models : [];
+			let cost = displayNameDistance(prevRow?.displayName, nextRow?.displayName);
+			cost += 16 * modelIdMultisetDiff(prevModels, nextModels);
+			const prevLabels = prevModels.map((model) => model?.id + ':' + model?.label).sort().join('\u0000');
+			const nextLabels = nextModels.map((model) => model?.id + ':' + model?.label).sort().join('\u0000');
+			if (prevLabels !== nextLabels) cost += 4;
+			else if (JSON.stringify(prevModels.map((model) => model?.id)) !== JSON.stringify(nextModels.map((model) => model?.id))) cost += 2;
+			if (JSON.stringify(prevModels.map((model) => model?.agentEnabled === true)) !== JSON.stringify(nextModels.map((model) => model?.agentEnabled === true))) cost += 1;
+			return cost;
+		}
+
+		const SELECTION_UNMATCHED_EDIT_COST = 50;
+		const SELECTION_EXACT_GROUP_LIMIT = 12;
+
+		/**
+		 * Deterministic occurrence-aware pairing for one provider-id group. Returns the
+		 * set of previous raw indices (or -1 for unmatched) that the new effective row
+		 * (first next row of the id) can descend from across optimal matches.
+		 * Exact branch minimizes the true lexicographic pair (editCost, groupDisplacement)
+		 * using group-local indices k and j. Packing editCost * scale + displacement with
+		 * scale = n * m + 1 is exact: at most min(n, m) pairs each have |k - j| <= max(n, m),
+		 * so total displacement never exceeds n * m < scale. Two packed totals compare
+		 * equal iff both editCost and total group displacement are equal, keeping preds
+		 * tie checks on exact lexicographic equality.
+		 */
+		function optimalEffectivePredecessors(prevRaw, nextRaw, id) {
+			const prevGroup = [];
+			const nextGroup = [];
+			prevRaw.forEach((entry, index) => { if (entry !== null && typeof entry === 'object' && entry.id === id) prevGroup.push(index); });
+			nextRaw.forEach((entry, index) => { if (entry !== null && typeof entry === 'object' && entry.id === id) nextGroup.push(index); });
+			const n = prevGroup.length;
+			const m = nextGroup.length;
+			if (n === 0 || m === 0) return new Set([-1]);
+			if (n === 1 && m === 1) {
+				return selectionPairCost(prevRaw[prevGroup[0]], nextRaw[nextGroup[0]]) !== Infinity ? new Set([prevGroup[0]]) : new Set([-1]);
+			}
+
+			if (n > SELECTION_EXACT_GROUP_LIMIT || m > SELECTION_EXACT_GROUP_LIMIT) {
+				// Large fan-out fallback: collect every prev row tied at the minimum edit
+				// cost instead of silently keeping the first, and include unmatched (-1)
+				// iff unmatched ties or beats the best pair (inclusive boundary).
+				const pairCosts = prevGroup.map((pi) => ({ pi, pc: selectionPairCost(prevRaw[pi], nextRaw[nextGroup[0]]) }));
+				let bestPair = Infinity;
+				for (const { pc } of pairCosts) if (pc < bestPair) bestPair = pc;
+				const preds = new Set();
+				if (SELECTION_UNMATCHED_EDIT_COST <= bestPair) preds.add(-1);
+				if (bestPair <= SELECTION_UNMATCHED_EDIT_COST) {
+					for (const { pi, pc } of pairCosts) if (pc === bestPair) preds.add(pi);
+				}
+				return preds;
+			}
+
+			// Precompute packed costs into an m*n matrix once; DP inner loop only reads table entries.
+			const scale = n * m + 1;
+			const unmatchedCost = SELECTION_UNMATCHED_EDIT_COST * scale;
+			const costMatrix = Array.from({ length: m }, (_, j) => Array.from({ length: n }, (_, k) => {
+				const pc = selectionPairCost(prevRaw[prevGroup[k]], nextRaw[nextGroup[j]]);
+				return pc === Infinity ? Infinity : pc * scale + Math.abs(k - j);
+			}));
+			const unusedCosts = new Int32Array(1 << n);
+			for (let mask = 0; mask < (1 << n); mask += 1) {
+				let unused = 0;
+				for (let k = 0; k < n; k += 1) if (!(mask & (1 << k))) unused += 1;
+				unusedCosts[mask] = unused * unmatchedCost;
+			}
+			const memo = new Map();
+			function dp(j, mask) {
+				if (j === m) return unusedCosts[mask];
+				const memoKey = mask * 16 + j;
+				if (memo.has(memoKey)) return memo.get(memoKey);
+				const rowCosts = costMatrix[j];
+				let best = unmatchedCost + dp(j + 1, mask);
+				for (let k = 0; k < n; k += 1) {
+					if (mask & (1 << k)) continue;
+					const cost = rowCosts[k];
+					if (cost === Infinity) continue;
+					const total = cost + dp(j + 1, mask | (1 << k));
+					if (total < best) best = total;
+				}
+				memo.set(memoKey, best);
+				return best;
+			}
+			const optimum = dp(0, 0);
+			const preds = new Set();
+			if (unmatchedCost + dp(1, 0) === optimum) preds.add(-1);
+			for (let k = 0; k < n; k += 1) {
+				const cost = costMatrix[0][k];
+				if (cost !== Infinity && cost + dp(1, 1 << k) === optimum) preds.add(prevGroup[k]);
+			}
+			return preds;
+		}
+
+		function externalRowReplaced(prevRaw, nextRaw, id, prevEffectiveRawIndex, nextEffectiveRawIndex) {
+			if (prevEffectiveRawIndex >= 0 && nextEffectiveRawIndex >= 0
+				&& selectionRowKey(prevRaw[prevEffectiveRawIndex]) === selectionRowKey(nextRaw[nextEffectiveRawIndex])) return false;
+			const preds = optimalEffectivePredecessors(prevRaw, nextRaw, id);
+			if (preds.size === 1) return !preds.has(prevEffectiveRawIndex);
+			// Ambiguous optimal predecessors only preserve lineage when every candidate
+			// is a byte-identical row (including grants) and one of them is the previous
+			// effective row; otherwise conservatively expire the manual choice.
+			if (preds.has(-1) || !preds.has(prevEffectiveRawIndex)) return true;
+			const keys = new Set([...preds].map((index) => selectionRowKey(prevRaw[index])));
+			return keys.size !== 1;
+		}
+
 		function providerIdentity(spec) {
 			return JSON.stringify(draftOf(spec));
 		}
@@ -1158,19 +1350,39 @@ window.__ModuleLoader__.load({
 		// Both UI surfaces receive the same form. Submit only one intent at a time so
 		// ConfigForm publishes its result before the next intent reads or builds ops.
 		const configWrites = new WeakMap();
+		// Per-form pending explicit row lineage (nextProviders index -> previous raw index)
+		// published by settings-panel providers writes for DecisionPanel's selection lifecycle.
+		const settingsProviderLineage = new WeakMap();
 		function queueConfigWrite(form, write) {
 			const task = (configWrites.get(form) ?? Promise.resolve()).then(() => {
 				const snapshot = form.getSnapshot();
 				const value = snapshot?.status === 'ready' && snapshot.writable === true ? snapshot.value : undefined;
-				return write(value, async (ops) => {
-					const accepted = await form.mutate(ops, snapshot.revision);
-					// The queue serializes this layer's own writes, so an accepted mutate is the
-					// latest generation and its settlement folds into the mirror synchronously:
-					// the revision read here is the one this write produced. Recording every
-					// accepted revision (settings, timeout, other providers, model memory) keeps
-					// the plugin's own unrelated writes from looking like external updates.
-					if (accepted !== false) rememberExplainedRevision(form);
-					return accepted;
+				return write(value, async (ops, providerLineage) => {
+					let record;
+					if (providerLineage !== undefined && Array.isArray(providerLineage.providers)) {
+						const beforeList = Array.isArray(value?.providers) ? value.providers : [];
+						const origin = Array.isArray(providerLineage.origin)
+							? providerLineage.origin.slice()
+							: providerLineage.providers.map((_, index) => index);
+						record = {
+							before: JSON.stringify(beforeList),
+							after: JSON.stringify(providerLineage.providers),
+							origin
+						};
+						settingsProviderLineage.set(form, record);
+					}
+					try {
+						const accepted = await form.mutate(ops, snapshot.revision);
+						// The queue serializes this layer's own writes, so an accepted mutate is the
+						// latest generation and its settlement folds into the mirror synchronously:
+						// the revision read here is the one this write produced. Recording every
+						// accepted revision (settings, timeout, other providers, model memory) keeps
+						// the plugin's own unrelated writes from looking like external updates.
+						if (accepted !== false) rememberExplainedRevision(form);
+						return accepted;
+					} finally {
+						if (record !== undefined && settingsProviderLineage.get(form) === record) settingsProviderLineage.delete(form);
+					}
 				});
 			});
 			configWrites.set(form, task.then(() => {}, () => {}));
@@ -1777,7 +1989,7 @@ window.__ModuleLoader__.load({
 							{ agentCallsEnabled: pureConflictRevocation ? current.agentCallsEnabled : draftSnapshot.switchOn },
 							nextProviders
 						);
-						const ok = await mutate(ops);
+						const ok = await mutate(ops, { providers: nextProviders });
 						return ok === true ? { kind: 'saved' } : { kind: 'refused' };
 					});
 					if (result?.kind === 'superseded') return;
@@ -2020,7 +2232,8 @@ window.__ModuleLoader__.load({
 							return null;
 						}
 						const fallback = draft.isNew ? stored.id : (current.defaultProvider ?? '');
-						const accepted = await mutate(providerWrite(current, nextProviders, [stored.id], fallback));
+						const origin = nextProviders.map((_, nextIndex) => (draft.isNew && nextIndex === nextProviders.length - 1) ? -1 : nextIndex);
+						const accepted = await mutate(providerWrite(current, nextProviders, [stored.id], fallback), { providers: nextProviders, origin });
 						// A delete/recreate can keep the same saved fields while replacing
 						// the model row a pending Agent grant originally referred to.
 						if (accepted === true && operationGeneration.latestGrantDraft !== null
@@ -2227,9 +2440,10 @@ window.__ModuleLoader__.load({
 							return;
 						}
 						const remaining = removeProviderAt(current.providers, currentIndex);
+						const origin = current.providers.map((_, index) => index).filter((index) => index !== currentIndex);
 						const defaultAfterDelete = current.defaultProvider && current.defaultProvider === provider.id
 							? (remaining[0]?.id ?? '') : (current.defaultProvider ?? '');
-						const ok = await mutate(providerWrite(current, remaining, [provider.id], defaultAfterDelete));
+						const ok = await mutate(providerWrite(current, remaining, [provider.id], defaultAfterDelete), { providers: remaining, origin });
 						if (!ok) {
 							// Nothing was written, so a cleanup queue from an earlier delete
 							// is still valid: leave it untouched.
@@ -2370,7 +2584,8 @@ window.__ModuleLoader__.load({
 						const changedIds = new Set([...duplicateIds, ...invalidIndexes.map((index) => current.providers[index].id)]);
 						const defaultAfterRepair = current.defaultProvider && changedIds.has(current.defaultProvider)
 							? (nextProviders[0]?.id ?? '') : (current.defaultProvider ?? '');
-						const ok = await mutate(providerWrite(current, nextProviders, changedIds, defaultAfterRepair));
+						const origin = current.providers.map((_, index) => index).filter((index) => !remove.has(index));
+						const ok = await mutate(providerWrite(current, nextProviders, changedIds, defaultAfterRepair), { providers: nextProviders, origin });
 						if (!ok) {
 							// Nothing was written, so an existing cleanup queue stays
 							// exactly as it was.
@@ -3810,12 +4025,8 @@ window.__ModuleLoader__.load({
 				const raw = Array.isArray(config?.providers) ? config.providers : [];
 				const rows = panelProviders(config);
 				return {
-					rawIdentities: raw.map((row) => selectionRowKey(row)),
-					effective: new Map(rows.map((row) => [row.id, {
-						rawIndex: raw.indexOf(row),
-						rowCount: rawRowCount(raw, row.id),
-						anchor: providerAnchor(row)
-					}])),
+					raw: raw.slice(),
+					effective: new Map(rows.map((row) => [row.id, { rawIndex: raw.indexOf(row) }])),
 					generations: new Map(rows.map((row) => [row.id, 1]))
 				};
 			});
@@ -3829,34 +4040,6 @@ window.__ModuleLoader__.load({
 				return dedupeProvidersById(config?.providers).filter((provider) => isProviderId(provider.id));
 			}
 
-			// Connection and credential target of a row, excluding display fields,
-			// model labels/order and Agent grant flags.
-			function providerAnchor(spec) {
-				return JSON.stringify({
-					kind: spec?.kind,
-					baseUrl: spec?.baseUrl,
-					endpoint: spec?.endpoint,
-					authHeader: typeof spec?.authHeader === 'string' ? spec.authHeader : undefined,
-					retryPolicy: spec?.retryPolicy === undefined ? 'default' : spec.retryPolicy,
-					credentialRef: spec?.credentialRef,
-					extraCredentialRef: spec?.extraCredentialRef
-				});
-			}
-
-			// Full stored-row key including grant distribution, so a different duplicate row
-			// cannot alias the previous first row just because draftOf strips agentEnabled.
-			function selectionRowKey(spec) {
-				return JSON.stringify({
-					row: draftOf(spec, false),
-					grants: Array.isArray(spec?.models) ? spec.models.map((model) => model?.agentEnabled === true) : []
-				});
-			}
-
-			function rawRowCount(list, id) {
-				let count = 0;
-				for (const entry of list) if (entry?.id === id) count += 1;
-				return count;
-			}
 
 			function selectProvider(rows, preferred, fallback) {
 				return rows.find((row) => row.id === preferred) ?? rows.find((row) => row.id === fallback) ?? rows[0];
@@ -3888,39 +4071,36 @@ window.__ModuleLoader__.load({
 					}
 				}
 				lifecycle.rows = currentRows;
-				// Manual selection survives display-only edits and model reordering, but
-				// expires when the effective row is replaced by another stored row or when
-				// the provider leaves the effective list (tracked on every notification).
+				// Manual selection survives in-place edits of the effective first row (tracked
+				// on every notification, with or without renders in between), but expires when
+				// that lineage is replaced by another stored row or when the provider leaves the
+				// effective list. Settings writes publish exact predecessor indices; external
+				// snapshots use occurrence-aware minimum-cost pairing with conservative expiry
+				// when optimal predecessors remain ambiguous across different row contents.
 				const raw = Array.isArray(config?.providers) ? config.providers : [];
-				const previousRawIdentities = selectionLifecycle.rawIdentities;
-				const nextRawIdentities = raw.map((row) => selectionRowKey(row));
+				let explicitOrigin = null;
+				const record = settingsProviderLineage.get(configForm);
+				if (record !== undefined && record.after === JSON.stringify(raw)) {
+					settingsProviderLineage.delete(configForm);
+					if (record.before === JSON.stringify(selectionLifecycle.raw)) explicitOrigin = record.origin;
+				}
 				const nextEffective = new Map();
 				for (const row of rows) {
 					const id = row.id;
 					const rawIndex = raw.indexOf(row);
-					const rowCount = rawRowCount(raw, id);
-					const rowKey = nextRawIdentities[rawIndex];
-					const anchor = providerAnchor(row);
 					const prev = selectionLifecycle.effective.get(id);
 					let replaced = prev === undefined;
 					if (prev !== undefined) {
-						const prevKey = previousRawIdentities[prev.rawIndex];
-						if (prevKey === rowKey) {
-							replaced = false;
+						if (explicitOrigin !== null) {
+							replaced = explicitOrigin[rawIndex] !== prev.rawIndex;
 						} else {
-							const matchedRawIndex = previousRawIdentities.indexOf(rowKey);
-							// A grant-only or display-only edit on the same row keeps rowCount and anchor
-							// without leaving its old key elsewhere in the list. If prevKey survives in
-							// another slot, a different stored row (possibly edited now) took over.
-							replaced = matchedRawIndex !== -1
-								? matchedRawIndex !== prev.rawIndex
-								: nextRawIdentities.includes(prevKey) || rowCount < prev.rowCount || anchor !== prev.anchor;
+							replaced = externalRowReplaced(selectionLifecycle.raw, raw, id, prev.rawIndex, rawIndex);
 						}
 					}
 					if (replaced) selectionLifecycle.generations.set(id, (selectionLifecycle.generations.get(id) ?? 0) + 1);
-					nextEffective.set(id, { rawIndex, rowCount, anchor });
+					nextEffective.set(id, { rawIndex });
 				}
-				selectionLifecycle.rawIdentities = nextRawIdentities;
+				selectionLifecycle.raw = raw.slice();
 				selectionLifecycle.effective = nextEffective;
 				if (selection.provider !== null && !isLiveSelection(selection.provider)) {
 					setProviderSelection(null);
