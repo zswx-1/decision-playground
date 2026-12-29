@@ -3328,7 +3328,7 @@ for (const [label, first, second, nextSecond] of [
   ['identical catalog after rename', provider('a', 'First', 'm1', 'm2'), provider('a', 'Second', 'm1', 'm2'), null],
   ['grant-edited second row moves off old key too', provider('a', 'First', 'm1', 'm2'), provider('a', 'Second', 'm1', 'm2'), 'grant']
 ]) {
-  test(`P2-2: first duplicate renamed to second row's old key keeps manual selection (${label})`, () => {
+  test(`Minor-3: first duplicate renamed to second row old content forms a different-key predecessor tie and expires (${label})`, () => {
     const nextFirst = { ...first, displayName: second.displayName }
     const editedSecond = nextSecond === 'grant'
       ? { ...second, models: second.models.map((m, i) => i === 0 ? { ...m, agentEnabled: true } : m) }
@@ -3338,7 +3338,9 @@ for (const [label, first, second, nextSecond] of [
     change(panel, 'dp-run-model', 'm2')
     ui.publish(config([nextFirst, editedSecond], 'a', { a: 'm1' }))
     assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
-    assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+    // next0 has rowB content at cost 0 for prevB and cost 6 for prevA; pure edit-cost assignments
+    // put both different-key predecessors in optimal matches, so lineage conservatively expires.
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
   })
 }
 
@@ -3479,7 +3481,9 @@ test('I-2a: raw-index displacement cannot overpower edit cost (old keep, lexicog
   assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
 })
 
-test('I-2b: group-local lexicographic cost keeps lineage where raw-index heuristic expired (old expire, new keep)', () => {
+// I-2a above still guards edit-cost priority over raw-index displacement. Minor-3 retires I-2b's
+// displacement narrowing of a different-key predecessor edit-cost tie into singleton prevEff.
+test('I-2b superseded by Minor-3: different-key optimal predecessor edit-cost tie expires instead of displacement tie-break', () => {
   const filler = provider('f0', 'F0', 'z')
   const prevA0 = { ...provider('a', 'Al', 'm2', 'm3'), baseUrl: 'https://other.invalid' }
   const prevA1 = { ...provider('a', 'Alpha', 'm2', 'm3'), baseUrl: 'https://other.invalid' }
@@ -3490,7 +3494,7 @@ test('I-2b: group-local lexicographic cost keeps lineage where raw-index heurist
   change(panel, 'dp-run-model', 'm3')
   ui.publish(config([nextQ0, nextQ1], 'a', { a: 'm2' }))
   assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
-  assert.equal(selectState(panel, 'dp-run-model').value, 'm3')
+  assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
 })
 
 test('12x12 long-name in-place rename keeps manual model while effective swap drops it (functional, no timing assert)', () => {
@@ -3531,29 +3535,36 @@ test('>12 tie among all-identical key predecessors containing prevEff keeps manu
   assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
 })
 
-for (const [label, nameA, nameB, expectedModel] of [
-  ['pair cost 49 strictly below unmatched 50 excludes -1 and keeps via all-same-key set', 'a'.repeat(13), 'b'.repeat(13), 'x1'],
-  ['pair cost 50 exact tie with unmatched includes -1 and expires', 'a'.repeat(14), 'b'.repeat(14), 'x3'],
-  ['pair cost 51 above unmatched yields singleton -1 predecessor and expires', 'a'.repeat(15), 'b'.repeat(15), 'x3']
+// Pair edit cost of pair.prev -> pair.next is exact: replacedCount=2 gives 16*4 + 4(label multiset) = 68;
+// replacedCount=3 gives 16*6 + 4 = 100 (adding a 1-char display edit makes 101). mKeep and mAlt stay in both catalogs.
+const pairCostFixture = (replacedCount, nameSuffix = '') => {
+  const kept = [{ id: 'mKeep', label: 'mKeep' }, { id: 'mAlt', label: 'mAlt' }]
+  const prevModels = [...kept, ...Array.from({ length: replacedCount }, (_, i) => ({ id: 'a' + i, label: 'a' + i }))]
+  const nextModels = [...kept, ...Array.from({ length: replacedCount }, (_, i) => ({ id: 'b' + i, label: 'b' + i }))]
+  const prev = { ...provider('a', 'Cost row', 'mKeep'), models: prevModels }
+  const next = { ...prev, displayName: 'Cost row' + nameSuffix, models: nextModels }
+  return { prev, next }
+}
+
+for (const [label, replacedCount, nameSuffix, expectedModel] of [
+  ['pair cost 68 strictly below two-unmatched marginal 100 excludes -1 and keeps via all-same-key set', 2, '', 'mKeep'],
+  ['pair cost 100 exact tie with two-unmatched marginal 100 includes -1 and expires', 3, '', 'mAlt'],
+  ['pair cost 101 above two-unmatched marginal 100 yields unmatched-only predecessors and expires', 3, 'x', 'mAlt']
 ]) {
-  test(`>12 unmatched boundary: ${label}`, () => {
-    const row0 = {
-      ...provider('a', nameA, 'x1', 'x2', 'x3'),
-      models: [{ id: 'x1', label: 'x1' }, { id: 'x2', label: 'x2' }, { id: 'x3', label: 'x3' }]
-    }
-    const nextFirst = {
-      ...row0,
-      displayName: nameB,
-      models: [{ id: 'x1', label: 'x1' }, { id: 'x3', label: 'x3' }, { id: 'y3', label: 'y3' }]
-    }
-    // Only row0 sits at the boundary cost; the other 12 prev rows cost much more (>50)
-    // so omitting -1 on the tie boundary would leave singleton {0} and wrongly KEEP x1.
-    const highCostRow = { ...provider('a', 'zzzzzzzz', 'q1', 'q2', 'q3'), displayName: 'zzzzzzzz' };
-    const prev = [structuredClone(row0), ...Array.from({ length: 12 }, () => structuredClone(highCostRow))];
-    const ui = setup(config(prev, 'a', { a: 'x3' }), { queued: true });
-    const panel = ui.panel();
-    change(panel, 'dp-run-model', 'x1');
-    ui.publish(config([nextFirst], 'a', { a: 'x3' }));
+  test(`>12 unmatched marginal boundary: ${label}`, () => {
+    const pair = pairCostFixture(replacedCount, nameSuffix)
+    const row0 = pair.prev
+    const nextFirst = pair.next
+    // Other 12 prev rows have a different connection anchor (pair cost Infinity),
+    // so omitting -1 on the cost-100 tie would leave singleton {0} and wrongly KEEP mKeep.
+    const highCostRow = { ...provider('a', 'Other anchor', 'mKeep', 'mAlt'), baseUrl: 'https://other-anchor.invalid' }
+    const prev = [structuredClone(row0), ...Array.from({ length: 12 }, () => structuredClone(highCostRow))]
+    const ui = setup(config(prev, 'a', { a: 'mAlt' }), { queued: true })
+    const panel = ui.panel()
+    change(panel, 'dp-run-provider', 'a')
+    change(panel, 'dp-run-model', 'mKeep')
+    ui.publish(config([nextFirst], 'a', { a: 'mAlt' }))
+    assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
     assert.equal(selectState(panel, 'dp-run-model').value, expectedModel)
   })
 }
@@ -3605,4 +3616,183 @@ test('deleting an unrelated preceding provider via settings keeps beta manual mo
   pressId(panel, 'dp-run-submit')
   await nextTurn()
   assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['beta', 'new']])
+})
+
+// ---- Round-six re-review: canonical explicit lineage, shared records, unified unmatched marginal, tie conservatism ----
+for (const effectiveSnapshot of [false, true]) {
+  test(`P2-1 explicit lineage compares before/after independent of key order for authHeader (effectiveSnapshot=${effectiveSnapshot})`, async () => {
+    const initialRow = { ...provider('alpha', 'Alpha', 'm1', 'm2'), authHeader: 'X-Custom' }
+    const ui = setup(config([initialRow], 'alpha', { alpha: 'm1' }), { queued: true, effectiveSnapshot })
+    const panel = ui.panel()
+    change(panel, 'dp-run-provider', 'alpha')
+    change(panel, 'dp-run-model', 'm2')
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-base-url', 'https://moved.example.invalid')
+    press(ui.settings, 'save')
+    await nextTurn()
+    await nextTurn()
+    assert.equal(ui.refusals.length, 0)
+    assert.equal(ui.hostValue().providers[0].authHeader, 'X-Custom')
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+    if (effectiveSnapshot) {
+      const effectiveKeys = Object.keys(ui.form.getSnapshot().value.providers[0])
+      const rawKeys = Object.keys(ui.hostValue().providers[0])
+      assert.ok(effectiveKeys.indexOf('authHeader') < effectiveKeys.indexOf('credentialRef'), 'schema effective order puts authHeader before credentialRef')
+      assert.ok(rawKeys.indexOf('authHeader') > rawKeys.indexOf('credentialRef'), 'storedProvider draft order appends authHeader after credentialRef')
+    }
+  })
+
+  test(`P2-1 explicit lineage compares before/after independent of key order for Clef extraCredentialRef (effectiveSnapshot=${effectiveSnapshot})`, async () => {
+    const clefRow = {
+      ...provider('clef', 'Clef', 'm1', 'm2'),
+      kind: 'clef',
+      credentialRef: 'CLOUDFLARE_AUTH_TOKEN',
+      extraCredentialRef: 'CLOUDFLARE_ACCOUNT_ID'
+    }
+    const ui = setup(config([clefRow], 'clef', { clef: 'm1' }), { queued: true, effectiveSnapshot })
+    const panel = ui.panel()
+    change(panel, 'dp-run-provider', 'clef')
+    change(panel, 'dp-run-model', 'm2')
+    edit(ui.settings, 'Clef')
+    change(ui.settings, 'dp-base-url', 'https://clef-moved.example.invalid')
+    press(ui.settings, 'save')
+    await nextTurn()
+    await nextTurn()
+    assert.equal(ui.refusals.length, 0)
+    assert.equal(ui.hostValue().providers[0].extraCredentialRef, 'CLOUDFLARE_ACCOUNT_ID')
+    assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+    if (effectiveSnapshot) {
+      const effectiveKeys = Object.keys(ui.form.getSnapshot().value.providers[0])
+      const rawKeys = Object.keys(ui.hostValue().providers[0])
+      assert.ok(effectiveKeys.indexOf('extraCredentialRef') < effectiveKeys.indexOf('retryPolicy'), 'schema effective order puts extraCredentialRef before retryPolicy')
+      assert.ok(rawKeys.indexOf('extraCredentialRef') > rawKeys.indexOf('retryPolicy'), 'storedProvider draft order appends extraCredentialRef after retryPolicy')
+    }
+  })
+}
+
+for (const queued of [false, true]) {
+  test(`P2-2 two panels sharing one form both retain manual model through one settings save (queued=${queued})`, async () => {
+    const single = provider('a', 'Alpha', 'm1', 'm2')
+    const ui = setup(config([single], 'a', { a: 'm1' }), { queued })
+    const p1 = ui.panel()
+    const p2 = ui.panel()
+    for (const panel of [p1, p2]) {
+      change(panel, 'dp-run-provider', 'a')
+      change(panel, 'dp-run-model', 'm2')
+    }
+    edit(ui.settings, 'Alpha')
+    change(ui.settings, 'dp-base-url', 'https://shared-move.example.invalid')
+    press(ui.settings, 'save')
+    await nextTurn()
+    await nextTurn()
+    assert.equal(ui.refusals.length, 0)
+    for (const panel of [p1, p2]) assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+    // After the write settles, record cleanup in queueConfigWrite.finally leaves later external anchor edits on external rules.
+    ui.publish(config([{ ...ui.hostValue().providers[0], baseUrl: 'https://external-anchor.example.invalid' }], 'a', { a: 'm1' }))
+    for (const panel of [p1, p2]) assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+  })
+
+  test(`P2-2 two panels sharing one form both expire manual model when explicit lineage replaces first row (queued=${queued})`, async () => {
+    const twin = provider('a', 'Twin', 'm1', 'm2')
+    const ui = setup(config([structuredClone(twin), structuredClone(twin)], 'a', { a: 'm1' }), { queued })
+    const p1 = ui.panel()
+    const p2 = ui.panel()
+    for (const panel of [p1, p2]) {
+      change(panel, 'dp-run-provider', 'a')
+      change(panel, 'dp-run-model', 'm2')
+    }
+    change(ui.settings, 'dp-dup-keep-1', '')
+    pressId(ui.settings, 'dp-dup-apply')
+    await nextTurn()
+    await nextTurn()
+    assert.equal(ui.refusals.length, 0)
+    assert.equal(ui.hostValue().providers.length, 1)
+    // External pairing alone would keep identical twin lineage; both panels must apply explicit origin and expire.
+    for (const panel of [p1, p2]) {
+      assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+      assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+    }
+  })
+}
+
+test('Minor-2 cost 68 pairs identically at group size 12 (exact DP) and 13 (>12 local greedy)', () => {
+  for (const groupSize of [12, 13]) {
+    const pair = pairCostFixture(2)
+    const fillers = Array.from({ length: groupSize - 1 }, (_, i) => ({ ...provider('a', 'Filler ' + i, 'mKeep', 'mAlt'), baseUrl: 'https://filler-' + i + '.invalid' }))
+    const ui = setup(config([pair.prev, ...fillers], 'a', { a: 'mAlt' }), { queued: true })
+    const panel = ui.panel()
+    change(panel, 'dp-run-provider', 'a')
+    change(panel, 'dp-run-model', 'mKeep')
+    ui.publish(config([pair.next], 'a', { a: 'mAlt' }))
+    assert.equal(selectState(panel, 'dp-run-model').value, 'mKeep', 'groupSize=' + groupSize)
+  }
+})
+
+test('Minor-2 cost 100 tie against two-unmatched marginal 100 expires identically at group size 1 and 2', () => {
+  for (const groupSize of [1, 2]) {
+    const pair = pairCostFixture(3)
+    const filler = { ...provider('a', 'Filler other anchor', 'mKeep', 'mAlt'), baseUrl: 'https://filler-anchor.invalid' }
+    const prev = groupSize === 1 ? [pair.prev] : [pair.prev, filler]
+    const ui = setup(config(prev, 'a', { a: 'mAlt' }), { queued: true })
+    const panel = ui.panel()
+    change(panel, 'dp-run-provider', 'a')
+    change(panel, 'dp-run-model', 'mKeep')
+    ui.publish(config([pair.next], 'a', { a: 'mAlt' }))
+    assert.equal(selectState(panel, 'dp-run-model').value, 'mAlt', 'groupSize=' + groupSize)
+  }
+})
+
+test('Minor-2 cost 101 above two-unmatched marginal 100 expires identically at group size 1 and 13', () => {
+  for (const groupSize of [1, 13]) {
+    const pair = pairCostFixture(3, 'x')
+    const fillers = Array.from({ length: groupSize - 1 }, (_, i) => ({ ...provider('a', 'Filler ' + i, 'mKeep', 'mAlt'), baseUrl: 'https://filler-' + i + '.invalid' }))
+    const ui = setup(config([pair.prev, ...fillers], 'a', { a: 'mAlt' }), { queued: true })
+    const panel = ui.panel()
+    change(panel, 'dp-run-provider', 'a')
+    change(panel, 'dp-run-model', 'mKeep')
+    ui.publish(config([pair.next], 'a', { a: 'mAlt' }))
+    assert.equal(selectState(panel, 'dp-run-model').value, 'mAlt', 'groupSize=' + groupSize)
+  }
+})
+
+for (const queued of [false, true]) {
+  for (const renderBetween of [false, true]) {
+    test(`Minor-3 external [A,B]->[B renamed,A renamed] edit-cost tie expires manual model without displacement tie-break (queued=${queued}, renderBetween=${renderBetween})`, async () => {
+      const rowA = provider('a', 'First', 'm1', 'm2')
+      const rowB = provider('a', 'Second', 'm1', 'm2')
+      const requests = []
+      const ui = setup(config([rowA, rowB], 'a', { a: 'm1' }), { queued, run: okRun(requests) })
+      const panel = ui.panel()
+      change(panel, 'dp-run-provider', 'a')
+      change(panel, 'dp-run-model', 'm2')
+      assert.equal(selectState(panel, 'dp-run-model').value, 'm2')
+      ui.publish(config([{ ...rowB, displayName: 'Row B' }, { ...rowA, displayName: 'Row A' }], 'a', { a: 'm1' }))
+      if (renderBetween) panel()
+      assert.equal(selectState(panel, 'dp-run-provider').value, 'a')
+      assert.equal(selectState(panel, 'dp-run-model').value, 'm1')
+      change(panel, 'dp-q-0-instructions', 'Run default after ambiguous rename swap')
+      pressId(panel, 'dp-run-submit')
+      await nextTurn()
+      assert.deepEqual(requests.map((req) => [req.provider, req.model]), [['a', 'm1']])
+    })
+  }
+}
+
+test('Minor-3 preserves clean first-row in-place rename and exact-branch all-identical predecessor tie', () => {
+  const rowA = provider('a', 'First', 'm1', 'm2')
+  const rowB = provider('a', 'Second', 'm1', 'm2')
+  const inPlaceUi = setup(config([rowA, rowB], 'a', { a: 'm1' }), { queued: true })
+  const inPlacePanel = inPlaceUi.panel()
+  change(inPlacePanel, 'dp-run-provider', 'a')
+  change(inPlacePanel, 'dp-run-model', 'm2')
+  inPlaceUi.publish(config([{ ...rowA, displayName: 'First cleanly renamed' }, rowB], 'a', { a: 'm1' }))
+  assert.equal(selectState(inPlacePanel, 'dp-run-model').value, 'm2')
+
+  const twin = provider('a', 'Twin', 'm1', 'm2')
+  const tieUi = setup(config([structuredClone(twin), structuredClone(twin)], 'a', { a: 'm1' }), { queued: true })
+  const tiePanel = tieUi.panel()
+  change(tiePanel, 'dp-run-provider', 'a')
+  change(tiePanel, 'dp-run-model', 'm2')
+  tieUi.publish(config([{ ...twin, displayName: 'Twin edited' }], 'a', { a: 'm1' }))
+  assert.equal(selectState(tiePanel, 'dp-run-model').value, 'm2')
 })

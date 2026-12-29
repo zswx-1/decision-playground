@@ -1240,13 +1240,12 @@ window.__ModuleLoader__.load({
 		/**
 		 * Deterministic occurrence-aware pairing for one provider-id group. Returns the
 		 * set of previous raw indices (or -1 for unmatched) that the new effective row
-		 * (first next row of the id) can descend from across optimal matches.
-		 * Exact branch minimizes the true lexicographic pair (editCost, groupDisplacement)
-		 * using group-local indices k and j. Packing editCost * scale + displacement with
-		 * scale = n * m + 1 is exact: at most min(n, m) pairs each have |k - j| <= max(n, m),
-		 * so total displacement never exceeds n * m < scale. Two packed totals compare
-		 * equal iff both editCost and total group displacement are equal, keeping preds
-		 * tie checks on exact lexicographic equality.
+		 * (first next row of the id) can descend from across minimum-edit-cost matches.
+		 * Exact branch (n, m <= 12) minimizes total edit cost only and returns every
+		 * predecessor tied in any optimal assignment; displacement never collapses a
+		 * different-key tie into an apparent in-place edit. Leaving a next row unmatched
+		 * costs 50 and leaving a prev row unused costs another 50, so replacing one pair
+		 * by two unmatched has marginal cost 2 * 50 = 100 in both exact and greedy paths.
 		 */
 		function optimalEffectivePredecessors(prevRaw, nextRaw, id) {
 			const prevGroup = [];
@@ -1256,32 +1255,26 @@ window.__ModuleLoader__.load({
 			const n = prevGroup.length;
 			const m = nextGroup.length;
 			if (n === 0 || m === 0) return new Set([-1]);
-			if (n === 1 && m === 1) {
-				return selectionPairCost(prevRaw[prevGroup[0]], nextRaw[nextGroup[0]]) !== Infinity ? new Set([prevGroup[0]]) : new Set([-1]);
-			}
 
 			if (n > SELECTION_EXACT_GROUP_LIMIT || m > SELECTION_EXACT_GROUP_LIMIT) {
-				// Large fan-out fallback: collect every prev row tied at the minimum edit
-				// cost instead of silently keeping the first, and include unmatched (-1)
-				// iff unmatched ties or beats the best pair (inclusive boundary).
+				// Large fan-out local greedy fallback: price nextGroup[0] against each prev row
+				// independently (not a global occurrence assignment), comparing bestPair with
+				// the pair-vs-two-unmatched marginal (100) instead of the single-side 50.
+				const unmatchedMarginalCost = 2 * SELECTION_UNMATCHED_EDIT_COST;
 				const pairCosts = prevGroup.map((pi) => ({ pi, pc: selectionPairCost(prevRaw[pi], nextRaw[nextGroup[0]]) }));
 				let bestPair = Infinity;
 				for (const { pc } of pairCosts) if (pc < bestPair) bestPair = pc;
 				const preds = new Set();
-				if (SELECTION_UNMATCHED_EDIT_COST <= bestPair) preds.add(-1);
-				if (bestPair <= SELECTION_UNMATCHED_EDIT_COST) {
+				if (unmatchedMarginalCost <= bestPair) preds.add(-1);
+				if (bestPair <= unmatchedMarginalCost) {
 					for (const { pi, pc } of pairCosts) if (pc === bestPair) preds.add(pi);
 				}
 				return preds;
 			}
 
-			// Precompute packed costs into an m*n matrix once; DP inner loop only reads table entries.
-			const scale = n * m + 1;
-			const unmatchedCost = SELECTION_UNMATCHED_EDIT_COST * scale;
-			const costMatrix = Array.from({ length: m }, (_, j) => Array.from({ length: n }, (_, k) => {
-				const pc = selectionPairCost(prevRaw[prevGroup[k]], nextRaw[nextGroup[j]]);
-				return pc === Infinity ? Infinity : pc * scale + Math.abs(k - j);
-			}));
+			// Precompute raw edit costs into an m*n matrix; dp minimizes total edit cost only.
+			const unmatchedCost = SELECTION_UNMATCHED_EDIT_COST;
+			const costMatrix = Array.from({ length: m }, (_, j) => Array.from({ length: n }, (_, k) => selectionPairCost(prevRaw[prevGroup[k]], nextRaw[nextGroup[j]])));
 			const unusedCosts = new Int32Array(1 << n);
 			for (let mask = 0; mask < (1 << n); mask += 1) {
 				let unused = 0;
@@ -1328,6 +1321,15 @@ window.__ModuleLoader__.load({
 			return keys.size !== 1;
 		}
 
+		// Order-independent structural key for JSON-like provider snapshots: schema-parsed
+		// effective rows and storedProvider drafts can emit keys in different orders.
+		function canonicalJson(value) {
+			return JSON.stringify(value, (_key, field) => {
+				if (field === null || typeof field !== 'object' || Array.isArray(field)) return field;
+				return Object.fromEntries(Object.keys(field).sort().map((key) => [key, field[key]]));
+			});
+		}
+
 		function providerIdentity(spec) {
 			return JSON.stringify(draftOf(spec));
 		}
@@ -1365,8 +1367,8 @@ window.__ModuleLoader__.load({
 							? providerLineage.origin.slice()
 							: providerLineage.providers.map((_, index) => index);
 						record = {
-							before: JSON.stringify(beforeList),
-							after: JSON.stringify(providerLineage.providers),
+							before: canonicalJson(beforeList),
+							after: canonicalJson(providerLineage.providers),
 							origin
 						};
 						settingsProviderLineage.set(form, record);
@@ -4027,7 +4029,8 @@ window.__ModuleLoader__.load({
 				return {
 					raw: raw.slice(),
 					effective: new Map(rows.map((row) => [row.id, { rawIndex: raw.indexOf(row) }])),
-					generations: new Map(rows.map((row) => [row.id, 1]))
+					generations: new Map(rows.map((row) => [row.id, 1])),
+					consumedRecord: null
 				};
 			});
 			const snapshot = useSnapshot(configForm, observeProviders);
@@ -4080,9 +4083,12 @@ window.__ModuleLoader__.load({
 				const raw = Array.isArray(config?.providers) ? config.providers : [];
 				let explicitOrigin = null;
 				const record = settingsProviderLineage.get(configForm);
-				if (record !== undefined && record.after === JSON.stringify(raw)) {
-					settingsProviderLineage.delete(configForm);
-					if (record.before === JSON.stringify(selectionLifecycle.raw)) explicitOrigin = record.origin;
+				// Shared records are removed only by queueConfigWrite's finally, so every open
+				// panel can consume them. Each DecisionPanel applies a given record at most
+				// once; a before mismatch still falls back to external pairing.
+				if (record !== undefined && record !== selectionLifecycle.consumedRecord && record.after === canonicalJson(raw)) {
+					selectionLifecycle.consumedRecord = record;
+					if (record.before === canonicalJson(selectionLifecycle.raw)) explicitOrigin = record.origin;
 				}
 				const nextEffective = new Map();
 				for (const row of rows) {
